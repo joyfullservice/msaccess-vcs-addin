@@ -44,6 +44,8 @@ Public Enum eTestStatus
     etsFailed = 2
     etsErrored = 3
     etsEmpty = 4
+    etsSkipped = 5      ' The test declared it could not run here (TestSkip), or its result came
+                        ' from a build other than this checkout's. Never counts as a pass.
 End Enum
 
 ' Private UDT for internal state
@@ -60,6 +62,9 @@ Private Type udtTestRunner
     FailedCount As Long
     ErroredCount As Long
     EmptyCount As Long
+    SkippedCount As Long
+    SkipRequested As Boolean        ' The current test called TestSkip
+    SkipReason As String            ' ...and why (the first reason given wins)
     TotalAssertions As Long
     PassedAssertions As Long
     FailedAssertions As Long
@@ -69,6 +74,7 @@ Private Type udtTestRunner
     LastResultsPath As String
     McpDots As String
     LastMcpDotFlush As Currency
+    ExternalPlan As Dictionary      ' Which compiled binaries the next run includes (see SetExternalPlan)
 End Type
 Private this As udtTestRunner
 
@@ -127,6 +133,9 @@ Public Property Get ErroredCount() As Long
 End Property
 Public Property Get EmptyCount() As Long
     EmptyCount = this.EmptyCount
+End Property
+Public Property Get SkippedCount() As Long
+    SkippedCount = this.SkippedCount
 End Property
 Public Property Get ScannedAssertionCount() As Long
     ScannedAssertionCount = this.ScannedAssertionCount
@@ -241,6 +250,9 @@ Public Sub RunAll()
     For Each varKey In this.Tests.Keys
         colKeys.Add CStr(varKey)
     Next varKey
+    ' Everything means the compiled binaries' suites too, unless a caller already
+    ' said otherwise for this run.
+    If this.ExternalPlan Is Nothing Then Set this.ExternalPlan = modTestExternal.ExternalRunPlan(Array())
     RunSelected colKeys
 
 End Sub
@@ -271,6 +283,9 @@ Public Sub RunSelected(colTestKeys As Collection)
     Dim lngErrAtStart As Long
     Dim lngErrJournalAtStart As Long
     Dim eelAtStart As eErrorLevel
+    Dim colVbaKeys As Collection
+    Dim colExternalKeys As Collection
+    Dim dExternalPlan As Dictionary
 
     ' Re-entrancy guard: a run must never nest. The web runner streams progress with
     ' DoEvents between tests, which can dispatch a queued bridge call (RunAll/etc.).
@@ -290,6 +305,19 @@ Public Sub RunSelected(colTestKeys As Collection)
     ' scanning first; the deterministic keys (Module.Proc) still match the UI's keys.
     If this.Tests Is Nothing Then Scan
     If this.Tests.Count = 0 Then Scan
+
+    ' The compiled binaries' tests are not VBA procedures: they run in their own
+    ' processes after the VBA tests, and a selected one runs its whole suite. The plan
+    ' set for this run wins; otherwise it follows from the external keys selected.
+    SplitRunKeys colTestKeys, colVbaKeys, colExternalKeys
+    Set dExternalPlan = this.ExternalPlan
+    Set this.ExternalPlan = Nothing
+    If colExternalKeys.Count > 0 Then
+        If dExternalPlan Is Nothing Then Set dExternalPlan = New Dictionary
+        MergePlans dExternalPlan, modTestExternal.ExternalRunPlan(CollectionToArray(colExternalKeys))
+    End If
+    ' Their suites mean something only in a checkout of the add-in, where their builds are.
+    If Not modTestExternal.IsAddInCheckout(CurrentProject.Path) Then Set dExternalPlan = Nothing
 
     modTestRunnerDiag.Diag "run.begin", "tests=" & colTestKeys.Count & " known=" & this.Tests.Count
     this.State = etrsRunning
@@ -337,7 +365,7 @@ Public Sub RunSelected(colTestKeys As Collection)
 
     ' Set up progress bar (absent when hosted in the web runner, where frmVCSMain
     ' and its progress control are never opened).
-    lngTotal = colTestKeys.Count
+    lngTotal = colVbaKeys.Count
     this.McpDots = vbNullString
     this.LastMcpDotFlush = Perf.MicroTimer
     Log.KeepProgressVisible = True
@@ -348,12 +376,15 @@ Public Sub RunSelected(colTestKeys As Collection)
 
     modTestRunnerUI.StreamRunStart colTestKeys
 
-    ' Reset status on all selected tests
-    For Each varKey In colTestKeys
+    ' Reset status on all selected tests (external ones are replaced when they report)
+    For Each varKey In colVbaKeys
         If this.Tests.Exists(CStr(varKey)) Then
             Set dTest = this.Tests(CStr(varKey))
             dTest("status") = etsPending
             Set dTest("assertionResults") = New Collection
+            ' A message from the last run -- an error, or a skip's reason -- must not
+            ' survive into a run where the test passes.
+            If dTest.Exists("errorMessage") Then dTest.Remove "errorMessage"
         End If
     Next varKey
 
@@ -364,7 +395,7 @@ Public Sub RunSelected(colTestKeys As Collection)
         GoTo AfterTestLoop
     End If
 
-    For Each varKey In colTestKeys
+    For Each varKey In colVbaKeys
 
         ' Allow pending UI events (e.g. form close) to fire
         DoEvents
@@ -384,6 +415,8 @@ Public Sub RunSelected(colTestKeys As Collection)
         this.CurrentTestKey = strTestKey
         this.AssertionCounter = 0
         Set this.AssertionResults = New Collection
+        this.SkipRequested = False
+        this.SkipReason = vbNullString
         lngErrAtStart = Log.ErrorCount
         lngErrJournalAtStart = Log.ErrorJournalCount
         eelAtStart = Operation.ErrorLevel
@@ -439,7 +472,9 @@ Public Sub RunSelected(colTestKeys As Collection)
                 dTest("status") = etsErrored
                 dTest("errorMessage") = "Not callable (Option Private Module or not found): " & strProcName
                 this.ErroredCount = this.ErroredCount + 1
-                LogTestResult strProcName, "SKIP", "orange"
+                ' Recorded as an error, as it always was -- it was never a skip, and
+                ' "SKIP" now names the SKIPPED status.
+                LogTestResult strProcName, "NOT CALLABLE", "red"
                 Log.Add "    " & dTest("errorMessage"), False
                 GoTo NextTest
             End If
@@ -458,37 +493,45 @@ Public Sub RunSelected(colTestKeys As Collection)
         Set dTest("assertionResults") = this.AssertionResults
         dTest("durationMs") = CLng((Perf.MicroTimer - curStart) * 1000)
 
-        ' Classify outcome and log result
-        If lngErrNum <> 0 Then
-            dTest("status") = etsErrored
-            dTest("errorMessage") = "Error " & lngErrNum & ": " & strErrDesc
-            this.ErroredCount = this.ErroredCount + 1
-            LogTestResult strProcName, "ERROR", "red", dTest("durationMs")
-            Log.Add "    " & dTest("errorMessage"), False
-        ElseIf Log.ErrorCount > lngErrAtStart Or Operation.ErrorLevel > eelAtStart Then
-            dTest("status") = etsErrored
-            AttachLoggedErrors dTest, lngErrJournalAtStart
-            If Not dTest.Exists("errorMessage") Then
-                dTest("errorMessage") = T("Logged error(s) during test (see console or TestRun log)")
-            End If
-            this.ErroredCount = this.ErroredCount + 1
-            LogTestResult strProcName, "ERROR", "red", dTest("durationMs")
-            Log.Add "    " & dTest("errorMessage"), False
-        ElseIf this.AssertionCounter = 0 Then
-            dTest("status") = etsEmpty
-            this.EmptyCount = this.EmptyCount + 1
-            LogTestResult strProcName, "EMPTY", "gray", dTest("durationMs")
-        ElseIf AnyAssertionFailed(this.AssertionResults) Then
-            dTest("status") = etsFailed
-            this.FailedCount = this.FailedCount + 1
-            LogTestResult strProcName, "FAIL", "red", dTest("durationMs")
-            LogAssertionDetails this.AssertionResults
-        Else
-            dTest("status") = etsPassed
-            this.PassedCount = this.PassedCount + 1
-            LogTestResult strProcName, "PASS", "green", dTest("durationMs")
-            LogAssertionDetails this.AssertionResults
-        End If
+        ' Classify outcome and log result (see ClassifyOutcome for the order)
+        Select Case ClassifyOutcome(lngErrNum, _
+                (Log.ErrorCount > lngErrAtStart Or Operation.ErrorLevel > eelAtStart), _
+                this.AssertionCounter, AnyAssertionFailed(this.AssertionResults), _
+                this.SkipRequested)
+            Case etsErrored
+                dTest("status") = etsErrored
+                If lngErrNum <> 0 Then
+                    dTest("errorMessage") = "Error " & lngErrNum & ": " & strErrDesc
+                Else
+                    AttachLoggedErrors dTest, lngErrJournalAtStart
+                    If Not dTest.Exists("errorMessage") Then
+                        dTest("errorMessage") = T("Logged error(s) during test (see console or TestRun log)")
+                    End If
+                End If
+                this.ErroredCount = this.ErroredCount + 1
+                LogTestResult strProcName, "ERROR", "red", dTest("durationMs")
+                Log.Add "    " & dTest("errorMessage"), False
+            Case etsFailed
+                dTest("status") = etsFailed
+                this.FailedCount = this.FailedCount + 1
+                LogTestResult strProcName, "FAIL", "red", dTest("durationMs")
+                LogAssertionDetails this.AssertionResults
+            Case etsSkipped
+                dTest("status") = etsSkipped
+                dTest("errorMessage") = this.SkipReason
+                this.SkippedCount = this.SkippedCount + 1
+                LogTestResult strProcName, "SKIP", "orange", dTest("durationMs")
+                Log.Add "    " & this.SkipReason, False
+            Case etsEmpty
+                dTest("status") = etsEmpty
+                this.EmptyCount = this.EmptyCount + 1
+                LogTestResult strProcName, "EMPTY", "gray", dTest("durationMs")
+            Case Else
+                dTest("status") = etsPassed
+                this.PassedCount = this.PassedCount + 1
+                LogTestResult strProcName, "PASS", "green", dTest("durationMs")
+                LogAssertionDetails this.AssertionResults
+        End Select
 
 NextTest:
         ' Compact MCP stream (dots / named slow / FAIL) is separate from the
@@ -507,6 +550,11 @@ NextTest:
             this.CurrentTestKey = vbNullString
         End If
     Next varKey
+
+    ' Then the compiled binaries' suites, one binary at a time, as decided.
+    If Not dExternalPlan Is Nothing And this.State <> etrsCancelled Then
+        If dExternalPlan.Count > 0 Then RunExternalHosts dExternalPlan
+    End If
 
 AfterTestLoop:
     FlushMcpDots
@@ -884,6 +932,717 @@ End Sub
 
 
 '---------------------------------------------------------------------------------------
+' Procedure : RecordSkip
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : Called by HandleTestSkip when a test declares, through TestSkip, that it
+'           : cannot run here. The test is recorded as SKIPPED with the reason -- unless
+'           : something worse has already happened to it; see ClassifyOutcome.
+'---------------------------------------------------------------------------------------
+'
+Public Sub RecordSkip(ByVal strReason As String)
+    this.SkipRequested = True
+    If Len(this.SkipReason) = 0 Then
+        If Len(strReason) = 0 Then strReason = T("Skipped (no reason given)")
+        this.SkipReason = strReason
+    End If
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : ClassifyOutcome
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : The status a finished test earns, from what happened while it ran.
+'           : ERRORED > FAILED > SKIPPED > EMPTY > PASSED: a failure before a skip is
+'           : still a failure that happened, and passing setup checks before a skip do
+'           : not make the test a pass.
+'---------------------------------------------------------------------------------------
+'
+Public Function ClassifyOutcome(ByVal lngErrNumber As Long, ByVal blnLoggedError As Boolean, _
+    ByVal lngAssertions As Long, ByVal blnAnyFailed As Boolean, _
+    ByVal blnSkipped As Boolean) As eTestStatus
+    If lngErrNumber <> 0 Or blnLoggedError Then
+        ClassifyOutcome = etsErrored
+    ElseIf blnAnyFailed Then
+        ClassifyOutcome = etsFailed
+    ElseIf blnSkipped Then
+        ClassifyOutcome = etsSkipped
+    ElseIf lngAssertions = 0 Then
+        ClassifyOutcome = etsEmpty
+    Else
+        ClassifyOutcome = etsPassed
+    End If
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : RunIsGreen
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : The one definition of a green run, used everywhere a verdict is given:
+'           : not cancelled, something passed, and nothing failed, errored or was
+'           : skipped. A skipped test was not tested, so a run containing one has not
+'           : shown that everything works.
+'---------------------------------------------------------------------------------------
+'
+Public Function RunIsGreen(ByVal blnCancelled As Boolean, ByVal lngPassed As Long, _
+    ByVal lngFailed As Long, ByVal lngErrored As Long, ByVal lngSkipped As Long) As Boolean
+    RunIsGreen = (Not blnCancelled) And _
+        (lngFailed = 0 And lngErrored = 0 And lngSkipped = 0 And lngPassed > 0)
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : IsInsideTestedProject / SelfHostRefusalJson
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : True when the runner's own code (strCodePath, CodeProject) is the database
+'           : it is about to test (strCurrentPath, CurrentProject). Assertions reach the
+'           : runner through the INSTALLED add-in, so a runner executing inside the
+'           : project under test never receives one: every test reports EMPTY and the
+'           : run proves nothing -- and running a runner inside the project it rewrites
+'           : has crashed Access. ExecuteTests refuses the run when this is True, and
+'           : SelfHostRefusalJson is what a headless caller gets back instead.
+'---------------------------------------------------------------------------------------
+'
+Public Function IsInsideTestedProject(ByVal strCodePath As String, ByVal strCurrentPath As String) As Boolean
+    ' An empty path names no database, so it cannot be the same one. ExecuteTests
+    ' has already refused a run with no database open; this keeps the predicate
+    ' from reading two unknowns as a match.
+    If Len(strCodePath) = 0 Or Len(strCurrentPath) = 0 Then Exit Function
+    IsInsideTestedProject = (StrComp(strCodePath, strCurrentPath, vbTextCompare) = 0)
+End Function
+
+Public Function SelfHostRefusalJson() As String
+    SelfHostRefusalJson = "{""error"":""Refusing to run tests from inside the project under test: " & _
+        "its assertions would never reach the runner. Install the add-in and run the tests " & _
+        "through the installed add-in."",""allPassed"":false}"
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : MergeExternalRun
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : Merge the results of a compiled binary's unit suites (the worker's --test,
+'           : the library's TestRunner.RunAll) into this runner, one test per check.
+'           : strBuiltPath is this checkout's build of that binary: if the file that
+'           : actually ran is not identical to it, or there is no build, every result
+'           : from the binary is recorded as SKIPPED with the reason, because it
+'           : describes some other build. JSON that cannot be read, or that reports an
+'           : error, becomes one ERRORED entry -- never zero tests.
+'---------------------------------------------------------------------------------------
+'
+Public Sub MergeExternalRun(ByVal strBinary As String, ByVal strJson As String, _
+    ByVal strBuiltPath As String)
+
+    Dim dRoot As Dictionary
+    Dim dTests As Dictionary
+    Dim dTest As Dictionary
+    Dim varKey As Variant
+    Dim strReason As String
+
+    If this.Tests Is Nothing Then Set this.Tests = New Dictionary
+    If this.SuiteMap Is Nothing Then Set this.SuiteMap = New Dictionary
+
+    ' A result that does not parse is not "no tests": it is a run that failed.
+    On Error Resume Next
+    Set dRoot = ParseJson(strJson)
+    If Err.Number <> 0 Then Set dRoot = Nothing
+    Err.Clear
+    On Error GoTo 0
+
+    If dRoot Is Nothing Then
+        AddExternalRunError strBinary, T("The {0} test run did not return readable results: {1}", _
+            var0:=strBinary, var1:=Left$(strJson, 200))
+    ElseIf dRoot.Exists("error") Then
+        AddExternalRunError strBinary, T("The {0} test run reported an error: {1}", _
+            var0:=strBinary, var1:=CStr(Nz(dRoot("error"), vbNullString)))
+    ElseIf Not dRoot.Exists("tests") Then
+        AddExternalRunError strBinary, T("The {0} test run returned no tests.", var0:=strBinary)
+    ElseIf TypeName(dRoot("tests")) <> "Dictionary" Then
+        AddExternalRunError strBinary, T("The {0} test run returned no tests.", var0:=strBinary)
+    Else
+        ' Results from a file that is not this checkout's build describe some other
+        ' code. Every one of them is SKIPPED, with the reason, rather than trusted.
+        strReason = modTestExternal.IdentitySkipReason( _
+            CStr(Nz(dRoot("path"), vbNullString)), strBuiltPath)
+        Set dTests = dRoot("tests")
+        For Each varKey In dTests.Keys
+            Set dTest = DictionaryFromStateEntry(CStr(varKey), dTests(CStr(varKey)))
+            dTest("sourceType") = "external"
+            dTest("fromPriorRun") = False
+            If Len(strReason) > 0 Then
+                dTest("status") = etsSkipped
+                dTest("errorMessage") = strReason
+            End If
+            AddOrReplaceTest CStr(varKey), dTest
+        Next varKey
+    End If
+
+    RebuildCountsFromTests
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : SetExternalPlan
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : Which compiled binaries the NEXT run includes, and with which suites
+'           : (see modTestExternal.ExternalRunPlan). Used once and then cleared. A
+'           : filtered run sets it from its filters; without it, RunAll includes every
+'           : binary and RunSelected the binaries of the external keys it was given.
+'---------------------------------------------------------------------------------------
+'
+Public Sub SetExternalPlan(ByVal dPlan As Dictionary)
+    Set this.ExternalPlan = dPlan
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : RunExternalHosts
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : Run the planned binaries' suites as worker jobs -- the worker's own, then
+'           : the library's in a disposable second Access -- and merge each binary's
+'           : results as tests of this run. One binary at a time.
+'---------------------------------------------------------------------------------------
+'
+Private Sub RunExternalHosts(ByVal dPlan As Dictionary)
+
+    Dim varBinary As Variant
+    Dim strBinary As String
+    Dim strJson As String
+    Dim strError As String
+    Dim colChanged As Collection
+    Dim varKey As Variant
+
+    Set colChanged = New Collection
+
+    For Each varBinary In Split(modTestExternal.EXTERNAL_BINARIES, ",")
+        strBinary = CStr(varBinary)
+        If dPlan.Exists(strBinary) Then
+            If this.CancelRequested Or (Operation.Status <> eosRunning) Then
+                this.State = etrsCancelled
+                Exit For
+            End If
+            Log.Add strBinary & " (" & IIf(Len(CStr(dPlan(strBinary))) = 0, T("all suites"), _
+                CStr(dPlan(strBinary))) & ")", True, True, vbNullString, True
+            If Not MCP.IsActive Then Log.Flush
+            strJson = RunExternalJob(strBinary, CStr(dPlan(strBinary)), ExternalHistory(strBinary), strError)
+            MergeExternalResult strBinary, strJson, strError, CStr(dPlan(strBinary)), colChanged
+        End If
+    Next varBinary
+
+    modTestRunnerUI.StreamExternalProgress vbNullString
+
+    ' The web runner's tree was published before these tests existed. Republish it,
+    ' then send their results, so each appears as a row of its own.
+    If colChanged.Count > 0 Then
+        modTestRunnerUI.RepublishTestTree Me.GetTestTreeAsJson
+        For Each varKey In colChanged
+            If this.Tests.Exists(CStr(varKey)) Then
+                modTestRunnerUI.StreamTestComplete CStr(varKey), this.Tests(CStr(varKey))
+            End If
+        Next varKey
+    End If
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : RunExternalJob
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : Dispatch one binary's test job and wait for its result. Returns the
+'           : recorder's JSON, or "" with the reason in strError.
+'           :
+'           : NO FIXED TIMEOUT. The wait ends when the result arrives, when the worker's
+'           : process is gone, or when the run has been SILENT -- measured from its last
+'           : heartbeat -- for longer than StallThresholdMs allows for the phase it is in.
+'           : A slow run keeps beating and is waited for; a stuck one stops beating and
+'           : is ended, worker and any Access it started, so nothing is left behind.
+'---------------------------------------------------------------------------------------
+'
+Private Function RunExternalJob(ByVal strBinary As String, ByVal strSuites As String, _
+    ByVal dHistory As Dictionary, ByRef strError As String) As String
+
+    Dim strJobType As String
+    Dim dExtra As Dictionary
+    Dim strJobId As String
+    Dim strDispatchError As String
+    Dim strBeatPath As String
+    Dim curDispatched As Currency
+    Dim strResult As String
+    Dim strCollectError As String
+    Dim dBeat As Dictionary
+    Dim strPhase As String
+    Dim dblSilentMs As Double
+    Dim lngWorkerPid As Long
+    Dim lngHostPid As Long
+    Dim lngBeatPid As Long
+    Dim strLabel As String
+    Dim strLastLabel As String
+    Dim strHistoryKey As String
+    Dim objRoot As Object
+
+    strError = vbNullString
+
+    If strBinary = "Worker" Then
+        strJobType = JOB_TYPE_RUN_TESTS
+    Else
+        strJobType = JOB_TYPE_RUN_LIBRARY_TESTS
+        ' Runs are one at a time, so any copy still there belongs to a run that ended early.
+        modTestExternal.SweepRunCopies CurrentProject.Path
+        Set dExtra = New Dictionary
+        dExtra.Add "addin_path", modTestExternal.InstalledAddInRunPath
+        dExtra.Add "scratch_folder", modTestExternal.ScratchFolder(CurrentProject.Path)
+        ' Forwarded, not inherited: an Access started through COM does not get this
+        ' process's environment.
+        dExtra.Add "negative_control", (Len(Environ$(modTestExternal.NEGATIVE_CONTROL_VARIABLE)) > 0)
+    End If
+
+    strJobId = modRunVbaJobs.DispatchJob(strJobType, strSuites, strDispatchError, dExtra)
+    If Len(strJobId) = 0 Then
+        strError = T("The {0} suites could not be started: {1}", var0:=strBinary, var1:=strDispatchError)
+        Exit Function
+    End If
+
+    strBeatPath = modRunVbaJobs.JobHeartbeatPath(modRunVbaJobs.JobReservationPath(strJobId))
+    curDispatched = Perf.MicroTimer
+
+    Do
+        DoEvents
+        modTestRunnerUI.PollBridgeCancel
+
+        If modRunVbaJobs.CollectJob(strJobId, strResult, strCollectError) Then Exit Do
+        If Len(strCollectError) > 0 Then
+            strError = T("The {0} suites' result could not be read: {1}", var0:=strBinary, var1:=strCollectError)
+            Exit Function
+        End If
+
+        If lngWorkerPid = 0 Then lngWorkerPid = modRunVbaJobs.JobWorkerPid(strJobId)
+
+        If this.CancelRequested Or (Operation.Status <> eosRunning) Then
+            modTestExternal.EndProcess lngWorkerPid
+            modTestExternal.EndProcess lngHostPid
+            this.State = etrsCancelled
+            strError = T("The {0} suites were cancelled.", var0:=strBinary)
+            Exit Function
+        End If
+
+        If modRunVbaJobs.JobRunState(strJobId) = ejrsDied Then
+            ' A worker can publish and exit between two polls; look once more.
+            If modRunVbaJobs.CollectJob(strJobId, strResult, strCollectError) Then Exit Do
+            modTestExternal.EndProcess lngHostPid
+            strError = T("The {0} worker stopped without returning a result.", var0:=strBinary)
+            Exit Function
+        End If
+
+        Set dBeat = modTestExternal.ReadHeartbeat(strBeatPath)
+        If dBeat Is Nothing Then
+            strPhase = "dispatch"
+            dblSilentMs = (Perf.MicroTimer - curDispatched) * 1000
+            strLabel = strBinary & ": " & T("starting")
+        Else
+            strPhase = CStr(Nz(dBeat("phase"), vbNullString))
+            dblSilentMs = modTestExternal.HeartbeatAgeMs(dBeat)
+            ' Beats written from inside a second Access carry that instance's pid; the
+            ' worker's own beats name it as host_pid. Either way, remember it.
+            If dBeat.Exists("host_pid") Then lngHostPid = CLng(Nz(dBeat("host_pid"), 0))
+            lngBeatPid = CLng(Nz(dBeat("pid"), 0))
+            If lngBeatPid > 0 And lngWorkerPid > 0 And lngBeatPid <> lngWorkerPid Then lngHostPid = lngBeatPid
+            If strPhase = "suite" Then
+                strLabel = CStr(Nz(dBeat("suite"), strBinary)) & " (" & _
+                    (CLng(Nz(dBeat("suites_done"), 0)) + 1) & "/" & CLng(Nz(dBeat("suites_total"), 0)) & ")"
+            Else
+                strLabel = strBinary & ": " & strPhase
+            End If
+        End If
+
+        If strLabel <> strLastLabel Then
+            strLastLabel = strLabel
+            Log.Progress 0, 1, strLabel
+            modTestRunnerUI.StreamExternalProgress strLabel
+            Operation.Pulse
+        End If
+
+        ' During a suite, the history that applies is that suite's own; the host's
+        ' steps around the suites have none and get the floor.
+        strHistoryKey = strPhase
+        If strPhase = "suite" And Not dBeat Is Nothing Then strHistoryKey = CStr(Nz(dBeat("suite"), strPhase))
+        If dblSilentMs > modTestExternal.StallThresholdMs(dHistory, strHistoryKey) Then
+            modTestExternal.EndProcess lngWorkerPid
+            modTestExternal.EndProcess lngHostPid
+            strError = T("The {0} suites stopped responding: nothing was heard for {1} s during '{2}'. " & _
+                "The worker and any Access instance it started were ended.", _
+                var0:=strBinary, var1:=Format$(dblSilentMs / 1000, "0"), var2:=strLabel)
+            Exit Function
+        End If
+
+        Pause 0.1
+    Loop
+
+    ' A job that could not run returns the worker's failure envelope, not results.
+    On Error Resume Next
+    Set objRoot = ParseJson(strResult)
+    If Err.Number <> 0 Then Set objRoot = Nothing
+    Err.Clear
+    On Error GoTo 0
+    If Not objRoot Is Nothing Then
+        If TypeName(objRoot) = "Dictionary" Then
+            If objRoot.Exists("success") Then
+                If objRoot("success") = False Then
+                    strError = T("The {0} suites could not run: {1}", var0:=strBinary, _
+                        var1:=CStr(Nz(objRoot("error_message"), vbNullString)))
+                    Exit Function
+                End If
+            End If
+        End If
+    End If
+
+    RunExternalJob = strResult
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : ExternalHistory
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : How long each of this binary's suites took when last recorded -- module
+'           : name ("Worker_WatchdogGuardTests") -> ms, from the durable state. The
+'           : silence allowed while a suite runs is derived from THAT suite's history
+'           : only. A single bound for every suite was tried first, and after a run of
+'           : one fast suite it allowed three seconds to a suite that legitimately
+'           : blocks for longer, which was then killed as stuck. A suite with no history
+'           : gets the floor.
+'---------------------------------------------------------------------------------------
+'
+Private Function ExternalHistory(ByVal strBinary As String) As Dictionary
+
+    Dim dRoot As Dictionary
+    Dim dTests As Dictionary
+    Dim dEntry As Dictionary
+    Dim dSums As Dictionary
+    Dim varKey As Variant
+    Dim strModule As String
+
+    Set ExternalHistory = New Dictionary
+    On Error Resume Next
+
+    Set dRoot = modTestState.LoadState
+    If dRoot Is Nothing Then Exit Function
+    If Not dRoot.Exists("tests") Then Exit Function
+    If TypeName(dRoot("tests")) <> "Dictionary" Then Exit Function
+    Set dTests = dRoot("tests")
+
+    Set dSums = New Dictionary
+    For Each varKey In dTests.Keys
+        If StrComp(Left$(CStr(varKey), Len(strBinary) + 1), strBinary & "_", vbTextCompare) = 0 Then
+            If TypeName(dTests(varKey)) = "Dictionary" Then
+                Set dEntry = dTests(varKey)
+                If dEntry.Exists("moduleName") And dEntry.Exists("durationMs") Then
+                    strModule = CStr(Nz(dEntry("moduleName"), vbNullString))
+                    If Len(strModule) > 0 And strModule <> strBinary & "_Run" Then
+                        dSums(strModule) = CDbl(Nz(dSums(strModule), 0)) + CDbl(Nz(dEntry("durationMs"), 0))
+                    End If
+                End If
+            End If
+        End If
+    Next varKey
+
+    For Each varKey In dSums.Keys
+        If CDbl(dSums(varKey)) > 0 Then ExternalHistory.Add CStr(varKey), CDbl(dSums(varKey))
+    Next varKey
+    Err.Clear
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : MergeExternalResult
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : Merge one binary's run into this run: its results, or one ERRORED entry
+'           : with the reason. The counts stay this RUN's -- MergeExternalRun recounts
+'           : the whole dictionary, which after a partial run holds earlier results too
+'           : -- and entries of the suites this run covered that it no longer reports are
+'           : removed, so an old result never stands in for a new one. Every entry that
+'           : changed is logged and added to colChanged for the web runner.
+'---------------------------------------------------------------------------------------
+'
+Private Sub MergeExternalResult(ByVal strBinary As String, ByVal strJson As String, _
+    ByVal strError As String, ByVal strSuites As String, ByVal colChanged As Collection)
+
+    Dim dBefore As Dictionary
+    Dim colMine As Collection
+    Dim varKey As Variant
+    Dim dTest As Dictionary
+    Dim strModule As String
+    Dim lngPassed As Long, lngFailed As Long, lngErrored As Long, lngEmpty As Long
+    Dim lngSkipped As Long, lngTotalA As Long, lngPassedA As Long, lngFailedA As Long
+    Dim colAssertions As Collection
+
+    lngPassed = this.PassedCount: lngFailed = this.FailedCount
+    lngErrored = this.ErroredCount: lngEmpty = this.EmptyCount
+    lngSkipped = this.SkippedCount: lngTotalA = this.TotalAssertions
+    lngPassedA = this.PassedAssertions: lngFailedA = this.FailedAssertions
+
+    Set dBefore = New Dictionary
+    For Each varKey In this.Tests.Keys
+        dBefore.Add CStr(varKey), ObjPtr(this.Tests(CStr(varKey)))
+    Next varKey
+
+    If Len(strError) > 0 Then
+        AddExternalRunError strBinary, strError
+    Else
+        MergeExternalRun strBinary, strJson, modTestExternal.BuiltBinaryPath(CurrentProject.Path, strBinary)
+    End If
+
+    this.PassedCount = lngPassed: this.FailedCount = lngFailed
+    this.ErroredCount = lngErrored: this.EmptyCount = lngEmpty
+    this.SkippedCount = lngSkipped: this.TotalAssertions = lngTotalA
+    this.PassedAssertions = lngPassedA: this.FailedAssertions = lngFailedA
+
+    ' What this run produced: new keys, and keys whose record was replaced.
+    Set colMine = New Collection
+    For Each varKey In this.Tests.Keys
+        If Not dBefore.Exists(CStr(varKey)) Then
+            colMine.Add CStr(varKey)
+        ElseIf dBefore(CStr(varKey)) <> ObjPtr(this.Tests(CStr(varKey))) Then
+            colMine.Add CStr(varKey)
+        End If
+    Next varKey
+
+    RemoveUnreported strBinary, strSuites, colMine
+
+    ' These ran in THIS run, so they join its keys: the durable state saves a test's
+    ' result only when its key is among them, and keeps anything else as it was.
+    If this.LastRunKeys Is Nothing Then Set this.LastRunKeys = New Collection
+    For Each varKey In colMine
+        Set dTest = this.Tests(CStr(varKey))
+        AccumulateCountsFromTest dTest
+        colChanged.Add CStr(varKey)
+        this.LastRunKeys.Add CStr(varKey)
+        If CStr(Nz(dTest("moduleName"), vbNullString)) <> strModule Then
+            strModule = CStr(Nz(dTest("moduleName"), vbNullString))
+            Log.Add strModule, True, True, vbNullString, True
+        End If
+        Select Case CLng(dTest("status"))
+            Case etsPassed: LogTestResult CStr(dTest("procName")), "PASS", "green", CLng(Nz(dTest("durationMs"), 0))
+            Case etsFailed: LogTestResult CStr(dTest("procName")), "FAIL", "red", CLng(Nz(dTest("durationMs"), 0))
+            Case etsErrored: LogTestResult CStr(dTest("procName")), "ERROR", "red", CLng(Nz(dTest("durationMs"), 0))
+            Case etsSkipped: LogTestResult CStr(dTest("procName")), "SKIP", "orange", CLng(Nz(dTest("durationMs"), 0))
+            Case Else: LogTestResult CStr(dTest("procName")), "EMPTY", "gray", CLng(Nz(dTest("durationMs"), 0))
+        End Select
+        If CLng(dTest("status")) <> etsPassed Then
+            If dTest.Exists("errorMessage") Then Log.Add "    " & CStr(Nz(dTest("errorMessage"), vbNullString)), False
+            If CLng(dTest("status")) = etsFailed And dTest.Exists("assertionResults") Then
+                Set colAssertions = dTest("assertionResults")
+                LogAssertionDetails colAssertions
+            End If
+        End If
+    Next varKey
+
+End Sub
+
+
+' Removes this binary's entries that the run covered but did not report: a check that
+' no longer exists, or every result of a run that failed and was recorded as one
+' ERRORED entry. Suites the run did not cover keep their results.
+Private Sub RemoveUnreported(ByVal strBinary As String, ByVal strSuites As String, ByVal colMine As Collection)
+
+    Dim dMine As Dictionary
+    Dim colStale As Collection
+    Dim varKey As Variant
+    Dim varSuite As Variant
+    Dim strModule As String
+    Dim blnCovered As Boolean
+
+    Set dMine = New Dictionary
+    For Each varKey In colMine
+        dMine(CStr(varKey)) = True
+    Next varKey
+
+    Set colStale = New Collection
+    For Each varKey In this.Tests.Keys
+        If Not dMine.Exists(CStr(varKey)) Then
+            If StrComp(Left$(CStr(varKey), Len(strBinary) + 1), strBinary & "_", vbTextCompare) = 0 Then
+                strModule = Left$(CStr(varKey), InStr(1, CStr(varKey) & ".", ".") - 1)
+                If StrComp(strModule, strBinary & "_Run", vbTextCompare) = 0 Or Len(strSuites) = 0 Then
+                    blnCovered = True
+                Else
+                    blnCovered = False
+                    For Each varSuite In Split(strSuites, ",")
+                        If StrComp(strModule, strBinary & "_" & Trim$(CStr(varSuite)), vbTextCompare) = 0 Then blnCovered = True
+                    Next varSuite
+                End If
+                If blnCovered Then colStale.Add CStr(varKey)
+            End If
+        End If
+    Next varKey
+
+    For Each varKey In colStale
+        RemoveTest CStr(varKey)
+    Next varKey
+
+End Sub
+
+
+' Removes a test record, keeping SuiteMap in step.
+Private Sub RemoveTest(ByVal strKey As String)
+
+    Dim strFolder As String
+    Dim colKeys As Collection
+    Dim lngIdx As Long
+
+    If Not this.Tests.Exists(strKey) Then Exit Sub
+    strFolder = CStr(Nz(this.Tests(strKey)("folder"), vbNullString))
+    this.Tests.Remove strKey
+    If this.SuiteMap.Exists(strFolder) Then
+        Set colKeys = this.SuiteMap(strFolder)
+        For lngIdx = colKeys.Count To 1 Step -1
+            If CStr(colKeys(lngIdx)) = strKey Then colKeys.Remove lngIdx
+        Next lngIdx
+    End If
+
+End Sub
+
+
+' Splits a run's keys into VBA tests and the compiled binaries' tests.
+Private Sub SplitRunKeys(ByVal colKeys As Collection, ByRef colVba As Collection, ByRef colExternal As Collection)
+
+    Dim varKey As Variant
+    Dim varBinary As Variant
+    Dim blnExternal As Boolean
+    Dim dTest As Dictionary
+
+    Set colVba = New Collection
+    Set colExternal = New Collection
+
+    For Each varKey In colKeys
+        blnExternal = False
+        If this.Tests.Exists(CStr(varKey)) Then
+            Set dTest = this.Tests(CStr(varKey))
+            If dTest.Exists("sourceType") Then blnExternal = (CStr(Nz(dTest("sourceType"), vbNullString)) = "external")
+        End If
+        If Not blnExternal Then
+            For Each varBinary In Split(modTestExternal.EXTERNAL_BINARIES, ",")
+                If StrComp(Left$(CStr(varKey), Len(varBinary) + 1), varBinary & "_", vbTextCompare) = 0 Then blnExternal = True
+            Next varBinary
+        End If
+        If blnExternal Then
+            colExternal.Add CStr(varKey)
+        Else
+            colVba.Add CStr(varKey)
+        End If
+    Next varKey
+
+End Sub
+
+
+' Adds dFrom's binaries to dInto. A binary with every suite ("") on either side keeps
+' every suite; otherwise the suite lists are combined.
+Private Sub MergePlans(ByVal dInto As Dictionary, ByVal dFrom As Dictionary)
+
+    Dim varBinary As Variant
+    Dim varSuite As Variant
+    Dim strList As String
+
+    For Each varBinary In dFrom.Keys
+        If Not dInto.Exists(varBinary) Then
+            dInto.Add varBinary, dFrom(varBinary)
+        ElseIf Len(CStr(dInto(varBinary))) = 0 Or Len(CStr(dFrom(varBinary))) = 0 Then
+            dInto(varBinary) = vbNullString
+        Else
+            strList = CStr(dInto(varBinary))
+            For Each varSuite In Split(CStr(dFrom(varBinary)), ",")
+                If InStr(1, "," & strList & ",", "," & varSuite & ",", vbTextCompare) = 0 Then
+                    strList = strList & "," & varSuite
+                End If
+            Next varSuite
+            dInto(varBinary) = strList
+        End If
+    Next varBinary
+
+End Sub
+
+
+Private Function CollectionToArray(ByVal col As Collection) As Variant
+    Dim varOut() As Variant
+    Dim lngIdx As Long
+    If col.Count = 0 Then
+        CollectionToArray = Array()
+        Exit Function
+    End If
+    ReDim varOut(0 To col.Count - 1)
+    For lngIdx = 1 To col.Count
+        varOut(lngIdx - 1) = col(lngIdx)
+    Next lngIdx
+    CollectionToArray = varOut
+End Function
+
+
+' One ERRORED test standing for a binary's whole run, so a run that could not report
+' is visible as a failure rather than as a binary with no tests.
+Private Sub AddExternalRunError(ByVal strBinary As String, ByVal strMessage As String)
+
+    Dim dTest As Dictionary
+    Dim colAssertions As Collection
+    Dim dA As Dictionary
+    Dim colTags As Collection
+
+    Set dA = New Dictionary
+    dA.Add "seq", 1&
+    dA.Add "passed", False
+    dA.Add "context", strMessage
+    Set colAssertions = New Collection
+    colAssertions.Add dA
+    Set colTags = New Collection
+    colTags.Add "external"
+    colTags.Add LCase$(strBinary)
+
+    Set dTest = New Dictionary
+    dTest.Add "moduleName", strBinary & "_Run"
+    dTest.Add "procName", "RunAll"
+    dTest.Add "folder", "Tests." & strBinary
+    dTest.Add "line", 0&
+    dTest.Add "sourceType", "external"
+    dTest.Add "status", etsErrored
+    dTest.Add "durationMs", 0&
+    Set dTest("assertionResults") = colAssertions
+    Set dTest("tags") = colTags
+    dTest.Add "errorMessage", strMessage
+    dTest.Add "lastRunAt", Format$(Now, "yyyy-mm-dd hh:nn:ss")
+    dTest.Add "fromPriorRun", False
+
+    AddOrReplaceTest strBinary & "_Run.RunAll", dTest
+
+End Sub
+
+
+' Adds a test record, or replaces the one under the same key, keeping SuiteMap in step.
+Private Sub AddOrReplaceTest(ByVal strKey As String, ByVal dTest As Dictionary)
+
+    Dim strFolder As String
+
+    If this.Tests.Exists(strKey) Then
+        Set this.Tests(strKey) = dTest
+        Exit Sub
+    End If
+
+    this.Tests.Add strKey, dTest
+    strFolder = CStr(Nz(dTest("folder"), vbNullString))
+    If Not this.SuiteMap.Exists(strFolder) Then this.SuiteMap.Add strFolder, New Collection
+    this.SuiteMap(strFolder).Add strKey
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
 ' Procedure : GetResultsAsJson
 ' Author    : Adam Waller
 ' Date      : 5/7/2026
@@ -901,11 +1660,11 @@ Public Function GetResultsAsJson(Optional ByVal strJUnitPath As String = vbNullS
     modTestRunnerDiag.DiagBegin "results.json"
     GetResultsAsJson = modJsonEmit.EmitTestResultsJson(this.Tests, RunDurationMs, _
         (this.State = etrsCancelled), _
-        (this.State <> etrsCancelled) And _
-            (this.FailedCount = 0 And this.ErroredCount = 0 And this.PassedCount > 0), _
+        RunIsGreen((this.State = etrsCancelled), this.PassedCount, this.FailedCount, _
+            this.ErroredCount, this.SkippedCount), _
         this.PassedCount, this.FailedCount, this.ErroredCount, this.EmptyCount, _
         this.TotalAssertions, this.PassedAssertions, this.FailedAssertions, _
-        strJUnitPath, strStatePath, strLogPath, strResultsPath)
+        strJUnitPath, strStatePath, strLogPath, strResultsPath, this.SkippedCount)
     modTestRunnerDiag.DiagEnd "results.json", "chars=" & Len(GetResultsAsJson)
     modTestRunnerDiag.DiagSize "results.json", Len(GetResultsAsJson)
 
@@ -1046,10 +1805,15 @@ Public Sub MergeStateResults(dStateTests As Dictionary)
     If this.Tests.Count = 0 Then Exit Sub
 
     For Each varKey In dStateTests.Keys
+        Set dSrc = dStateTests(CStr(varKey))
         If this.Tests.Exists(CStr(varKey)) Then
-            Set dSrc = dStateTests(CStr(varKey))
             Set dTest = this.Tests(CStr(varKey))
             ApplyStateResultsToTest dTest, dSrc, True
+        ElseIf IsExternalStateEntry(dSrc) Then
+            ' A binary's test has no VBA source for a scan to find. It stays listed
+            ' from its last result until the binary is run again. A VBA test that
+            ' the scan did not find really is gone, and is not brought back.
+            AddOrReplaceTest CStr(varKey), DictionaryFromStateEntry(CStr(varKey), dSrc)
         End If
     Next varKey
 
@@ -1798,26 +2562,20 @@ End Function
 '---------------------------------------------------------------------------------------
 '
 Private Function StatusToString(lngStatus As Long) As String
-    Select Case lngStatus
-        Case etsPassed:  StatusToString = "PASSED"
-        Case etsFailed:  StatusToString = "FAILED"
-        Case etsErrored: StatusToString = "ERRORED"
-        Case etsEmpty:   StatusToString = "EMPTY"
-        Case Else:       StatusToString = "PENDING"
-    End Select
+    StatusToString = modTestState.TestStatusName(lngStatus)
 End Function
 
 
 Private Function StringToStatus(ByVal strStatus As String) As eTestStatus
+    StringToStatus = modTestState.TestStatusFromName(strStatus)
+End Function
 
-    Select Case UCase$(Trim$(strStatus))
-        Case "PASSED":  StringToStatus = etsPassed
-        Case "FAILED":  StringToStatus = etsFailed
-        Case "ERRORED": StringToStatus = etsErrored
-        Case "EMPTY":   StringToStatus = etsEmpty
-        Case Else:      StringToStatus = etsPending
-    End Select
 
+' True for a state entry that came from one of the add-in's compiled binaries.
+Private Function IsExternalStateEntry(ByVal dSrc As Dictionary) As Boolean
+    If dSrc.Exists("sourceType") Then
+        IsExternalStateEntry = (CStr(Nz(dSrc("sourceType"), vbNullString)) = "external")
+    End If
 End Function
 
 
@@ -1983,6 +2741,8 @@ Private Sub AccumulateCountsFromTest(ByVal dTest As Dictionary)
             this.ErroredCount = this.ErroredCount + 1
         Case etsEmpty
             this.EmptyCount = this.EmptyCount + 1
+        Case etsSkipped
+            this.SkippedCount = this.SkippedCount + 1
         Case Else
             Exit Sub
     End Select
@@ -2037,7 +2797,7 @@ Private Sub McpNoteTest(ByVal strTestKey As String, ByVal dTest As Dictionary)
     If lngMs > 0 Then strLine = strLine & "  " & FormatDuration(lngMs)
     McpLogLine strLine
 
-    If lngStatus = etsErrored Then
+    If lngStatus = etsErrored Or lngStatus = etsSkipped Then
         If dTest.Exists("errorMessage") Then
             If Len(CStr(dTest("errorMessage"))) > 0 Then
                 McpLogLine "    " & CStr(dTest("errorMessage"))
@@ -2113,6 +2873,7 @@ Private Function McpStatusTag(ByVal lngStatus As Long) As String
         Case etsFailed:  McpStatusTag = "FAIL"
         Case etsErrored: McpStatusTag = "ERROR"
         Case etsEmpty:   McpStatusTag = "EMPTY"
+        Case etsSkipped: McpStatusTag = "SKIP"
         Case Else:       McpStatusTag = "PEND"
     End Select
 End Function
@@ -2159,7 +2920,8 @@ Private Sub LogRunSummary()
     Dim lngTotal As Long
     Dim dblElapsed As Double
 
-    lngTotal = this.PassedCount + this.FailedCount + this.ErroredCount + this.EmptyCount
+    lngTotal = this.PassedCount + this.FailedCount + this.ErroredCount + this.EmptyCount + _
+        this.SkippedCount
     dblElapsed = Round((Perf.MicroTimer - this.RunStartTime), 3)
 
     With Log
@@ -2175,6 +2937,8 @@ Private Sub LogRunSummary()
             IIf(this.ErroredCount > 0, "red", vbNullString)
         LogSummaryLine "  Empty:        ", CStr(this.EmptyCount), _
             IIf(this.EmptyCount > 0, "gray", vbNullString)
+        LogSummaryLine "  Skipped:      ", CStr(this.SkippedCount), _
+            IIf(this.SkippedCount > 0, "orange", vbNullString)
         .Add "  Elapsed:      " & FormatDuration(CLng(dblElapsed * 1000))
         .Spacer True, SPACER_LEN
     End With
@@ -2342,6 +3106,7 @@ Private Sub ResetCounts()
     this.FailedCount = 0
     this.ErroredCount = 0
     this.EmptyCount = 0
+    this.SkippedCount = 0
     this.TotalAssertions = 0
     this.PassedAssertions = 0
     this.FailedAssertions = 0
@@ -2466,6 +3231,19 @@ Private Sub MergePriorResultsIntoDiscovered(ByVal dPrior As Dictionary)
         If dPrior.Exists(strMatchKey) Then
             Set dOld = dPrior(strMatchKey)
             MergePriorTestResult dNew, dOld
+        End If
+    Next varKey
+
+    ' The compiled binaries' tests are not procedures, so no scan rediscovers them.
+    ' Dropping them here lost every one of their results on the next save: the page
+    ' would show fewer tests than a run then ran, and a partial run would write only
+    ' the suites it touched.
+    For Each varKey In dPrior.Keys
+        Set dOld = dPrior(CStr(varKey))
+        If dOld.Exists("sourceType") Then
+            If CStr(Nz(dOld("sourceType"), vbNullString)) = "external" Then
+                If Not this.Tests.Exists(CStr(varKey)) Then AddOrReplaceTest CStr(varKey), dOld
+            End If
         End If
     Next varKey
 

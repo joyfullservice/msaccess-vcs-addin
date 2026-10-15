@@ -221,6 +221,8 @@
   .status-icon.fail { color: var(--fail-fg); }
   .status-icon.error { color: var(--error-fg); }
   .status-icon.skip { color: var(--skip-fg); }
+  .status-icon.empty { color: var(--skip-fg); }
+  .stat-dot.empty, .bar-seg.empty { background: var(--skip-dot); opacity: 0.5; }
   .status-icon.pending { color: var(--pending-fg); }
   .test-name { flex: 1; font-family: var(--font-mono); font-size: 11px; }
   .badge {
@@ -303,8 +305,20 @@ function webStatus(status, stale) {
   if (s === 'PASSED') return 'pass';
   if (s === 'FAILED') return 'fail';
   if (s === 'ERRORED') return 'error';
-  if (s === 'EMPTY') return 'skip';
+  // 'skip' is SKIPPED (declared not tested); 'empty' is EMPTY (ran, recorded nothing).
+  // EMPTY used to be shown as 'skip'; the two need different fixes.
+  if (s === 'SKIPPED') return 'skip';
+  if (s === 'EMPTY') return 'empty';
   return 'pending';
+}
+
+// The bucket a stale (carried-over) result is counted in.
+function bucketOf(status) {
+  if (status === 'PASSED') return 'pass';
+  if (status === 'FAILED') return 'fail';
+  if (status === 'ERRORED') return 'error';
+  if (status === 'SKIPPED') return 'skip';
+  return 'empty';
 }
 
 function statusIcon(st) {
@@ -312,6 +326,7 @@ function statusIcon(st) {
   if (st === 'fail') return '✗';
   if (st === 'error') return '!';
   if (st === 'skip') return '–';
+  if (st === 'empty') return '∅';
   return '○';
 }
 
@@ -327,7 +342,7 @@ function buildIndex(state) {
   const suites = {};
   const counts = {
     fresh: 0, stale: 0, pending: 0,
-    pass: 0, fail: 0, error: 0, skip: 0,
+    pass: 0, fail: 0, error: 0, skip: 0, empty: 0,
     executed: 0, assertions: 0
   };
 
@@ -346,10 +361,10 @@ function buildIndex(state) {
     };
     rows.push(row);
 
-    if (!suites[row.module]) suites[row.module] = { name: row.module, rows: [], counts: { pass: 0, fail: 0, error: 0, skip: 0, pending: 0 } };
+    if (!suites[row.module]) suites[row.module] = { name: row.module, rows: [], counts: { pass: 0, fail: 0, error: 0, skip: 0, empty: 0, pending: 0 } };
     suites[row.module].rows.push(row);
-    suites[row.module].counts[ws === 'stale' ? (status === 'PASSED' ? 'pass' : status === 'FAILED' ? 'fail' : status === 'ERRORED' ? 'error' : 'skip') : ws] =
-      (suites[row.module].counts[ws === 'stale' ? (status === 'PASSED' ? 'pass' : status === 'FAILED' ? 'fail' : status === 'ERRORED' ? 'error' : 'skip') : ws] || 0) + 1;
+    const bucket = ws === 'stale' ? bucketOf(status) : ws;
+    suites[row.module].counts[bucket] = (suites[row.module].counts[bucket] || 0) + 1;
 
     if (status === 'PENDING') {
       counts.pending++;
@@ -360,7 +375,8 @@ function buildIndex(state) {
       if (ws === 'pass' || (stale && status === 'PASSED')) counts.pass++;
       else if (ws === 'fail' || (stale && status === 'FAILED')) counts.fail++;
       else if (ws === 'error' || (stale && status === 'ERRORED')) counts.error++;
-      else if (ws === 'skip' || (stale && status === 'EMPTY')) counts.skip++;
+      else if (ws === 'skip' || (stale && status === 'SKIPPED')) counts.skip++;
+      else if (ws === 'empty' || (stale && status === 'EMPTY')) counts.empty++;
     }
     if (t.assertions) counts.assertions += t.assertions.length;
   }
@@ -409,7 +425,7 @@ function renderSuiteBars(suites) {
     const c = s.counts;
     const total = s.rows.length || 1;
   const parts = [
-      ['pass', c.pass], ['fail', c.fail], ['error', c.error], ['skip', c.skip], ['pending', c.pending]
+      ['pass', c.pass], ['fail', c.fail], ['error', c.error], ['skip', c.skip], ['empty', c.empty], ['pending', c.pending]
     ].filter(([, n]) => n > 0).map(([k, n]) =>
       `<div class="bar-seg ${k}" style="width:${(n / total) * 100}%"></div>`
     ).join('');
@@ -468,7 +484,7 @@ function renderDetail(row) {
 function matchesFilter(row, filter) {
   if (filter === 'all') return true;
   if (filter === 'failed') return row.status === 'FAILED' || row.status === 'ERRORED';
-  if (filter === 'skipped') return row.status === 'EMPTY';
+  if (filter === 'skipped') return row.status === 'SKIPPED';
   if (filter === 'pending') return row.status === 'PENDING';
   return true;
 }
@@ -497,6 +513,7 @@ function renderApp(state) {
           <div class="stat-pill"><span class="stat-dot fail"></span><span class="stat-num">${idx.counts.fail}</span><span class="stat-label">failed</span></div>
           <div class="stat-pill"><span class="stat-dot error"></span><span class="stat-num">${idx.counts.error}</span><span class="stat-label">errored</span></div>
           <div class="stat-pill"><span class="stat-dot skip"></span><span class="stat-num">${idx.counts.skip}</span><span class="stat-label">skipped</span></div>
+          <div class="stat-pill"><span class="stat-dot empty"></span><span class="stat-num">${idx.counts.empty}</span><span class="stat-label">empty</span></div>
           <div class="stat-pill"><span class="stat-dot pending"></span><span class="stat-num">${idx.counts.pending}</span><span class="stat-label">not run</span></div>
         </div>
         <div class="stats-row">

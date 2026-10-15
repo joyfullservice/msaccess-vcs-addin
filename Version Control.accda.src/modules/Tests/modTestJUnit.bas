@@ -38,6 +38,7 @@ Public Function ExportFromState(Optional ByVal strPath As String = vbNullString,
     Dim lngTotalTests As Long
     Dim lngTotalFailures As Long
     Dim lngTotalErrors As Long
+    Dim lngTotalSkipped As Long
     Dim strXml As String
 
     If Len(strPath) = 0 Then
@@ -75,6 +76,7 @@ Public Function ExportFromState(Optional ByVal strPath As String = vbNullString,
             dSuite.Add "tests", 0&
             dSuite.Add "failures", 0&
             dSuite.Add "errors", 0&
+            dSuite.Add "skipped", 0&
             dSuite.Add "time", 0#
             Set colSuiteTests = New Collection
             Set dSuite("cases") = colSuiteTests
@@ -94,6 +96,11 @@ Public Function ExportFromState(Optional ByVal strPath As String = vbNullString,
             Case "ERRORED"
                 dSuite("errors") = CLng(dSuite("errors")) + 1
                 lngTotalErrors = lngTotalErrors + 1
+            Case "SKIPPED", "EMPTY"
+                ' Both are written as <skipped/>, so both are counted as skipped: a
+                ' count that disagreed with the elements would mislead a CI summary.
+                dSuite("skipped") = CLng(dSuite("skipped")) + 1
+                lngTotalSkipped = lngTotalSkipped + 1
         End Select
 
         lngTotalTests = lngTotalTests + 1
@@ -101,7 +108,8 @@ Public Function ExportFromState(Optional ByVal strPath As String = vbNullString,
 NextJUnitTest:
     Next varKey
 
-    strXml = BuildJUnitXml(dSuites, lngTotalTests, lngTotalFailures, lngTotalErrors, dblTotalSec)
+    strXml = BuildJUnitXml(dSuites, lngTotalTests, lngTotalFailures, lngTotalErrors, _
+        lngTotalSkipped, dblTotalSec)
     WriteFile strXml, strPath
     ExportFromState = strPath
     modTestRunnerDiag.DiagEnd "junit.export", "chars=" & Len(strXml)
@@ -114,7 +122,8 @@ End Function
 
 Private Function BuildJUnitXml(ByVal dSuites As Dictionary, _
     ByVal lngTotalTests As Long, ByVal lngTotalFailures As Long, _
-    ByVal lngTotalErrors As Long, ByVal dblTotalSec As Double) As String
+    ByVal lngTotalErrors As Long, ByVal lngTotalSkipped As Long, _
+    ByVal dblTotalSec As Double) As String
 
     Dim strXml As String
     Dim varKey As Variant
@@ -125,14 +134,16 @@ Private Function BuildJUnitXml(ByVal dSuites As Dictionary, _
 
     strXml = "<?xml version=""1.0"" encoding=""UTF-8""?>" & vbCrLf
     strXml = strXml & "<testsuites tests=""" & lngTotalTests & """ failures=""" & lngTotalFailures & _
-        """ errors=""" & lngTotalErrors & """ time=""" & FormatSeconds(dblTotalSec) & """>" & vbCrLf
+        """ errors=""" & lngTotalErrors & """ skipped=""" & lngTotalSkipped & _
+        """ time=""" & FormatSeconds(dblTotalSec) & """>" & vbCrLf
 
     For Each varKey In dSuites.Keys
         Set dSuite = dSuites(CStr(varKey))
         Set colCases = dSuite("cases")
         strXml = strXml & "  <testsuite name=""" & EscapeXml(CStr(dSuite("name"))) & """ tests=""" & _
             CLng(dSuite("tests")) & """ failures=""" & CLng(dSuite("failures")) & _
-            """ errors=""" & CLng(dSuite("errors")) & """ time=""" & _
+            """ errors=""" & CLng(dSuite("errors")) & """ skipped=""" & CLng(dSuite("skipped")) & _
+            """ time=""" & _
             FormatSeconds(CDbl(dSuite("time"))) & """>" & vbCrLf
 
         For i = 1 To colCases.Count
@@ -168,7 +179,7 @@ Private Function BuildTestCaseXml(ByVal dTest As Dictionary) As String
         EscapeXml(strProc) & """ time=""" & FormatSeconds(dblSec) & """"
 
     Select Case strStatus
-        Case "FAILED", "ERRORED", "EMPTY"
+        Case "FAILED", "ERRORED", "EMPTY", "SKIPPED"
             strMessage = CStr(Nz(dTest("errorMessage"), strStatus))
             strDetail = BuildFailureDetail(dTest)
             If strStatus = "ERRORED" Then
@@ -176,7 +187,8 @@ Private Function BuildTestCaseXml(ByVal dTest As Dictionary) As String
                     "      <error message=""" & EscapeXml(strMessage) & """>" & _
                     EscapeXml(strDetail) & "</error>" & vbCrLf & _
                     "    </testcase>" & vbCrLf
-            ElseIf strStatus = "EMPTY" Then
+            ElseIf strStatus = "EMPTY" Or strStatus = "SKIPPED" Then
+                ' A SKIPPED test's message is the reason it gave.
                 BuildTestCaseXml = strLine & ">" & vbCrLf & _
                     "      <skipped message=""" & EscapeXml(strMessage) & """/>" & vbCrLf & _
                     "    </testcase>" & vbCrLf

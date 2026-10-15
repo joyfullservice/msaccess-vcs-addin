@@ -15,7 +15,7 @@
 </script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  
+
   :root {
     --bg-primary: #ffffff;
     --bg-secondary: #f7f7f5;
@@ -26,34 +26,34 @@
     --border: rgba(0,0,0,0.08);
     --border-strong: rgba(0,0,0,0.16);
     --accent: #2563eb;
-    
+
     --pass-bg: #eaf3de;
     --pass-fg: #3b6d11;
     --pass-dot: #639922;
-    
+
     --fail-bg: #fcebeb;
     --fail-bg-row: #fdf3f3;
     --fail-fg: #a32d2d;
     --fail-dot: #e24b4a;
-    
+
     --skip-bg: #f1efe8;
     --skip-fg: #5f5e5a;
     --skip-dot: #888780;
-    
+
     --error-bg: #faeeda;
     --error-fg: #854f0b;
     --error-dot: #ba7517;
-    
+
     --running-bg: #e6f1fb;
     --running-fg: #185fa5;
     --running-dot: #378add;
-    
+
     --radius-md: 6px;
     --radius-lg: 10px;
-    
+
     --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     --font-mono: "SF Mono", Menlo, Consolas, "Courier New", monospace;
-    
+
     --sidebar-w: 260px;
     --detail-w: 320px;
     --splitter-w: 5px;
@@ -126,7 +126,7 @@
       color-scheme: dark;
     }
   }
-  
+
   html, body {
     height: 100%;
     overflow: hidden;
@@ -137,7 +137,7 @@
     background: var(--bg-primary);
     -webkit-font-smoothing: antialiased;
   }
-  
+
   .app {
     display: grid;
     grid-template-columns: var(--sidebar-w) var(--splitter-w) minmax(0, 1fr) var(--splitter-w) var(--detail-w);
@@ -145,7 +145,7 @@
     height: 100vh;
     width: 100vw;
   }
-  
+
   .col-splitter {
     position: relative;
     z-index: 2;
@@ -155,7 +155,7 @@
     touch-action: none;
     user-select: none;
   }
-  
+
   .col-splitter::before {
     content: '';
     position: absolute;
@@ -166,18 +166,18 @@
     transform: translateX(-50%);
     background: var(--border);
   }
-  
+
   .col-splitter:hover::before,
   .col-splitter.dragging::before {
     width: 2px;
     background: var(--accent);
   }
-  
+
   body.col-resizing {
     cursor: col-resize;
     user-select: none;
   }
-  
+
   .sidebar {
     background: var(--bg-secondary);
     display: flex;
@@ -185,12 +185,12 @@
     overflow: hidden;
     min-width: 0;
   }
-  
+
   .sidebar-header {
     padding: 12px 14px;
     border-bottom: 1px solid var(--border);
   }
-  
+
   .sidebar-title {
     font-size: 11px;
     font-weight: 500;
@@ -199,7 +199,7 @@
     letter-spacing: 0.06em;
     margin-bottom: 8px;
   }
-  
+
   .search-input {
     width: 100%;
     padding: 6px 10px;
@@ -211,22 +211,22 @@
     color: var(--text-primary);
     outline: none;
   }
-  
+
   .search-input:focus {
     border-color: var(--accent);
   }
-  
+
   .suite-tree {
     flex: 1;
     min-height: 0;   /* allow the flex child to shrink so overflow-y:auto engages */
     overflow-y: auto;
     padding: 6px 0;
   }
-  
+
   .folder-group {
     margin-bottom: 2px;
   }
-  
+
   .folder-header {
     padding: 6px 14px 6px 10px;
     font-size: 11px;
@@ -239,16 +239,16 @@
     gap: 4px;
     user-select: none;
   }
-  
+
   .folder-header:hover { color: var(--text-primary); }
-  
+
   .folder-header.active {
     color: var(--text-primary);
     background: var(--bg-primary);
     border-left: 2px solid var(--accent);
     padding-left: 8px;
   }
-  
+
   .folder-chevron {
     display: inline-block;
     width: 10px;
@@ -257,7 +257,7 @@
     cursor: pointer;
     flex-shrink: 0;
   }
-  
+
   .folder-name {
     flex: 1;
     cursor: pointer;
@@ -265,17 +265,17 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  
+
   .folder-header .run-btn {
     opacity: 0;
     margin-left: auto;
   }
-  
+
   .folder-header:hover .run-btn { opacity: 1; }
-  
+
   .folder-group.collapsed .folder-chevron { transform: rotate(-90deg); }
   .folder-group.collapsed .folder-content { display: none; }
-  
+
   .suite-item {
     padding: 5px 14px 5px 22px;
     cursor: pointer;
@@ -284,14 +284,14 @@
     gap: 8px;
     border-left: 2px solid transparent;
   }
-  
+
   .suite-item:hover { background: var(--bg-tertiary); }
-  
+
   .suite-item.active {
     background: var(--bg-primary);
     border-left-color: var(--accent);
   }
-  
+
   .suite-name {
     flex: 1;
     font-size: 12px;
@@ -300,12 +300,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  
+
   .suite-item.active .suite-name {
     color: var(--text-primary);
     font-weight: 500;
   }
-  
+
   .suite-item-all {
     padding-left: 14px;
   }
@@ -411,17 +411,17 @@
     font-weight: 500;
     color: var(--text-primary);
   }
-  
+
   .suite-item-tag.tag-include {
     border-left: 2px solid var(--accent);
     background: var(--bg-primary);
   }
-  
+
   .suite-item-tag.tag-exclude {
     border-left: 2px solid var(--text-secondary);
     background: var(--bg-tertiary);
   }
-  
+
   .suite-item-tag.tag-exclude .suite-name {
     text-decoration: line-through;
     opacity: 0.75;
@@ -460,13 +460,13 @@
     background: var(--running-bg);
     color: var(--running-fg);
   }
-  
+
   .tag-chip.tag-include {
     background: var(--bg-primary);
     color: var(--text-primary);
     box-shadow: inset 0 0 0 1px var(--accent);
   }
-  
+
   .tag-chip.tag-exclude {
     opacity: 0.75;
     text-decoration: line-through;
@@ -478,7 +478,7 @@
     gap: 4px;
     margin-top: 8px;
   }
-  
+
   .badge {
     font-size: 10px;
     padding: 1px 6px;
@@ -486,7 +486,7 @@
     font-weight: 500;
     font-variant-numeric: tabular-nums;
   }
-  
+
   .badge.pass { background: var(--pass-bg); color: var(--pass-fg); }
   .badge.fail { background: var(--fail-bg); color: var(--fail-fg); }
   .badge.skip { background: var(--skip-bg); color: var(--skip-fg); }
@@ -505,14 +505,14 @@
     0%, 100% { opacity: 1; }
     50% { opacity: 0.45; }
   }
-  
+
   .main {
     display: flex;
     flex-direction: column;
     overflow: hidden;
     background: var(--bg-primary);
   }
-  
+
   .page-header {
     display: flex;
     align-items: center;
@@ -522,12 +522,12 @@
     flex-shrink: 0;
     gap: 12px;
   }
-  
+
   .page-header-left {
     min-width: 0;
     flex: 1;
   }
-  
+
   .page-title {
     font-size: 18px;
     font-weight: 600;
@@ -535,7 +535,7 @@
     line-height: 1.3;
     margin-bottom: 2px;
   }
-  
+
   .page-meta {
     font-size: 12px;
     color: var(--text-secondary);
@@ -543,13 +543,13 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  
+
   .run-status {
     flex-shrink: 0;
     font-size: 11px;
     padding: 2px 8px;
   }
-  
+
   .topbar {
     padding: 10px 16px;
     border-bottom: 1px solid var(--border);
@@ -558,7 +558,7 @@
     gap: 8px;
     flex-shrink: 0;
   }
-  
+
   .btn {
     padding: 5px 12px;
     border: 1px solid var(--border-strong);
@@ -573,25 +573,25 @@
     gap: 5px;
     transition: background 0.1s;
   }
-  
+
   .btn:hover { background: var(--bg-tertiary); }
   .btn:active { transform: scale(0.98); }
   .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-  
+
   .btn-primary {
     background: var(--accent);
     color: white;
     border-color: var(--accent);
   }
-  
+
   .btn-primary:hover { background: #1d4ed8; }
-  
+
   .btn-icon {
     width: 14px;
     height: 14px;
     display: inline-block;
   }
-  
+
   .filter-tabs {
     display: flex;
     gap: 2px;
@@ -600,7 +600,7 @@
     border-radius: var(--radius-md);
     padding: 2px;
   }
-  
+
   .filter-tab {
     padding: 4px 10px;
     border-radius: 4px;
@@ -611,7 +611,7 @@
     background: none;
     font-family: inherit;
   }
-  
+
   .filter-tab.active {
     background: var(--bg-primary);
     color: var(--text-primary);
@@ -636,7 +636,7 @@
 
   .clear-filter-chip.visible { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
   .clear-filter-chip:hover { background: var(--bg-tertiary); color: var(--text-primary); }
-  
+
   .stats-bar {
     display: flex;
     align-items: center;
@@ -645,7 +645,7 @@
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
   }
-  
+
   .stat {
     display: flex;
     align-items: center;
@@ -667,39 +667,40 @@
     background: var(--bg-secondary);
     outline: 1px solid var(--border-strong);
   }
-  
+
   .stat-sep {
     padding-left: 18px;
     margin-left: 0;
     border-left: 1px solid var(--border);
   }
-  
+
   .stat-dot {
     width: 8px;
     height: 8px;
     border-radius: 50%;
     flex-shrink: 0;
   }
-  
+
   .stat-dot.pass { background: var(--pass-dot); }
   .stat-dot.fail { background: var(--fail-dot); }
   .stat-dot.skip { background: var(--skip-dot); }
+  .stat-dot.empty { background: var(--skip-dot); opacity: 0.5; }
   .stat-dot.error { background: var(--error-dot); }
   .stat-dot.running { background: var(--running-dot); animation: pulse 1.4s ease-in-out infinite; }
-  
+
   @keyframes pulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.4; }
   }
-  
+
   .stat-num {
     font-size: 13px;
     font-weight: 500;
     color: var(--text-primary);
   }
-  
+
   .stat-label { font-size: 12px; color: var(--text-secondary); }
-  
+
   .progress-track {
     flex: 1;
     height: 4px;
@@ -709,7 +710,7 @@
     display: flex;
     min-width: 100px;
   }
-  
+
   .progress-segment { transition: width 0.3s; }
   .progress-segment.pass { background: var(--pass-dot); }
   .progress-segment.fail { background: var(--fail-dot); }
@@ -719,7 +720,7 @@
     outline: 1px solid var(--accent);
     outline-offset: 1px;
   }
-  
+
   .duration {
     font-size: 12px;
     color: var(--text-tertiary);
@@ -747,14 +748,14 @@
     border-radius: 50%;
     animation: spin 0.8s linear infinite;
   }
-  
+
   .test-list {
     flex: 1;
     min-height: 0;   /* allow the flex child to shrink so overflow-y:auto engages */
     overflow-y: auto;
     padding: 4px 0;
   }
-  
+
   .test-list[data-filter="passed"] .test-row:not(.pass) { display: none; }
   .test-list[data-filter="passed"] .suite-group:not(:has(.test-row.pass)) { display: none; }
   .test-list[data-filter="failed"] .test-row:not(.fail):not(.error) { display: none; }
@@ -763,9 +764,11 @@
   .test-list[data-filter="errored"] .suite-group:not(:has(.test-row.error)) { display: none; }
   .test-list[data-filter="skipped"] .test-row:not(.skip) { display: none; }
   .test-list[data-filter="skipped"] .suite-group:not(:has(.test-row.skip)) { display: none; }
-  
+  .test-list[data-filter="empty"] .test-row:not(.empty) { display: none; }
+  .test-list[data-filter="empty"] .suite-group:not(:has(.test-row.empty)) { display: none; }
+
   .suite-group { margin-bottom: 2px; }
-  
+
   .suite-group-header {
     padding: 7px 16px;
     display: flex;
@@ -778,12 +781,12 @@
     background: var(--bg-secondary);
     border-bottom: 1px solid var(--border);
   }
-  
+
   .suite-group-header:hover { background: var(--bg-tertiary); }
-  
+
   .suite-group.collapsed .test-rows { display: none; }
   .suite-group.collapsed .suite-group-chevron { transform: rotate(-90deg); }
-  
+
   .suite-group-chevron {
     display: inline-block;
     transition: transform 0.15s;
@@ -791,12 +794,12 @@
     color: var(--text-tertiary);
     width: 10px;
   }
-  
+
   .suite-group-name {
     flex: 1;
     color: var(--text-primary);
   }
-  
+
   .test-row {
     padding: 6px 16px 6px 38px;
     display: flex;
@@ -806,19 +809,19 @@
     border-left: 2px solid transparent;
     font-size: 13px;
   }
-  
+
   .test-row:hover { background: var(--bg-secondary); }
-  
+
   .test-row.fail { background: var(--fail-bg-row); }
   .test-row.fail:hover { background: var(--fail-bg); }
-  
+
   .test-row.selected {
     border-left-color: var(--accent);
     background: var(--bg-secondary);
   }
-  
+
   .test-row.fail.selected { background: var(--fail-bg); }
-  
+
   .status-icon {
     width: 14px;
     height: 14px;
@@ -830,10 +833,14 @@
     font-weight: 700;
     border-radius: 50%;
   }
-  
+
   .status-icon.pass { color: var(--pass-fg); }
   .status-icon.fail { color: var(--fail-fg); }
   .status-icon.skip { color: var(--skip-fg); }
+  /* EMPTY: ran, recorded nothing. Styled quietly like a skip, but its own status. */
+  .status-icon.empty { color: var(--skip-fg); }
+  .test-row.empty .test-name { color: var(--text-tertiary); }
+  .badge.empty, .detail-status.empty { background: var(--skip-bg); color: var(--skip-fg); }
   .status-icon.error { color: var(--error-fg); }
 
   .test-row.stale .status-icon.pass,
@@ -848,7 +855,7 @@
     border-top-color: transparent;
     animation: spin 0.8s linear infinite;
   }
-  
+
   @keyframes spin {
     to { transform: rotate(360deg); }
   }
@@ -874,7 +881,7 @@
     border-radius: 50%;
     animation: spin 0.8s linear infinite;
   }
-  
+
   .test-name {
     flex: 1;
     color: var(--text-primary);
@@ -883,10 +890,10 @@
     text-overflow: ellipsis;
     font-variant-numeric: tabular-nums;
   }
-  
+
   .test-row.fail .test-name { color: var(--fail-fg); }
   .test-row.skip .test-name { color: var(--text-tertiary); }
-  
+
   .test-meta {
     display: flex;
     align-items: center;
@@ -918,25 +925,25 @@
     padding: 1px 5px;
     border-radius: 3px;
   }
-  
+
   .test-row.fail .assertion-count {
     background: var(--fail-bg);
     color: var(--fail-fg);
   }
-  
+
   .empty-state {
     padding: 60px 20px;
     text-align: center;
     color: var(--text-tertiary);
   }
-  
+
   .empty-state-title {
     font-size: 14px;
     font-weight: 500;
     margin-bottom: 6px;
     color: var(--text-secondary);
   }
-  
+
   .detail-pane {
     background: var(--bg-secondary);
     display: flex;
@@ -953,7 +960,7 @@
     min-height: 0;
     overflow: hidden;
   }
-  
+
   .detail-empty {
     flex: 1;
     min-height: 0;
@@ -963,26 +970,26 @@
     font-size: 12px;
     line-height: 1.55;
   }
-  
+
   .detail-empty .empty-state-title {
     margin-bottom: 10px;
   }
-  
+
   .detail-empty-list {
     margin: 0;
     padding-left: 18px;
     text-align: left;
     color: var(--text-secondary);
   }
-  
+
   .detail-empty-list li {
     margin-bottom: 8px;
   }
-  
+
   .detail-empty-list li:last-child {
     margin-bottom: 0;
   }
-  
+
   .detail-empty-list strong {
     color: var(--text-primary);
     font-weight: 500;
@@ -1040,13 +1047,13 @@
     font-size: 13px;
     line-height: 1;
   }
-  
+
   .detail-header {
     padding: 14px;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
   }
-  
+
   .detail-status {
     display: inline-flex;
     align-items: center;
@@ -1059,12 +1066,12 @@
     text-transform: uppercase;
     letter-spacing: 0.04em;
   }
-  
+
   .detail-status.pass { background: var(--pass-bg); color: var(--pass-fg); }
   .detail-status.fail { background: var(--fail-bg); color: var(--fail-fg); }
   .detail-status.error { background: var(--error-bg); color: var(--error-fg); }
   .detail-status.skip { background: var(--skip-bg); color: var(--skip-fg); }
-  
+
   .detail-title {
     font-size: 14px;
     font-weight: 500;
@@ -1072,25 +1079,25 @@
     margin-bottom: 4px;
     word-break: break-word;
   }
-  
+
   .detail-location {
     font-size: 11px;
     color: var(--text-tertiary);
     font-family: var(--font-mono);
     cursor: pointer;
   }
-  
+
   .detail-location:hover { color: var(--accent); text-decoration: underline; }
-  
+
   .detail-body {
     flex: 1;
     min-height: 0;   /* allow the flex child to shrink so overflow-y:auto engages */
     overflow-y: auto;
     padding: 14px;
   }
-  
+
   .detail-section { margin-bottom: 18px; }
-  
+
   .detail-label {
     font-size: 10px;
     font-weight: 500;
@@ -1099,7 +1106,7 @@
     letter-spacing: 0.06em;
     margin-bottom: 6px;
   }
-  
+
   .assertion-block {
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
@@ -1108,14 +1115,14 @@
     background: var(--bg-primary);
     font-size: 12px;
   }
-  
+
   .assertion-block.fail {
     border-color: rgba(226,75,74,0.3);
     background: var(--fail-bg);
   }
-  
+
   .assertion-block.fail .assertion-source { color: var(--fail-fg); }
-  
+
   .assertion-header {
     display: flex;
     align-items: center;
@@ -1124,7 +1131,7 @@
     font-size: 11px;
     color: var(--text-secondary);
   }
-  
+
   .assertion-source {
     font-family: var(--font-mono);
     font-size: 12px;
@@ -1132,7 +1139,7 @@
     word-break: break-all;
     line-height: 1.5;
   }
-  
+
   .error-block {
     background: var(--fail-bg);
     border: 1px solid rgba(226,75,74,0.2);
@@ -1145,7 +1152,7 @@
     white-space: pre-wrap;
     word-break: break-word;
   }
-  
+
   .js-error-banner {
     display: none;
     margin: 0 12px 8px;
@@ -1154,7 +1161,7 @@
   .js-error-banner.visible {
     display: block;
   }
-  
+
   .toast {
     position: fixed;
     bottom: 16px;
@@ -1171,12 +1178,12 @@
     transition: opacity 0.2s, transform 0.2s;
     pointer-events: none;
   }
-  
+
   .toast.visible {
     opacity: 1;
     transform: translateY(0);
   }
-  
+
   .scrollable::-webkit-scrollbar,
   .detail-empty::-webkit-scrollbar { width: 8px; height: 8px; }
   .scrollable::-webkit-scrollbar-thumb,
@@ -1185,7 +1192,7 @@
   .detail-empty::-webkit-scrollbar-thumb:hover { background: var(--text-tertiary); }
   .scrollable::-webkit-scrollbar-track,
   .detail-empty::-webkit-scrollbar-track { background: transparent; }
-  
+
   .suite-tree, .test-list, .detail-body, .detail-empty { scrollbar-width: thin; }
 
   /* Inline run buttons (per-suite and per-test). Subtle; brighten on hover. */
@@ -1220,9 +1227,9 @@
     </div>
     <nav class="suite-tree scrollable" id="suite-tree"></nav>
   </aside>
-  
+
   <div class="col-splitter" id="splitter-sidebar" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
-  
+
   <main class="main">
     <div class="page-header">
       <div class="page-header-left">
@@ -1257,12 +1264,13 @@
         <button class="filter-tab" data-filter="skipped">Skipped</button>
       </div>
     </div>
-    
+
     <div class="stats-bar">
       <div class="stat" data-filter="passed" role="button" tabindex="0" title="Show passed tests"><div class="stat-dot pass"></div><span class="stat-num" id="stat-passed">0</span><span class="stat-label">passed</span></div>
       <div class="stat" data-filter="failed" role="button" tabindex="0" title="Show failed tests"><div class="stat-dot fail"></div><span class="stat-num" id="stat-failed">0</span><span class="stat-label">failed</span></div>
       <div class="stat" data-filter="errored" role="button" tabindex="0" title="Show errored tests"><div class="stat-dot error"></div><span class="stat-num" id="stat-errored">0</span><span class="stat-label">errored</span></div>
       <div class="stat" data-filter="skipped" role="button" tabindex="0" title="Show skipped tests"><div class="stat-dot skip"></div><span class="stat-num" id="stat-skipped">0</span><span class="stat-label">skipped</span></div>
+      <div class="stat" data-filter="empty" role="button" tabindex="0" title="Show tests that ran but recorded no assertions"><div class="stat-dot empty"></div><span class="stat-num" id="stat-empty">0</span><span class="stat-label">empty</span></div>
       <div class="stat stat-sep"><span class="stat-num" id="stat-tests">0</span><span class="stat-label">tests</span></div>
       <div class="stat"><span class="stat-num" id="stat-assertions">0</span><span class="stat-label">assertions</span></div>
       <div class="hydrate-status" id="hydrate-status" hidden><span class="hydrate-spinner"></span>Loading previous results&hellip;</div>
@@ -1273,7 +1281,7 @@
       </div>
       <div class="duration" id="duration">--</div>
     </div>
-    
+
     <div class="test-list scrollable" id="test-list" data-filter="all">
       <div class="empty-state">
         <div class="empty-state-title">Ready to run</div>
@@ -1281,9 +1289,9 @@
       </div>
     </div>
   </main>
-  
+
   <div class="col-splitter" id="splitter-detail" role="separator" aria-orientation="vertical" aria-label="Resize detail pane"></div>
-  
+
   <aside class="detail-pane">
     <div id="detail-content">
       <div class="detail-empty">
@@ -1361,7 +1369,7 @@ const RUN_START_WATCHDOG_MS = 60000;
 window.VBA = {
   _pending: new Map(),
   _connected: false,
-  
+
   call(fnName, params) {
     params = params || {};
     return new Promise((resolve, reject) => {
@@ -1373,7 +1381,7 @@ window.VBA = {
       // -- iframe / vba:// -- or reloads the page -- top-level).
       window.__vbaOutbox.push({ id: id, fn: fnName, params: params, ts: Date.now() });
       window.diag('call', fnName + ' id=' + id);
-      
+
       setTimeout(() => {
         if (this._pending.has(id)) {
           window.diag('timeout', fnName + ' id=' + id);
@@ -1430,19 +1438,19 @@ const state = {
   runKeys: null,           // keys in the active run (for progress/toast)
   lastRunKeys: null,       // keys from the most recent completed run
   lastRunOutcome: null,    // { total, passed, failed, errored } for last run only
-  
-  counts: { passed: 0, failed: 0, errored: 0, skipped: 0, total: 0 },
-  
+
+  counts: { passed: 0, failed: 0, errored: 0, skipped: 0, empty: 0, total: 0 },
+
   hydrating: false,        // loading prior results from test-state.json
   hydrateShownAt: 0,       // when the indicator went up (minimum-visible hold)
   hydrateHideTimer: null,
   // Until prior results have landed every test looks never-run, so the "New tests"
   // entry stays hidden rather than briefly claiming the whole tree is new.
   priorLoaded: false,
-  
+
   reset() {
     this.results.clear();
-    this.counts = { passed: 0, failed: 0, errored: 0, skipped: 0, total: 0 };
+    this.counts = { passed: 0, failed: 0, errored: 0, skipped: 0, empty: 0, total: 0 };
     this.startTime = Date.now();
   }
 };
@@ -2147,7 +2155,7 @@ function renderFolderTreeNode(node, parentEl, parentPath) {
 function renderSidebar(tree) {
   const root = $('suite-tree');
   root.innerHTML = '';
-  
+
   const focusSection = el('div', { className: 'focus-section' });
   root.appendChild(focusSection);
 
@@ -2159,7 +2167,7 @@ function renderSidebar(tree) {
   }, [
     el('span', { className: 'suite-name', text: 'All tests' })
   ]));
-  
+
   // "Failed tests" entry focuses the list on the failed/errored set (hidden when none).
   focusSection.appendChild(el('div', {
     className: 'suite-item suite-item-failed',
@@ -2205,14 +2213,14 @@ function renderSidebar(tree) {
 
   const folders = buildFolderTree(tree);
   renderFolderTreeNode(folders, root, '');
-  
+
   if (Object.keys(tree).length === 0) {
     root.appendChild(el('div', { className: 'empty-state' }, [
       el('div', { className: 'empty-state-title', text: 'No tests found' }),
       el('div', { text: 'Add @Folder("Tests") to your test modules.' })
     ]));
   }
-  
+
   // Keyboard access: sidebar entries activate with Enter/Space (see keydown
   // handler in the wire-up section).
   for (const n of root.querySelectorAll('.suite-item, .folder-header')) {
@@ -2235,6 +2243,10 @@ function renderSuiteBadge(key, suite) {
   } else if (r.failed > 0) {
     span.className = 'badge fail';
     span.textContent = r.failed + ' fail';
+  } else if (r.skipped > 0) {
+    // A suite with skipped tests is not shown as a pass: those tests did not run.
+    span.className = 'badge skip';
+    span.textContent = r.skipped + ' skip';
   } else if (r.passed > 0) {
     span.className = 'badge pass';
     span.textContent = r.passed;
@@ -2245,9 +2257,12 @@ function renderSuiteBadge(key, suite) {
   return span;
 }
 
+// 'skip' is SKIPPED (the test declared it could not run, or its result came from a
+// build other than this checkout's). 'empty' is EMPTY (it ran and recorded nothing).
+// They used to share 'skip'; they need different fixes, so they are counted apart.
 function aggregateSuiteResult(suiteKey) {
   const suite = state.testTree[suiteKey];
-  const out = { passed: 0, failed: 0, errored: 0, skipped: 0, running: false };
+  const out = { passed: 0, failed: 0, errored: 0, skipped: 0, empty: 0, running: false };
   if (!suite) return out;
   for (const test of suite.tests) {
     const r = state.results.get(test.key);
@@ -2257,6 +2272,7 @@ function aggregateSuiteResult(suiteKey) {
     else if (r.status === 'fail') out.failed++;
     else if (r.status === 'error') out.errored++;
     else if (r.status === 'skip') out.skipped++;
+    else if (r.status === 'empty') out.empty++;
   }
   return out;
 }
@@ -2514,14 +2530,14 @@ function renderSuiteGroup(suiteKey, suite, tests) {
   tests = tests || suite.tests;
   const group = el('div', { className: 'suite-group', dataset: { suiteKey } });
   const agg = aggregateSuiteResult(suiteKey);
-  
+
   const summary = [];
   if (agg.passed) summary.push(agg.passed + ' passed');
   if (agg.failed) summary.push(agg.failed + ' failed');
   if (agg.errored) summary.push(agg.errored + ' errored');
   if (agg.skipped) summary.push(agg.skipped + ' skipped');
   const summaryText = summary.length ? summary.join(', ') : suite.tests.length + ' tests';
-  
+
   const header = el('div', {
     className: 'suite-group-header',
     tabIndex: -1,
@@ -2538,13 +2554,13 @@ function renderSuiteGroup(suiteKey, suite, tests) {
     })
   ]);
   group.appendChild(header);
-  
+
   const rows = el('div', { className: 'test-rows' });
   for (const test of tests) {
     rows.appendChild(renderTestRow(test));
   }
   group.appendChild(rows);
-  
+
   return group;
 }
 
@@ -2586,20 +2602,21 @@ function renderTestRow(test) {
   const priorTip = isPrior && display && display.lastRunAt
     ? 'Previous run: ' + formatLastRunAt(display.lastRunAt)
     : (isPrior ? 'Previous run' : '');
-  
+
   const row = el('div', {
     className: 'test-row ' + status + (isPrior ? ' stale' : ''),
     dataset: { testKey: test.key },
     tabIndex: -1,
     onclick: () => selectTest(test.key)
   });
-  
+
   const icon = el('span', { className: 'status-icon ' + status });
   if (status === 'pass') icon.textContent = '✓';
   else if (status === 'fail') icon.textContent = '✗';
   else if (status === 'skip') icon.textContent = '–';
+  else if (status === 'empty') icon.textContent = '∅';
   else if (status === 'error') icon.textContent = '!';
-  
+
   row.appendChild(icon);
   row.appendChild(el('span', { className: 'test-name', text: test.name }));
 
@@ -2628,7 +2645,7 @@ function renderTestRow(test) {
       text: test.assertionCount + ' assertions'
     }));
   }
-  
+
   if (display && display.durationMs != null) {
     meta.appendChild(el('span', {
       className: isPrior ? 'prior' : '',
@@ -2643,7 +2660,7 @@ function renderTestRow(test) {
     onclick: e => { e.stopPropagation(); runTests([test.key]); }
   }));
   row.appendChild(meta);
-  
+
   if (state.selectedTest === test.key) row.classList.add('selected');
   return row;
 }
@@ -2657,11 +2674,11 @@ function scrollTestIntoView(testKey) {
   if (!row) return;
   const list = document.getElementById('test-list');
   if (!list) { row.scrollIntoView({ block: 'nearest' }); return; }
-  
+
   // Expand the row's suite group if it was collapsed, so the row is actually visible.
   const group = row.closest('.suite-group');
   if (group && group.classList.contains('collapsed')) group.classList.remove('collapsed');
-  
+
   const rowRect = row.getBoundingClientRect();
   const listRect = list.getBoundingClientRect();
   const pad = 28;
@@ -2680,10 +2697,10 @@ function scrollSuiteIntoView(suiteKey) {
   if (!tree) return;
   const item = tree.querySelector('.suite-item[data-suite-key="' + suiteKey + '"]');
   if (!item) return;
-  
+
   const folder = item.closest('.folder-group');
   if (folder && folder.classList.contains('collapsed')) folder.classList.remove('collapsed');
-  
+
   const itemRect = item.getBoundingClientRect();
   const treeRect = tree.getBoundingClientRect();
   const pad = 24;
@@ -2697,17 +2714,17 @@ function scrollSuiteIntoView(suiteKey) {
 function updateTestRow(testKey) {
   const oldRow = document.querySelector('.test-row[data-test-key="' + testKey + '"]');
   if (!oldRow) return;
-  
+
   const test = findTestByKey(testKey);
   if (!test) return;
-  
+
   const newRow = renderTestRow(test);
   // Preserve keyboard focus across the surgical row replacement.
   const hadFocus = document.activeElement === oldRow;
   newRow.tabIndex = oldRow.tabIndex;
   oldRow.replaceWith(newRow);
   if (hadFocus) newRow.focus();
-  
+
   const group = newRow.closest('.suite-group');
   if (group) {
     const suiteKey = group.dataset.suiteKey;
@@ -2794,30 +2811,30 @@ function renderDetailEmptyState() {
 function renderDetailPane() {
   const root = $('detail-content');
   root.innerHTML = '';
-  
+
   if (!state.selectedTest) {
     root.appendChild(renderDetailEmptyState());
     return;
   }
-  
+
   const test = findTestByKey(state.selectedTest);
   if (!test) return;
   const r = state.results.get(test.key);
   const prior = (!r || r.status === 'pending') ? state.priorResults.get(test.key) : null;
   const display = r && r.status !== 'pending' && r.status !== 'running' ? r : prior;
   const isPrior = !!(display && (prior || (r && r.prior)));
-  
+
   const header = el('div', { className: 'detail-header' });
-  
+
   const status = display ? display.status : 'pending';
   const statusBadge = el('div', {
     className: 'detail-status ' + status + (isPrior ? ' prior' : '')
   });
   statusBadge.textContent = status === 'pending' ? 'Not run' : status;
   header.appendChild(statusBadge);
-  
+
   header.appendChild(el('div', { className: 'detail-title', text: test.name }));
-  
+
   const loc = el('div', {
     className: 'detail-location',
     text: test.module + '  ·  line ' + test.lineNumber,
@@ -2836,16 +2853,17 @@ function renderDetailPane() {
   if (tagChips) header.appendChild(tagChips);
 
   root.appendChild(header);
-  
+
   const body = el('div', { className: 'detail-body scrollable' });
-  
+
   if (display && display.errorMessage) {
+    // A skipped test's message is the reason it gave, not an error.
     body.appendChild(el('div', { className: 'detail-section' }, [
-      el('div', { className: 'detail-label', text: 'Runtime error' }),
+      el('div', { className: 'detail-label', text: display.status === 'skip' ? 'Skipped' : 'Runtime error' }),
       el('div', { className: 'error-block', text: display.errorMessage })
     ]));
   }
-  
+
   if (display && display.assertions && display.assertions.length > 0) {
     const section = el('div', { className: 'detail-section' });
     section.appendChild(el('div', {
@@ -2866,7 +2884,7 @@ function renderDetailPane() {
       })
     ]));
   }
-  
+
   root.appendChild(body);
 }
 
@@ -3016,7 +3034,7 @@ function updateRunButton() {
 }
 
 function computeRunCounts(keys) {
-  const c = { passed: 0, failed: 0, errored: 0, skipped: 0, pending: 0, running: 0, total: keys.length };
+  const c = { passed: 0, failed: 0, errored: 0, skipped: 0, empty: 0, pending: 0, running: 0, total: keys.length };
   for (const k of keys) {
     const r = state.results.get(k);
     if (!r || r.status === 'pending') c.pending++;
@@ -3025,44 +3043,54 @@ function computeRunCounts(keys) {
     else if (r.status === 'fail') c.failed++;
     else if (r.status === 'error') c.errored++;
     else if (r.status === 'skip') c.skipped++;
+    else if (r.status === 'empty') c.empty++;
     else c.pending++;
   }
   return c;
+}
+
+// Skipped tests are named in the outcome whenever there are any: "12 of 14 passed"
+// alone would leave the two that never ran looking like an oversight.
+function withSkipped(text, skipped) {
+  return skipped ? text + ', ' + skipped + ' skipped' : text;
 }
 
 function formatRunOutcomeToast(keys, rc) {
   const n = keys.length;
   const failCount = rc.failed + rc.errored;
   if (failCount === 0) {
-    if (n === 1) return '1 test passed';
-    return rc.passed + ' of ' + n + ' passed';
+    if (n === 1) return rc.skipped ? '1 test skipped' : '1 test passed';
+    return withSkipped(rc.passed + ' of ' + n + ' passed', rc.skipped);
   }
   if (n === 1) return '1 test failed';
-  return failCount + ' of ' + n + ' failed';
+  return withSkipped(failCount + ' of ' + n + ' failed', rc.skipped);
 }
 
 function formatLastRunSummary(outcome) {
   if (!outcome || !outcome.total) return '';
   const failCount = outcome.failed + outcome.errored;
+  const skipped = outcome.skipped || 0;
   if (outcome.total === 1) {
-    return failCount === 0 ? '1 test passed' : '1 test failed';
+    if (failCount) return '1 test failed';
+    return skipped ? '1 test skipped' : '1 test passed';
   }
   if (failCount === 0) {
-    return outcome.passed + ' of ' + outcome.total + ' passed';
+    return withSkipped(outcome.passed + ' of ' + outcome.total + ' passed', skipped);
   }
-  return failCount + ' of ' + outcome.total + ' failed';
+  return withSkipped(failCount + ' of ' + outcome.total + ' failed', skipped);
 }
 
 // Recompute the counters from the current results map (keeps the stats bar correct
 // after a subset run that preserved other tests' results).
 function recomputeCounts() {
-  const c = { passed: 0, failed: 0, errored: 0, skipped: 0, total: countAllTests() };
+  const c = { passed: 0, failed: 0, errored: 0, skipped: 0, empty: 0, total: countAllTests() };
   for (const r of state.results.values()) {
     if (!r) continue;
     if (r.status === 'pass') c.passed++;
     else if (r.status === 'fail') c.failed++;
     else if (r.status === 'error') c.errored++;
     else if (r.status === 'skip') c.skipped++;
+    else if (r.status === 'empty') c.empty++;
   }
   state.counts = c;
 }
@@ -3130,7 +3158,8 @@ function updateStats() {
   $('stat-failed').textContent = state.counts.failed;
   $('stat-errored').textContent = state.counts.errored;
   $('stat-skipped').textContent = state.counts.skipped;
-  
+  $('stat-empty').textContent = state.counts.empty || 0;
+
   // Standard test-report totals (PHPUnit-style "Tests: N, Assertions: N"): total tests
   // known, and total assertions executed so far.
   let assertions = 0;
@@ -3139,7 +3168,7 @@ function updateStats() {
   }
   $('stat-tests').textContent = state.counts.total;
   $('stat-assertions').textContent = assertions;
-  
+
   const track = $('progress-track');
   let progTotal, progPassed, progFailed, progErrored;
   if (state.running && state.runKeys && state.runKeys.length) {
@@ -3171,9 +3200,12 @@ function startDurationTimer() {
     let text = formatDuration(ms);
     if (state.runKeys && state.runKeys.length) {
       const rc = computeRunCounts(state.runKeys);
-      const completed = rc.passed + rc.failed + rc.errored + rc.skipped;
+      const completed = rc.passed + rc.failed + rc.errored + rc.skipped + rc.empty;
       text = completed + ' / ' + state.runKeys.length + ' · ' + text;
     }
+    // While the compiled binaries' suites run, their tests have no rows yet, so the
+    // count above stands still; say what is running instead.
+    if (state.externalLabel) text = state.externalLabel + ' · ' + text;
     $('duration').textContent = text;
   }, 100);
 }
@@ -3181,6 +3213,7 @@ function startDurationTimer() {
 function stopDurationTimer(finalMs) {
   if (state.durationTimer) clearInterval(state.durationTimer);
   state.durationTimer = null;
+  state.externalLabel = '';
   if (finalMs != null) $('duration').textContent = formatDuration(finalMs);
 }
 
@@ -3194,9 +3227,12 @@ function deriveRunStatus() {
   if (state.running) return 'running';
   if (state.hydrating) return 'hydrating';
   const executed = state.counts.passed + state.counts.failed +
-    state.counts.errored + state.counts.skipped;
+    state.counts.errored + state.counts.skipped + (state.counts.empty || 0);
   if (executed === 0) return 'ready';
   if (state.counts.failed + state.counts.errored > 0) return 'failed';
+  // The same rule as the add-in's allPassed: a skipped test did not run, so a run
+  // containing one is not shown as passed.
+  if (state.counts.skipped > 0) return 'skipped';
   return 'passed';
 }
 
@@ -3206,11 +3242,12 @@ function updatePageHeader() {
   const meta = $('header-meta');
   const labels = {
     ready: 'Ready', running: 'Running', cancelling: 'Cancelling…',
-    hydrating: 'Loading previous results…', passed: 'Passed', failed: 'Failed'
+    hydrating: 'Loading previous results…', passed: 'Passed', failed: 'Failed',
+    skipped: 'Not all tests ran'
   };
   const classes = {
     ready: 'skip', running: 'running', cancelling: 'running',
-    hydrating: 'hydrating', passed: 'pass', failed: 'fail'
+    hydrating: 'hydrating', passed: 'pass', failed: 'fail', skipped: 'skip'
   };
 
   badge.textContent = labels[status];
@@ -3249,7 +3286,7 @@ window.TestUI = {
     if (ctx && ctx.defaultFilter) state.pendingDefaultFilter = ctx.defaultFilter;
     updatePageHeader();
   }),
-  
+
   onReady: guardTestUI('onReady', function (testTree) {
     const t0 = performance.now();
     window.diag('onReady', 'suites=' + Object.keys(testTree || {}).length);
@@ -3274,7 +3311,7 @@ window.TestUI = {
     updateClearFilterChip();
     markMs('onReady', t0);
   }),
-  
+
   // Prior-result hydration is in flight (VBA is parsing test-state.json). The tree
   // is already painted, so this explains the gap before durations appear.
   onHydrateStart: guardTestUI('onHydrateStart', function () {
@@ -3300,7 +3337,7 @@ window.TestUI = {
     // a full run resets the board.
     const isPartial = keys.length > 0 && keys.length < total;
     window.diag('onRunStart', 'keys=' + keys.length + ' total=' + total + ' partial=' + isPartial);
-    
+
     clearRunStartWatchdog();
     setRunPending(false);
     state.running = true;
@@ -3342,20 +3379,20 @@ window.TestUI = {
       }
     }
     recomputeCounts();
-    
+
     $('btn-run-all').disabled = true;
     $('btn-rerun-failed').disabled = true;
     $('btn-refresh').disabled = true;
     $('btn-cancel').style.display = 'inline-flex';
     $('btn-cancel').disabled = false;
-    
+
     startDurationTimer();
     updateStats();
     updatePageHeader();
     renderTestList();
     refreshSidebarBadges();
   }),
-  
+
   onTestStart: guardTestUI('onTestStart', function (test) {
     state.results.set(test.key, {
       status: 'running',
@@ -3367,21 +3404,27 @@ window.TestUI = {
     scrollTestIntoView(test.key);
     scrollSuiteIntoView(test.module);
   }),
-  
+
+  // What a compiled binary's suites are doing ("Worker_ContractTests (3/21)"), or
+  // "" when none is running. Shown beside the run's elapsed time.
+  onExternalProgress: guardTestUI('onExternalProgress', function (data) {
+    state.externalLabel = (data && data.label) || '';
+  }),
+
   onTestComplete: guardTestUI('onTestComplete', function (result) {
     window.diag('onTestComplete', (result && result.testKey) + ' ' + (result && result.status));
     storeTestResult(Object.assign({ prior: false }, result));
-    
+
     recomputeCounts();
-    
+
     updateStats();
     updatePageHeader();
     updateTestRow(result.testKey);
     refreshSidebarBadges();
-    
+
     if (state.selectedTest === result.testKey) renderDetailPane();
   }),
-  
+
   // Bulk-apply completed results in a single call. Used for the reopen/reload
   // "hydration replay" of a prior run: VBA pushes every completed test in one
   // payload instead of one onTestComplete round-trip per test (which spiked the
@@ -3417,7 +3460,7 @@ window.TestUI = {
     }
     markMs('onResultsBatch', t0, 'n=' + results.length);
   }),
-  
+
   onRunComplete: guardTestUI('onRunComplete', function (summary) {
     const t0 = performance.now();
     window.diag('onRunComplete', 'totalMs=' + (summary && summary.totalMs));
@@ -3430,14 +3473,15 @@ window.TestUI = {
       total: keys.length,
       passed: rc.passed,
       failed: rc.failed,
-      errored: rc.errored
+      errored: rc.errored,
+      skipped: rc.skipped
     };
     state.runKeys = null;
     state.running = false;
     state.cancelling = false;
     state.lastRunMs = (summary && summary.totalMs != null) ? summary.totalMs : null;
     stopDurationTimer(summary.totalMs);
-    
+
     $('btn-run-all').disabled = false;
     $('btn-rerun-failed').disabled = (state.counts.failed + state.counts.errored) === 0;
     $('btn-refresh').disabled = false;
@@ -3445,11 +3489,11 @@ window.TestUI = {
     $('btn-cancel').disabled = false;
     updateStats();
     updatePageHeader();
-    
+
     toast(formatRunOutcomeToast(keys, rc));
     markMs('onRunComplete', t0);
   }),
-  
+
   onRunCancelled: guardTestUI('onRunCancelled', function () {
     clearRunStartWatchdog();
     setRunPending(false);
@@ -3486,7 +3530,7 @@ window.TestUI = {
     updatePageHeader();
     toast('Run failed: ' + msg, 6000);
   }),
-  
+
   onJsError(entry) {
     let banner = $('js-error-banner');
     if (!banner) {
@@ -3504,12 +3548,22 @@ window.TestUI = {
 // =============================================================================
 $('btn-run-all').addEventListener('click', () => {
   if (state.running || state.pendingRun) return;
+  // Some tests have no row until they have reported once: the compiled binaries'
+  // suites, which the add-in runs after the VBA tests. So "everything" is sent as
+  // RunAll rather than as the list of rows, and a filter travels with the keys,
+  // where the add-in applies the same filter to decide which binaries run.
+  const narrowed = hasFocusView() || !!state.selectedSuite || !!state.selectedFolder;
+  const filterText = narrowed ? '' : (state.filterText || '').trim();
+  if (!narrowed && !filterText) {
+    dispatchRun('RunAll', {}, $('btn-run-all'));
+    return;
+  }
   const keys = getVisibleTestKeys();
-  if (!keys.length) {
+  if (!keys.length && !filterText) {
     toast('No tests to run');
     return;
   }
-  runTests(keys, $('btn-run-all'));
+  dispatchRun('RunSelected', { testKeys: keys, filterText: filterText }, $('btn-run-all'));
 });
 
 $('btn-rerun-failed').addEventListener('click', () => {
@@ -3713,7 +3767,7 @@ function initColumnSplitters() {
   const sidebarSplitter = $('splitter-sidebar');
   const detailSplitter = $('splitter-detail');
   if (!sidebarSplitter || !detailSplitter) return;
-  
+
   bindColumnSplitter(sidebarSplitter, 'sidebar', widths);
   bindColumnSplitter(detailSplitter, 'detail', widths);
 }
@@ -3725,11 +3779,11 @@ function bindColumnSplitter(handle, which, widths) {
     handle.classList.add('dragging');
     document.body.classList.add('col-resizing');
     try { handle.setPointerCapture(e.pointerId); } catch (err) { /* older hosts */ }
-    
+
     const startX = e.clientX;
     const startW = widths[which];
     const limits = COL_LIMITS[which];
-    
+
     function onMove(ev) {
       const dx = ev.clientX - startX;
       // Sidebar grows to the right; detail grows to the left.
@@ -3739,7 +3793,7 @@ function bindColumnSplitter(handle, which, widths) {
       widths[which] = next;
       applyColumnWidths(widths.sidebar, widths.detail);
     }
-    
+
     function onUp(ev) {
       handle.classList.remove('dragging');
       document.body.classList.remove('col-resizing');
@@ -3749,7 +3803,7 @@ function bindColumnSplitter(handle, which, widths) {
       try { handle.releasePointerCapture(ev.pointerId); } catch (err) { /* ignore */ }
       saveColumnWidths(widths);
     }
-    
+
     handle.addEventListener('pointermove', onMove);
     handle.addEventListener('pointerup', onUp);
     handle.addEventListener('pointercancel', onUp);

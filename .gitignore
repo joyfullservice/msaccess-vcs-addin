@@ -54,3 +54,6 @@ Shared/Source/Packages
 
 # VSCode settings
 /.vscode
+
+# Host databases for the library's unit suites and their per-run copies
+/scratch/

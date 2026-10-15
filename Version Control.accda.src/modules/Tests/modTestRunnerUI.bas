@@ -377,6 +377,66 @@ Public Sub PublishTestTree(ByVal strTreeJson As String)
 End Sub
 
 
+' True when the runner holds any of the compiled binaries' tests.
+Private Function HasExternalTests() As Boolean
+
+    Dim varKey As Variant
+    Dim dTest As Dictionary
+
+    If TestRunner.Tests Is Nothing Then Exit Function
+    For Each varKey In TestRunner.Tests.Keys
+        Set dTest = TestRunner.Tests(CStr(varKey))
+        If dTest.Exists("sourceType") Then
+            If CStr(Nz(dTest("sourceType"), vbNullString)) = "external" Then
+                HasExternalTests = True
+                Exit Function
+            End If
+        End If
+    Next varKey
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : StreamExternalProgress
+' Author    : bclothier
+' Date      : 10/1/2026
+' Purpose   : Tell the page what a compiled binary's suites are doing ("" when none
+'           : is running). Their tests have no rows until they report, so without this
+'           : the page's count stands still and the run looks stalled.
+'---------------------------------------------------------------------------------------
+'
+Public Sub StreamExternalProgress(ByVal strLabel As String)
+
+    Dim dData As Dictionary
+
+    If Not WebRunnerActive() Then Exit Sub
+    Set dData = New Dictionary
+    dData.Add "label", strLabel
+    PushTestUI "onExternalProgress", ConvertToJson(dData)
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : RepublishTestTree
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : Replace the tree the page already has. Needed when a run adds tests the
+'           : page has never seen -- the compiled binaries' suites, which exist only once
+'           : they have reported -- since a result for a key outside the tree has no row
+'           : to land in. The page keeps the results it holds; only the tree changes.
+'---------------------------------------------------------------------------------------
+'
+Public Sub RepublishTestTree(ByVal strTreeJson As String)
+
+    If Not WebRunnerActive() Then Exit Sub
+    m_blnTreePublished = False
+    PublishTestTree strTreeJson
+
+End Sub
+
+
 '---------------------------------------------------------------------------------------
 ' Procedure : WaitForWebRunnerReady
 ' Author    : Adam Waller
@@ -846,9 +906,22 @@ Public Function AcceptBridgeRun(ByVal strFnName As String, ByVal strPayloadJson 
     Dim dPayload As Dictionary
     Dim colKeys As Collection
     Dim varItem As Variant
+    Dim dPlan As Dictionary
 
     If TestRunner.State = etrsRunning Then
         Err.Raise vbObjectError + 515, FunctionName, T("Tests are already running")
+    End If
+
+    ' Refuse a run that would execute in the database under test's own runner: its
+    ' assertions go to the installed add-in, so every test would come back EMPTY, and
+    ' a runner executing inside the project it rewrites has crashed Access. Same rule
+    ' as clsVersionControl.ExecuteTests; opening the runner stays allowed.
+    ' Asked of the existing singleton, never of a New clsTestRunner: releasing an
+    ' instance runs Class_Terminate, which calls into the project under test.
+    If TestRunner.IsInsideTestedProject(CodeProject.FullName, CurrentProject.FullName) Then
+        Err.Raise vbObjectError + 516, FunctionName, _
+            T("The test runner is running inside the project it would test, so no " & _
+              "assertion could be recorded. Run the tests through the installed add-in.")
     End If
 
     ' Validate the request before accepting it
@@ -865,8 +938,15 @@ Public Function AcceptBridgeRun(ByVal strFnName As String, ByVal strPayloadJson 
                     End If
                 End If
             End If
-            If colKeys.Count = 0 Then
+            ' A filter sent with the keys decides which compiled binaries' suites run,
+            ' as the same filter does for VCS.RunTests: those suites have no rows in
+            ' the page until they have reported, so the keys alone cannot say.
+            Set dPlan = ExternalPlanFromFilterText(dPayload)
+            If colKeys.Count = 0 And dPlan.Count = 0 Then
                 Err.Raise vbObjectError + 514, FunctionName, T("No test keys supplied")
+            End If
+            If dPayload.Exists("filterText") Then
+                If Len(Trim$(CStr(Nz(dPayload("filterText"), vbNullString)))) > 0 Then TestRunner.SetExternalPlan dPlan
             End If
         Case "RunFailed"
             If Not TestRunner.HasFailedTests Then
@@ -908,6 +988,46 @@ Public Function AcceptBridgeRun(ByVal strFnName As String, ByVal strPayloadJson 
     modTestRunnerDiag.Diag "run.accept", strFnName
     m_curLastCancelPoll = 0
     AcceptBridgeRun = "{""ok"":true,""accepted"":true}"
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : ExternalPlanFromFilterText
+' Author    : bclothier
+' Date      : 10/1/2026
+' Purpose   : The compiled binaries a page's filter selects (empty when the payload has
+'           : no filter, or this is not the add-in's checkout). Split as the page splits
+'           : it: on whitespace and commas.
+'---------------------------------------------------------------------------------------
+'
+Private Function ExternalPlanFromFilterText(ByVal dPayload As Dictionary) As Dictionary
+
+    Dim strText As String
+    Dim varPart As Variant
+    Dim colTokens As Collection
+    Dim varTokens() As Variant
+    Dim lngIdx As Long
+
+    Set ExternalPlanFromFilterText = New Dictionary
+    If dPayload Is Nothing Then Exit Function
+    If Not dPayload.Exists("filterText") Then Exit Function
+    strText = Trim$(CStr(Nz(dPayload("filterText"), vbNullString)))
+    If Len(strText) = 0 Then Exit Function
+    If Not modTestExternal.IsAddInCheckout(CurrentProject.Path) Then Exit Function
+
+    strText = Replace(Replace(Replace(Replace(strText, ",", " "), vbTab, " "), vbCr, " "), vbLf, " ")
+    Set colTokens = New Collection
+    For Each varPart In Split(strText, " ")
+        If Len(Trim$(CStr(varPart))) > 0 Then colTokens.Add Trim$(CStr(varPart))
+    Next varPart
+    If colTokens.Count = 0 Then Exit Function
+
+    ReDim varTokens(0 To colTokens.Count - 1)
+    For lngIdx = 1 To colTokens.Count
+        varTokens(lngIdx - 1) = colTokens(lngIdx)
+    Next lngIdx
+    Set ExternalPlanFromFilterText = modTestExternal.ExternalRunPlan(varTokens)
 
 End Function
 
@@ -1101,6 +1221,14 @@ Public Function BridgeOpenTestSource(ByVal strPayloadJson As String) As String
         Err.Raise vbObjectError + 516, ModuleName & ".BridgeOpenTestSource", "Module name required"
     End If
 
+    ' A test from one of the compiled binaries has no VBA component to open. Say so,
+    ' rather than letting the component lookup fail with a message about a missing item.
+    If IsExternalTestModule(strModule, strProc) Then
+        Err.Raise vbObjectError + 517, ModuleName & ".BridgeOpenTestSource", _
+            T("{0} runs inside a compiled binary, so there is no VBA source to open. Its source " & _
+            "is under Worker\ or Ribbon\ (or Shared\) in the add-in repository.", var0:=strModule)
+    End If
+
     Set VBE.ActiveVBProject = CurrentVBProject
     Set cmp = CurrentVBProject.VBComponents(strModule)
     Set cm = cmp.CodeModule
@@ -1120,6 +1248,20 @@ Public Function BridgeOpenTestSource(ByVal strPayloadJson As String) As String
     cm.CodePane.Show   ' second Show scrolls the selection into view
 
     BridgeOpenTestSource = "{""ok"":true}"
+
+End Function
+
+
+' True when the runner knows this test as one merged in from a compiled binary.
+Private Function IsExternalTestModule(ByVal strModule As String, ByVal strProc As String) As Boolean
+
+    Dim strKey As String
+
+    If TestRunner.Tests Is Nothing Then Exit Function
+    strKey = strModule & "." & strProc
+    If Not TestRunner.Tests.Exists(strKey) Then Exit Function
+    If Not TestRunner.Tests(strKey).Exists("sourceType") Then Exit Function
+    IsExternalTestModule = (CStr(Nz(TestRunner.Tests(strKey)("sourceType"), vbNullString)) = "external")
 
 End Function
 
@@ -1608,6 +1750,12 @@ Private Sub StreamCompletedTestResults()
 
     If Not EnsureRunnerHasTests() Then Exit Sub
     If Not WebRunnerReady() Then Exit Sub
+
+    ' Prior results can include the compiled binaries' tests, which the scan that
+    ' built the page's tree does not discover -- they exist only once reported. Their
+    ' results would have no rows, and the page would count fewer tests than a run
+    ' then runs. Give the page the full tree first.
+    If HasExternalTests() Then RepublishTestTree TestRunner.GetTestTreeAsJson()
 
     modTestRunnerDiag.DiagBegin "stream.batch"
     strBatchJson = modJsonEmit.EmitResultsBatchJson(TestRunner.Tests, lngCount)

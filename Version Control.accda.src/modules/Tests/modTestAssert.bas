@@ -63,6 +63,42 @@ End Sub
 
 
 '---------------------------------------------------------------------------------------
+' Procedure : TestSkip
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : Declare that the current test cannot run here, and why -- a fixture that
+'           : is missing, a setting this project does not have. The runner reports the
+'           : test as SKIPPED with the reason, and a run containing a skip is not
+'           : reported as passing: the test did not run, so it proved nothing.
+'           :
+'           : Exit the test straight after calling it:
+'           :
+'           :   If Not FixturePresent Then
+'           :       TestSkip "fixture not found: " & strFixture
+'           :       Exit Sub
+'           :   End If
+'           :
+'           : Use it instead of "TestAssert True" with an explanation, which records a
+'           : pass for something that was never checked. An assertion that FAILED
+'           : before the skip still makes the test FAILED.
+'---------------------------------------------------------------------------------------
+'
+Public Sub TestSkip(ByVal reason As String)
+
+    On Error Resume Next
+    Dim blnHandled As Boolean
+    blnHandled = Application.Run(ResolveAddInPath() & ".HandleTestSkip", reason)
+    If Err.Number <> 0 Or Not blnHandled Then
+        Err.Clear
+        ' Outside a test run there is nothing to record; say so where a person
+        ' stepping through the test will see it.
+        Debug.Print "TestSkip: " & reason
+    End If
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
 ' Procedure : SetTestRunActive
 ' Author    : Adam Waller
 ' Date      : 8/21/2026

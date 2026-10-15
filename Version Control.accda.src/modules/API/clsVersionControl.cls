@@ -3788,6 +3788,7 @@ Private Function ExecuteTests(varFilters As Variant, blnFiltered As Boolean, _
     Dim strJUnitPath As String
     Dim cRoot As clsRootOperationLease
     Dim cTrapping As clsVbeErrorTrappingScope
+    Dim dExternalPlan As Dictionary
 
     ' An automation session has no one to click Run in the web runner and no
     ' console to watch, so any API/MCP-initiated run is headless regardless of
@@ -3879,6 +3880,30 @@ Private Function ExecuteTests(varFilters As Variant, blnFiltered As Boolean, _
         Exit Function
     End If
 
+    ' The mirror of the installed-add-in guard above, placed where tests are about to
+    ' EXECUTE rather than at the entry point, so opening the web runner is unaffected.
+    ' When the code running here is the database under test, the run would happen in
+    ' that database's own runner. Assertions reach the runner through the installed
+    ' add-in, so such a run records nothing -- every test EMPTY -- and a runner
+    ' executing inside the project it rewrites has crashed Access. The web runner's
+    ' Run button is guarded the same way in modTestRunnerUI.AcceptBridgeRun.
+    ' Asked of the existing singleton, never of a New clsTestRunner: releasing an
+    ' instance runs Class_Terminate, which calls into the project under test.
+    With TestRunner
+        If .IsInsideTestedProject(CodeProject.FullName, CurrentProject.FullName) Then
+            If blnHeadless Then
+                ExecuteTests = .SelfHostRefusalJson
+            Else
+                MsgBox2 T("Wrong Runner for Tests"), _
+                    T("The test runner is running inside the project it would test, so no " & _
+                      "assertion could be recorded."), _
+                    T("Install the add-in and run the tests through the installed add-in."), _
+                    vbExclamation
+            End If
+            Exit Function
+        End If
+    End With
+
     ' ForceUnattended must be set before the root begins: Attended is captured once, at
     ' root creation, and is immutable for the life of the operation.
     If blnHeadless Then Operation.ForceUnattended = True
@@ -3940,7 +3965,16 @@ Private Function ExecuteTests(varFilters As Variant, blnFiltered As Boolean, _
     ' Apply filter if specified (resolves module, suite, procedure, and tag matches)
     If blnFiltered Then
         Set colKeys = TestRunner.ResolveFilters(varFilters)
-        If colKeys.Count = 0 Then
+        ' The same filters decide which compiled binaries' suites run. A filter that
+        ' names only those ("worker", a Library_ suite) selects no VBA test and is
+        ' still a run.
+        Set dExternalPlan = New Dictionary
+        If modTestExternal.IsAddInCheckout(CurrentProject.Path) Then
+            Set dExternalPlan = modTestExternal.ExternalRunPlan(varFilters)
+        End If
+        TestRunner.SetExternalPlan dExternalPlan
+        If colKeys.Count = 0 And dExternalPlan.Count = 0 Then
+            TestRunner.SetExternalPlan Nothing
             Log.Add T("No tests found matching filter: {0}", var0:=strFilter)
             If Not blnHeadless Then FinalizeTestConsole True
             Log.Active = blnLogWasActive
@@ -3981,7 +4015,10 @@ Private Function ExecuteTests(varFilters As Variant, blnFiltered As Boolean, _
     lngFailed = TestRunner.FailedCount
     lngErrored = TestRunner.ErroredCount
     lngEmpty = TestRunner.EmptyCount
-    blnAllPassed = (Not blnCanceled) And (lngFailed = 0 And lngErrored = 0 And lngPassed > 0)
+    ' The one definition of green, shared with the results JSON: skipped tests were not
+    ' tested, so a run containing one has not shown that everything works.
+    blnAllPassed = TestRunner.RunIsGreen(blnCanceled, lngPassed, lngFailed, lngErrored, _
+        TestRunner.SkippedCount)
 
     Log.Flush
     DoCmd.Hourglass False
@@ -4069,6 +4106,10 @@ Private Sub FinalizeTestConsole(blnAllPassed As Boolean, _
         ElseIf blnAllPassed Then
             .SetStatusText T("Finished"), T("All Tests Passed"), _
                 T("All tests completed successfully. Click the log button to view the full results.")
+        ElseIf TestRunner.FailedCount = 0 And TestRunner.ErroredCount = 0 And TestRunner.SkippedCount > 0 Then
+            ' Nothing failed, but not everything ran -- say that, rather than "failed".
+            .SetStatusText T("Finished"), T("Some Tests Were Skipped"), _
+                T("Nothing failed, but skipped tests did not run, so this run does not show that everything works. The SKIP lines above give each reason.")
         Else
             .SetStatusText T("Finished"), T("Some Tests Failed"), _
                 T("Review the results above for details on failed tests. Click the log button to view the full log.")
@@ -4133,6 +4174,22 @@ Public Sub InstallTestAssertModule()
         .Add "    If Err.Number <> 0 Or Not blnHandled Then"
         .Add "        Err.Clear"
         .Add "        Debug.Assert condition"
+        .Add "    End If"
+        .Add "End Sub"
+        .Add vbNullString
+        .Add "'---------------------------------------------------------------------------------------"
+        .Add "' Procedure : TestSkip"
+        .Add "' Purpose   : Declare that the current test cannot run here, and why. The runner"
+        .Add "'           : reports it as SKIPPED, and a run with a skip is not reported as"
+        .Add "'           : passing. Exit the test straight after calling it."
+        .Add "'---------------------------------------------------------------------------------------"
+        .Add "Public Sub TestSkip(ByVal reason As String)"
+        .Add "    On Error Resume Next"
+        .Add "    Dim blnHandled As Boolean"
+        .Add "    blnHandled = Application.Run(ResolveAddInPath() & "".HandleTestSkip"", reason)"
+        .Add "    If Err.Number <> 0 Or Not blnHandled Then"
+        .Add "        Err.Clear"
+        .Add "        Debug.Print ""TestSkip: "" & reason"
         .Add "    End If"
         .Add "End Sub"
         .Add vbNullString

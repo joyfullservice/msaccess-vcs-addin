@@ -189,6 +189,74 @@ End Function
 
 
 '---------------------------------------------------------------------------------------
+' Procedure : HandleTestSkip
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : Entry point for TestSkip calls from user projects: the current test
+'           : declares that it cannot run here, and why. Must live in a standard module
+'           : so Application.Run can reach it.
+'---------------------------------------------------------------------------------------
+'
+Public Function HandleTestSkip(ByVal strReason As String) As Boolean
+    If TestRunner.State <> etrsRunning Then
+        HandleTestSkip = False
+        Exit Function
+    End If
+    HandleTestSkip = True
+    TestRunner.RecordSkip strReason
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : RunLibraryTests
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : Run the ribbon library's unit suites IN THIS ACCESS PROCESS and return
+'           : the recorder's JSON. Activates the library from the add-in's own VBA, as
+'           : production activates it, which is the point: the worker calls this in a
+'           : disposable second Access (Application.Run by the add-in's path), so the
+'           : suites run where the library is used without sharing a session with the
+'           : developer. strFilter is a suite list ("" = all); an unknown name is refused
+'           : before anything runs. strHeartbeatPath is where the run writes its
+'           : heartbeat. Must live in a standard module so Application.Run can reach it.
+'           : blnNegativeControl sets the negative-control variable in this process
+'           : first: an Access started through COM does not inherit its caller's
+'           : environment, so the worker passes the request on explicitly.
+'---------------------------------------------------------------------------------------
+'
+Public Function RunLibraryTests(ByVal strFilter As String, ByVal strHeartbeatPath As String, _
+    Optional ByVal blnNegativeControl As Boolean = False) As String
+
+    Dim objRunner As Object
+    Dim dError As Dictionary
+
+    On Error GoTo ErrHandler
+
+    If blnNegativeControl Then modTestExternal.SetProcessEnvironment NEGATIVE_CONTROL_VARIABLE, "1"
+
+    ' Activated here, in this process, as production activates the library.
+    Set objRunner = CreateObject("MSAccessVCSLib.TestRunner")
+    RunLibraryTests = objRunner.RunAll(strFilter, strHeartbeatPath)
+    Set objRunner = Nothing
+    Exit Function
+
+ErrHandler:
+    ' Reported in the recorder's own shape, so the caller merges it as an errored
+    ' run of the library rather than as unreadable output.
+    Set dError = New Dictionary
+    dError.Add "binary", "Library"
+    dError.Add "error", "RunLibraryTests could not run the library's suites: error " & _
+        Err.Number & ": " & Err.Description
+    dError.Add "tests_run", 0&
+    dError.Add "tests_passed", 0&
+    Err.Clear
+    Set objRunner = Nothing
+    RunLibraryTests = ConvertToJson(dError)
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
 ' Procedure : VCS
 ' Author    : Adam Waller
 ' Date      : 3/28/2022

@@ -143,6 +143,7 @@ Public Function MergeAndSave() As Dictionary
         End If
         Set dTestsOut(strKey) = dOut
     Next varKey
+    CarryForwardExternalResults dOldTests, dTestsOut
     modTestRunnerDiag.DiagEnd "state.serialize", "n=" & dTestsOut.Count
 
     modTestRunnerDiag.DiagBegin "state.summary"
@@ -164,6 +165,62 @@ Public Function MergeAndSave() As Dictionary
     Set MergeAndSave = dRoot
 
 End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : CarryForwardExternalResults
+' Author    : bclothier
+' Date      : 10/1/2026
+' Purpose   : Keep the compiled binaries' earlier results that this run did not touch.
+'           : The loop above saves only what the runner holds, which suits VBA tests --
+'           : a test gone from the scan has been deleted -- but the binaries' tests are
+'           : never scanned: a run that did not include a suite would erase its results.
+'           : An earlier result is kept, marked stale, when nothing from its suite is
+'           : in this save -- unless the binary's run failed this time: that run's
+'           : single ERRORED entry stands for all of it, and stale results beside it
+'           : would read as current.
+'---------------------------------------------------------------------------------------
+'
+Private Sub CarryForwardExternalResults(ByVal dOldTests As Dictionary, ByVal dTestsOut As Dictionary)
+
+    Dim dModulesNow As Dictionary
+    Dim varKey As Variant
+    Dim strKey As String
+    Dim strModule As String
+    Dim strBinary As String
+    Dim dOld As Dictionary
+
+    If dOldTests Is Nothing Then Exit Sub
+
+    Set dModulesNow = New Dictionary
+    dModulesNow.CompareMode = TextCompare
+    For Each varKey In dTestsOut.Keys
+        strKey = CStr(varKey)
+        If InStr(1, strKey, ".") > 0 Then dModulesNow(Left$(strKey, InStr(1, strKey, ".") - 1)) = True
+    Next varKey
+
+    For Each varKey In dOldTests.Keys
+        strKey = CStr(varKey)
+        If Not dTestsOut.Exists(strKey) And InStr(1, strKey, ".") > 0 Then
+            If TypeName(dOldTests(strKey)) = "Dictionary" Then
+                Set dOld = dOldTests(strKey)
+                If dOld.Exists("sourceType") Then
+                    If CStr(Nz(dOld("sourceType"), vbNullString)) = "external" Then
+                        strModule = Left$(strKey, InStr(1, strKey, ".") - 1)
+                        strBinary = Left$(strModule, InStr(1, strModule & "_", "_") - 1)
+                        ' A failed run's entry is never carried: a later run of that binary
+                        ' has superseded it, whether or not it was saved here.
+                        If StrComp(strModule, strBinary & "_Run", vbTextCompare) <> 0 _
+                            And Not dModulesNow.Exists(strModule) And Not dModulesNow.Exists(strBinary & "_Run") Then
+                            Set dTestsOut(strKey) = CopyStateEntry(dOld, True)
+                        End If
+                    End If
+                End If
+            End If
+        End If
+    Next varKey
+
+End Sub
 
 
 '---------------------------------------------------------------------------------------
@@ -501,6 +558,7 @@ Private Function BuildSummaryFromState(ByVal dTests As Dictionary) As Dictionary
     Dim lngFailed As Long
     Dim lngErrored As Long
     Dim lngEmpty As Long
+    Dim lngSkipped As Long
     Dim lngAssertions As Long
     Dim lngPassedAssertions As Long
     Dim lngFailedAssertions As Long
@@ -522,6 +580,7 @@ Private Function BuildSummaryFromState(ByVal dTests As Dictionary) As Dictionary
             Case "FAILED": lngFailed = lngFailed + 1
             Case "ERRORED": lngErrored = lngErrored + 1
             Case "EMPTY": lngEmpty = lngEmpty + 1
+            Case "SKIPPED": lngSkipped = lngSkipped + 1
         End Select
 
         If dTest.Exists("assertions") Then
@@ -547,6 +606,7 @@ NextSummaryTest:
     dSummary.Add "failed", lngFailedAssertions
     dSummary.Add "errored", lngErrored
     dSummary.Add "empty", lngEmpty
+    dSummary.Add "skipped", lngSkipped
 
     Set BuildSummaryFromState = dSummary
 
@@ -554,13 +614,38 @@ End Function
 
 
 Private Function StatusToString(lngStatus As Long) As String
+    StatusToString = TestStatusName(lngStatus)
+End Function
 
+
+'---------------------------------------------------------------------------------------
+' Procedure : TestStatusName / TestStatusFromName
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : The one mapping between a test status and the name every durable file
+'           : writes for it ("PASSED", "SKIPPED", ...). Each place that used to keep its
+'           : own copy ended in "Case Else: PENDING", so a status one copy did not know
+'           : was silently written as PENDING and lost on the next load.
+'---------------------------------------------------------------------------------------
+'
+Public Function TestStatusName(ByVal lngStatus As Long) As String
     Select Case lngStatus
-        Case etsPassed:  StatusToString = "PASSED"
-        Case etsFailed:  StatusToString = "FAILED"
-        Case etsErrored: StatusToString = "ERRORED"
-        Case etsEmpty:   StatusToString = "EMPTY"
-        Case Else:       StatusToString = "PENDING"
+        Case etsPassed:  TestStatusName = "PASSED"
+        Case etsFailed:  TestStatusName = "FAILED"
+        Case etsErrored: TestStatusName = "ERRORED"
+        Case etsEmpty:   TestStatusName = "EMPTY"
+        Case etsSkipped: TestStatusName = "SKIPPED"
+        Case Else:       TestStatusName = "PENDING"
     End Select
+End Function
 
+Public Function TestStatusFromName(ByVal strStatus As String) As eTestStatus
+    Select Case UCase$(Trim$(strStatus))
+        Case "PASSED":  TestStatusFromName = etsPassed
+        Case "FAILED":  TestStatusFromName = etsFailed
+        Case "ERRORED": TestStatusFromName = etsErrored
+        Case "EMPTY":   TestStatusFromName = etsEmpty
+        Case "SKIPPED": TestStatusFromName = etsSkipped
+        Case Else:      TestStatusFromName = etsPending
+    End Select
 End Function
