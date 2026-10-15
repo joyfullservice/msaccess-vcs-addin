@@ -1,0 +1,58 @@
+Public Module ModuleIdentity
+
+    ' ===========================================================================
+    ' The file this code is actually running from.
+    '
+    ' WHY THE MODULE'S OWN PATH AND NOT THE REGISTRY'S. A test result is only
+    ' worth something if it says which build produced it. The registry names the
+    ' copy that WOULD be loaded; what matters is the copy that WAS. The two have
+    ' disagreed before, and every time the symptom pointed somewhere else.
+    '
+    ' WHY THIS WORKS IN BOTH BINARIES. This package is compiled into each
+    ' consumer, so an address inside this module is an address inside whichever
+    ' binary is running it: the worker's executable, or the library's DLL loaded
+    ' into a host. Asking Windows which module contains that address answers the
+    ' question for either, where GetModuleFileName(0) would name the HOST's
+    ' executable when the library is the one running.
+    '
+    ' Only the path is reported. Whoever compares it with a build hashes both
+    ' files with the same function, so the comparison cannot fail on a
+    ' difference in how two hashes were computed. A loaded image cannot be
+    ' overwritten, so the file at this path is the one that ran.
+    ' ===========================================================================
+
+    Private Const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT As Long = &H2
+    Private Const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS       As Long = &H4
+    Private Const PATH_BUFFER_CHARS                            As Long = 32768
+
+    Private Declare PtrSafe Function GetModuleHandleExW Lib "kernel32" _
+        (ByVal dwFlags As Long, ByVal lpModuleName As LongPtr, ByRef phModule As LongPtr) As Long
+
+    Private Declare PtrSafe Function GetModuleFileNameW Lib "kernel32" _
+        (ByVal hModule As LongPtr, ByVal lpFilename As LongPtr, ByVal nSize As Long) As Long
+
+    ' Full path of the module containing this code, or "" if it cannot be found.
+    Public Function OwnModulePath() As String
+        On Error GoTo Failed
+
+        ' UNCHANGED_REFCOUNT: asking must not keep the module loaded.
+        Dim hModule As LongPtr
+        If GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS Or _
+                              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, _
+                              AddressOf Anchor, hModule) = 0 Then Return ""
+
+        Dim buffer As String = String$(PATH_BUFFER_CHARS, vbNullChar)
+        Dim chars As Long = GetModuleFileNameW(hModule, StrPtr(buffer), PATH_BUFFER_CHARS)
+        If chars <= 0 Or chars >= PATH_BUFFER_CHARS Then Return ""
+        Return Left$(buffer, chars)
+
+    Failed:
+        Return ""
+    End Function
+
+    ' Exists only so its address can be asked about: it is code inside this
+    ' binary, wherever this package was compiled in.
+    Private Sub Anchor()
+    End Sub
+
+End Module

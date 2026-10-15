@@ -1,0 +1,256 @@
+Public Module ErrorBoundary
+
+' ===========================================================================
+' Purpose : Every entry point either component exposes -- to a VBA caller, to
+'           an out-of-process caller, to the command dispatcher, or to
+'           Windows via a callback -- routes its result through here, so a
+'           failure is RETURNED as data rather than raised.
+'
+'           The reason is not tidiness. Neither component has an interactive
+'           user present. Any error that turns into a dialog blocks until
+'           something notices -- one such case was measured at four minutes,
+'           and whatever is waiting on the result hangs for exactly as long.
+'           Returning a failure envelope keeps an error recoverable instead
+'           of turning it into an indefinite hang.
+'
+'           THREE LAYERS, because a frame can be entered three different ways
+'           and no layer covers another:
+'
+'             1. Every exported entry point carries its own complete
+'                "On Error GoTo" handler and returns Success() or Failure().
+'                Note what this layer is for: at a COM entry point the
+'                runtime already marshals an unhandled error back as a COM
+'                error, so a dialog is not the risk there. Its job is to turn
+'                the error into STRUCTURED DATA -- an automation caller needs
+'                a parseable envelope carrying the number, description and
+'                operation, not an exception.
+'
+'             2. Every AddressOf callback carries its OWN complete handler.
+'                This is not a duplicate of layer 1: a callback invoked by
+'                Windows -- a window procedure, an EnumWindows callback -- is
+'                entered from OUTSIDE our call stack, so an enclosing
+'                "On Error GoTo" does not cover it, and there is no COM
+'                channel for the runtime to marshal onto either. It must
+'                handle its own errors and return a safe value to the OS.
+'
+'             3. The process-wide trap, below. The only place a CALLSTACK can
+'                be obtained, and the only thing that sees an error which
+'                reached the top of the stack with no handler waiting.
+'
+' ---------------------------------------------------------------------------
+' THIS MODULE IS COMPILED INTO BOTH COMPONENTS, AND ONE RULE DIFFERS BETWEEN
+' THEM. It is not resolved by a switch or a flag -- see the trap section.
+'
+' MsgBox is forbidden in both, unconditionally. There is nobody to dismiss
+' one, in either process.
+' ===========================================================================
+
+' Error type reported for any error that was not raised deliberately by us.
+Private Const ERROR_TYPE_RUNTIME As String = "runtime_error"
+
+' ---------------------------------------------------------------------------
+' Build the envelope returned by a successful exported call.
+' extraFields, when supplied, is a comma-separated list of already-serialised
+' key:value pairs with NO leading comma.
+' ---------------------------------------------------------------------------
+Public Function Success(ByVal operation As String, ByVal extraFields As String) As String
+    On Error GoTo Failed
+    Return JsonHelpers.BuildEnvelopeWith(operation, True, "", "", "", extraFields)
+Failed:
+    ' Serialising the success envelope itself failed. Report that rather than
+    ' returning something the caller would read as success.
+    Return MinimalFailure(operation, Err.Number, "failed to build result envelope")
+End Function
+
+' ---------------------------------------------------------------------------
+' Build the envelope returned when an exported call fails. The error number
+' and description travel back to the caller as data; nothing is raised.
+'
+' Err is cleared before returning. Leaving it set would hand a stale error to
+' the next caller, which then reports a failure that had nothing to do with
+' it -- the arguments have already been evaluated by the time this runs, so
+' clearing costs nothing here.
+' ---------------------------------------------------------------------------
+Public Function Failure(ByVal operation As String, ByVal number As Long, ByVal description As String) As String
+    On Error GoTo Failed
+
+    Dim strResult As String
+    strResult = JsonHelpers.BuildEnvelopeWith(operation, False, ERROR_TYPE_RUNTIME, description, "", _
+                    JsonHelpers.JsonPair("error_number", JsonHelpers.JsonLong(number)))
+    Err.Clear
+    Return strResult
+
+Failed:
+    ' Never recurse into Failure from its own handler -- fall back to a
+    ' hand-built envelope that cannot fail to serialise.
+    Return MinimalFailure(operation, number, description)
+End Function
+
+' ---------------------------------------------------------------------------
+' A failure envelope built without touching the JSON helpers, for use on the
+' path where those helpers are what failed. Escapes the characters that would
+' otherwise produce malformed JSON and clears Err.
+' ---------------------------------------------------------------------------
+Private Function MinimalFailure(ByVal operation As String, ByVal number As Long, ByVal description As String) As String
+    Dim strSafeOp   As String
+    Dim strSafeDesc As String
+    strSafeOp = SafeJsonText(operation)
+    strSafeDesc = SafeJsonText(description)
+    Err.Clear
+    Return "{""id"":""" & strSafeOp & """,""success"":false," & _
+           """error_type"":""" & ERROR_TYPE_RUNTIME & """," & _
+           """error_message"":""" & strSafeDesc & """," & _
+           """user_action"":null,""error_number"":" & CStr(number) & "}"
+End Function
+
+Private Function SafeJsonText(ByVal value As String) As String
+    value = Replace(value, "\", "\\")
+    value = Replace(value, """", "\""")
+    value = Replace(value, vbCr, "\r")
+    value = Replace(value, vbLf, "\n")
+    value = Replace(value, vbTab, "\t")
+    Return value
+End Function
+
+' ===========================================================================
+' Third layer: the process-wide error trap.
+'
+' Catches an error that reached the top of the stack with no handler waiting
+' for it, and it is the only place a CALLSTACK can be obtained -- Err carries
+' a number and a description, but no record of how execution got there. That
+' is why this layer exists even though the two handler layers already keep
+' errors off the UI.
+'
+' Install it as the first statement of an executable's Main, before anything
+' else can fail. An executable has one defined entry point, so a single
+' install there is enough.
+'
+' THE IN-PROCESS LIBRARY DOES NOT INSTALL IT, AND WOULD BE UNHARMED IF IT
+' DID. Measured there against both an unhandled error at a COM entry point
+' and an error handled locally inside a COM-invoked call: zero handler
+' entries in each case. It installs without complaint and reports success,
+' which makes it look like a safety net while providing nothing. Do not
+' reintroduce it into that host without first proving it fires there.
+'
+' Two requirements for the callstack to be usable:
+'   - The "include stack symbols in built executables" compiler setting must
+'     be ON, or procedure names are absent from a release build and the
+'     callstack degrades to empty entries while still appearing to work.
+'   - The handler must run BEFORE the process ends, which is why it writes
+'     its envelope out first and exits afterwards.
+' ===========================================================================
+
+Private Declare PtrSafe Sub ExitProcess Lib "kernel32" (ByVal uExitCode As Long)
+
+Private Const EXIT_UNHANDLED As Long = 2
+
+Public Sub InstallGlobalTrap()
+    On Error Resume Next
+    SetThreadGlobalErrorTrap(AddressOf GlobalErrorTrap)
+    Err.Clear
+End Sub
+
+' Diagnostics, recorded on EVERY entry before any filtering.
+'
+' "The trap never ran" and "the trap ran and declined to act" look identical
+' from outside, and they have different causes. Counting entries separates
+' them. This distinction has already mattered once here: the same trap in the
+' in-process library turned out never to be consulted at all, which a
+' filtered-only view could not have shown.
+Private m_lngTrapEntries   As Long
+Private m_lngLastState     As Long
+Private m_strLastCallstack As String
+
+Public Sub ResetTrapDiagnostics()
+    m_lngTrapEntries = 0
+    m_lngLastState = 0
+    m_strLastCallstack = ""
+End Sub
+
+Public Function TrapEntryCount() As Long
+    Return m_lngTrapEntries
+End Function
+
+Public Function LastTrapState() As Long
+    Return m_lngLastState
+End Function
+
+Public Function LastTrapCallstack() As String
+    Return m_strLastCallstack
+End Function
+
+Private Function BuildCallstack(ByVal ErrEx As ErrorContext) As String
+    On Error Resume Next
+    Dim strCallStack As String
+    Dim frame        As ErrorStackFrame
+    For Each frame In ErrEx.Callstack
+        strCallStack = strCallStack & " > " & frame.ProjectName & "." & _
+                       frame.ModuleName & "." & frame.ProcedureName
+    Next
+    Return strCallStack
+End Function
+
+Private Sub GlobalErrorTrap(ByVal ErrEx As ErrorContext)
+    ' Record first, filter second.
+    m_lngTrapEntries = m_lngTrapEntries + 1
+    m_lngLastState = CLng(ErrEx.State)
+    m_strLastCallstack = BuildCallstack(ErrEx)
+
+    Select Case ErrEx.State
+
+        Case OnErrorStatus.OnErrorGoto0
+            ' Genuinely unhandled. Any other state belongs to the handler
+            ' that is about to receive the error.
+            Dim strMessage As String
+            strMessage = "unhandled error " & CStr(ErrEx.Number) & ": " & ErrEx.Description
+            If Len(m_strLastCallstack) > 0 Then
+                strMessage = strMessage & " | callstack:" & m_strLastCallstack
+            End If
+
+            ' Report as data, never as a dialog: nobody is present to dismiss
+            ' one, and a modal dialog here would hang both this process and
+            ' whatever is waiting on its result.
+            Console.WriteLine(Failure("unhandled", ErrEx.Number, strMessage))
+
+            If App.IsInIDE Then
+                ' Let the IDE stop on it so it can be debugged.
+                ErrEx.State = OnErrorEnd
+
+            ElseIf HostProbe.ThisProcessIsOurs() Then
+                ' =======================================================
+                ' THE ONE RULE THAT DIFFERS BETWEEN THE TWO COMPONENTS,
+                ' AND IT IS DECIDED HERE RATHER THAN CONFIGURED.
+                '
+                ' Ending the process is correct in the worker, because the
+                ' process IS the worker. It would be catastrophic in the
+                ' in-process library, because that process is Microsoft
+                ' Access and ending it destroys the user's unsaved work.
+                '
+                ' No switch, no constructor flag, no per-consumer setting --
+                ' and therefore no caller who can get it wrong, which is the
+                ' failure mode a flag introduces. ThisProcessIsOurs compares
+                ' the running process image against the module this code was
+                ' compiled into, so it is derived at runtime from the real
+                ' host. (The App object cannot answer it: it names the binary,
+                ' not the process hosting it.)
+                '
+                ' The question it asks is deliberately "is this process mine
+                ' to end", not "am I a DLL". Those coincide today. The first
+                ' stays correct if a library is ever hosted by something
+                ' other than Access, or an executable ever hosts plugins.
+                '
+                ' IT FAILS CLOSED. ThisProcessIsOurs returns False whenever
+                ' it cannot determine ownership, so code that cannot tell
+                ' never ends the process. Do not invert this test.
+                ' =======================================================
+                ExitProcess(EXIT_UNHANDLED)
+
+            End If
+
+            ' Not ours to end: the envelope above is the whole response, and
+            ' control returns to whatever invoked us.
+
+    End Select
+End Sub
+
+End Module

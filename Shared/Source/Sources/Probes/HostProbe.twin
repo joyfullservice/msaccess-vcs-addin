@@ -1,0 +1,118 @@
+Public Module HostProbe
+
+' ===========================================================================
+' Answers one question for code compiled into more than one binary:
+' IS THIS PROCESS MINE TO END?
+'
+' ErrorBoundary's third layer needs it. The worker may end its process on an
+' unhandled error; the in-process library must never, because there the
+' process is Microsoft Access and ending it destroys the user's unsaved
+' work. Both compile the same ErrorBoundary, so something has to tell them
+' apart -- and nothing does, because they work it out from here.
+'
+' THE QUESTION IS DELIBERATELY NOT "AM I A DLL". Those two questions have the
+' same answer today, and "is this process mine to end" is the one the rule is
+' actually about: an executable may end itself; code loaded into somebody
+' else's process may never. The narrow question would start answering wrongly
+' the first time a library is hosted by something other than Access, or an
+' executable hosts plugins. The wide one keeps working.
+'
+' THE MECHANISM: compare the running PROCESS image against the MODULE this
+' code was compiled into. Same file means this code is the process; different
+' files mean it is a guest. The module is resolved from the address of a
+' function in this module rather than by name, so it reports the containing
+' binary whatever that turns out to be -- which is the whole point when the
+' same source is compiled into more than one output.
+'
+' WHY NOT THE App OBJECT, which is simpler and was tried first: App reports
+' which BINARY the code is in, not which PROCESS hosts it. Measured:
+' this library loaded into PowerShell reported its own module as the dll
+' while the process was powershell.exe. Deciding from App would mean
+' comparing against a hardcoded binary name -- a guess dressed as a check,
+' and wrong for the first consumer added after it was written.
+'
+' IT FAILS CLOSED. Every failure path returns "" or False, so code that
+' cannot determine ownership is told the process is not its own, and does not
+' end it. Preserve that when editing: the safe answer must stay the default.
+' ===========================================================================
+
+Private Const MAX_PATH_CHARS As Long = 32767
+
+' Resolve a module handle from an address inside it, rather than by name.
+Private Const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS As Long = 4
+Private Const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT As Long = 2
+
+Private Declare PtrSafe Function GetModuleFileNameW Lib "kernel32" _
+    (ByVal hModule As LongPtr, ByVal lpFilename As LongPtr, ByVal nSize As Long) As Long
+
+Private Declare PtrSafe Function GetModuleHandleExW Lib "kernel32" _
+    (ByVal dwFlags As Long, ByVal lpModuleName As LongPtr, ByRef phModule As LongPtr) As Long
+
+' ---------------------------------------------------------------------------
+' The full path of the running process's executable.
+' ---------------------------------------------------------------------------
+Public Function ProcessImagePath() As String
+    On Error GoTo Failed
+    Dim strBuffer As String
+    strBuffer = String(MAX_PATH_CHARS, vbNullChar)
+    Dim lngChars As Long
+    lngChars = GetModuleFileNameW(0, StrPtr(strBuffer), MAX_PATH_CHARS)
+    If lngChars <= 0 Then Return ""
+    Return Left(strBuffer, lngChars)
+Failed:
+    Err.Clear
+    Return ""
+End Function
+
+' ---------------------------------------------------------------------------
+' The full path of the binary THIS code was compiled into.
+' ---------------------------------------------------------------------------
+Public Function OwnModulePath() As String
+    On Error GoTo Failed
+
+    Dim hModule As LongPtr
+    Dim lngOk   As Long
+    lngOk = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS Or _
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, _
+                               AddressOf AnchorForOwnModule, hModule)
+    If lngOk = 0 Or hModule = 0 Then Return ""
+
+    Dim strBuffer As String
+    strBuffer = String(MAX_PATH_CHARS, vbNullChar)
+    Dim lngChars As Long
+    lngChars = GetModuleFileNameW(hModule, StrPtr(strBuffer), MAX_PATH_CHARS)
+    If lngChars <= 0 Then Return ""
+    Return Left(strBuffer, lngChars)
+
+Failed:
+    Err.Clear
+    Return ""
+End Function
+
+' Exists only to have an address inside this module. Never called.
+'
+' Do not delete it as unused, and do not replace the AddressOf above with the
+' address of some other function: this must resolve to a function that is
+' certainly in THIS module, or the answer is about the wrong binary.
+Private Function AnchorForOwnModule() As Long
+    Return 0
+End Function
+
+' ---------------------------------------------------------------------------
+' True when this code IS the process, and therefore when ending the process
+' would end only its own work.
+'
+' Compared case-insensitively: the two APIs can disagree on casing, and a
+' casing difference reported as "this is not my process" would be a silent
+' wrong answer in the safe direction -- which is still a wrong answer.
+' ---------------------------------------------------------------------------
+Public Function ThisProcessIsOurs() As Boolean
+    Dim strProcess As String
+    Dim strModule  As String
+    strProcess = ProcessImagePath()
+    strModule = OwnModulePath()
+    If Len(strProcess) = 0 Or Len(strModule) = 0 Then Return False
+    Return LCase(strProcess) = LCase(strModule)
+End Function
+
+End Module

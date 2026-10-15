@@ -1,0 +1,237 @@
+[PredeclaredId]
+Public Class Console
+
+    ' This class gives you a start for working with the console.
+    ' Offers simple Cls / WriteLine / ReadLine members
+
+    Private Type COORD
+        x As Integer
+        y As Integer
+    End Type
+
+    Private Type SMALL_RECT
+        Left As Integer
+        Top As Integer
+        Right As Integer
+        Bottom As Integer
+    End Type
+
+    Private Type INPUT_RECORD
+        iEventType As Integer
+        abData(0 To 15) As Byte
+    End Type
+
+    Private Type CONSOLE_SCREEN_BUFFER_INFO
+        dwSize As COORD
+        dwCursorPosition As COORD
+        wAttributes As Integer
+        srWindow As SMALL_RECT
+        dwMaximumWindowSize As COORD
+    End Type
+
+    Private Type CHAR_INFO
+        UnicodeChar As Integer
+        Attributes As Integer
+    End Type
+
+    Private Type CONSOLE_READCONSOLE_CONTROL
+        nLength As Long
+        nInitialChars As Long
+        dwCtrlWakeupMask As Long
+        dwControlKeyState As Long
+    End Type
+
+    Private Type CRITICAL_SECTION
+        opaque(0 To 63) As Byte   ' oversized opaque buffer; real struct is <= 40 bytes on x64
+    End Type
+
+    Private DeclareWide PtrSafe Function GetConsoleScreenBufferInfo Lib "kernel32" (ByVal hConsoleOutput As LongPtr, ByRef lpConsoleScreenBufferInfo As CONSOLE_SCREEN_BUFFER_INFO) As Long
+    Private DeclareWide PtrSafe Function ScrollConsoleScreenBufferW Lib "kernel32" (ByVal hConsoleOutput As LongPtr, ByRef lpScrollRectangle As SMALL_RECT, ByVal lpClipRectangle As LongPtr, ByVal dwDestinationOriginXY As Long, ByRef lpFill As CHAR_INFO) As Long
+    Private DeclareWide PtrSafe Function SetConsoleCursorPosition Lib "kernel32" (ByVal hConsoleOutput As LongPtr, ByVal dwCursorPosition As Long) As Long
+    Private DeclareWide PtrSafe Function GetStdHandle Lib "kernel32" (ByVal nStdHandle As Long) As LongPtr
+    Private DeclareWide PtrSafe Function WriteConsoleW Lib "kernel32" (ByVal hConsoleOutput As LongPtr, ByVal lpBuffer As LongPtr, ByVal nNumberOfCharsToWrite As Long, ByRef lpNumberOfCharsWritten As Long, ByVal lpReserved As LongPtr) As Long
+    ' WriteFile works with both console handles and redirected pipe/file handles.
+    Private Declare PtrSafe Function WriteFile Lib "kernel32" (ByVal hFile As LongPtr, ByVal lpBuffer As LongPtr, ByVal nNumberOfBytesToWrite As Long, ByRef lpNumberOfBytesWritten As Long, ByVal lpOverlapped As LongPtr) As Long
+    ' ReadFile is used as a fallback for piped stdin when ReadConsoleW returns 0 chars.
+    Private Declare PtrSafe Function ReadFile Lib "kernel32" (ByVal hFile As LongPtr, ByVal lpBuffer As LongPtr, ByVal nNumberOfBytesToRead As Long, ByRef lpNumberOfBytesRead As Long, ByVal lpOverlapped As LongPtr) As Long
+    Private DeclareWide PtrSafe Function ReadConsoleW Lib "kernel32" (ByVal hConsoleInput As LongPtr, ByVal lpBuffer As LongPtr, ByVal nNumberOfCharsToRead As Long, ByRef lpNumberOfCharsRead As Long, ByVal pInputControl As LongPtr) As Long
+    Private DeclareWide PtrSafe Function SysAllocStringLen Lib "OleAut32" (ByVal Value As String, ByVal Length As Long) As String
+    ' UTF-8 conversion (CP_UTF8) for the piped-IO fallback paths (WriteFile/ReadFile),
+    ' which unlike WriteConsoleW/ReadConsoleW carry bytes, not UTF-16 code units.
+    Private Declare PtrSafe Function WideCharToMultiByte Lib "kernel32" (ByVal CodePage As Long, ByVal dwFlags As Long, ByVal lpWideCharStr As LongPtr, ByVal cchWideChar As Long, ByVal lpMultiByteStr As LongPtr, ByVal cbMultiByte As Long, ByVal lpDefaultChar As LongPtr, ByVal lpUsedDefaultChar As LongPtr) As Long
+    Private Declare PtrSafe Function MultiByteToWideChar Lib "kernel32" (ByVal CodePage As Long, ByVal dwFlags As Long, ByVal lpMultiByteStr As LongPtr, ByVal cbMultiByte As Long, ByVal lpWideCharStr As LongPtr, ByVal cchWideChar As Long) As Long
+    Private Declare PtrSafe Sub InitializeCriticalSection Lib "kernel32" (ByRef lpCriticalSection As CRITICAL_SECTION)
+    Private Declare PtrSafe Sub EnterCriticalSection Lib "kernel32" (ByRef lpCriticalSection As CRITICAL_SECTION)
+    Private Declare PtrSafe Sub LeaveCriticalSection Lib "kernel32" (ByRef lpCriticalSection As CRITICAL_SECTION)
+
+    Private stdIn  As LongPtr
+    Private stdOut As LongPtr
+    Private inputBuffer As String
+    Private m_writeCs As CRITICAL_SECTION
+
+    Const STD_INPUT_HANDLE  As Long = -10
+    Const STD_OUTPUT_HANDLE As Long = -11
+    Const STD_ERROR_HANDLE  As Long = -12
+    Const CP_UTF8 As Long = 65001
+
+    Sub New(Optional MaxInputLen As Long = 65536)
+        stdIn = GetStdHandle(STD_INPUT_HANDLE)
+        stdOut = GetStdHandle(STD_OUTPUT_HANDLE)
+        inputBuffer = String(MaxInputLen, vbNullChar)
+        ' Guards WriteLine/WriteErr against torn output when the dialog-watch
+        ' thread and the main thread write concurrently (both threads share
+        ' this predeclared Console instance).
+        InitializeCriticalSection(m_writeCs)
+    End Sub
+
+    ' Encodes a UTF-16 string to a UTF-8 byte array (no BOM, no null terminator).
+    Private Function Utf8EncodeBytes(ByVal Value As String) As Byte()
+        Dim result() As Byte
+        If Len(Value) = 0 Then
+            ReDim result(-1 To -1)
+            Return result
+        End If
+        Dim needed As Long = WideCharToMultiByte(CP_UTF8, 0, StrPtr(Value), Len(Value), 0, 0, 0, 0)
+        If needed <= 0 Then
+            ReDim result(-1 To -1)
+            Return result
+        End If
+        ReDim result(0 To needed - 1)
+        WideCharToMultiByte CP_UTF8, 0, StrPtr(Value), Len(Value), VarPtr(result(0)), needed, 0, 0
+        Return result
+    End Function
+
+    ' Decodes `count` bytes of a UTF-8 byte array back to a UTF-16 string.
+    Private Function Utf8DecodeBytes(ByRef bytes() As Byte, ByVal count As Long) As String
+        If count <= 0 Then Return ""
+        Dim needed As Long = MultiByteToWideChar(CP_UTF8, 0, VarPtr(bytes(0)), count, 0, 0)
+        If needed <= 0 Then Return ""
+        Dim result As String = String(needed, vbNullChar)
+        MultiByteToWideChar CP_UTF8, 0, VarPtr(bytes(0)), count, StrPtr(result), needed
+        Return result
+    End Function
+
+    Sub Cls()
+        ' see https://learn.microsoft.com/en-us/windows/console/clearing-the-screen
+        Dim csbi As CONSOLE_SCREEN_BUFFER_INFO
+        Dim scrollRect  As SMALL_RECT
+        Dim scrollTarget As COORD
+        Dim fill As CHAR_INFO
+
+        If GetConsoleScreenBufferInfo(stdOut, csbi) = 0 Then Exit Sub
+
+        scrollRect.Left = 0
+        scrollRect.Top = 0
+        scrollRect.Right = csbi.dwSize.x
+        scrollRect.Bottom = csbi.dwSize.y
+
+        scrollTarget.x = 0
+        scrollTarget.y = (0 - csbi.dwSize.y)
+
+        fill.UnicodeChar = AscW(" ")
+        fill.Attributes = csbi.wAttributes
+
+        Dim scrollTargetXY As Long = scrollTarget.x Or (CLng(scrollTarget.y) << 16)
+        ScrollConsoleScreenBufferW(stdOut, scrollRect, 0, scrollTargetXY, fill)
+
+        csbi.dwCursorPosition.x = 0
+        csbi.dwCursorPosition.y = 0
+
+        Dim dwCursorPositionXY As Long = csbi.dwCursorPosition.x Or (CLng(csbi.dwCursorPosition.y) << 16)
+        SetConsoleCursorPosition(stdOut, dwCursorPositionXY)
+    End Sub
+
+    Sub WriteLine(ByVal Value As String)
+        Value &= vbLf
+        EnterCriticalSection m_writeCs
+        Dim writtenChars As Long
+        ' WriteConsoleW works for an attached console; returns 0 when stdout is
+        ' redirected to a pipe (Python subprocess with stdout=PIPE).
+        If WriteConsoleW(stdOut, StrPtr(Value), Len(Value), writtenChars, 0) <> 0 Then
+            LeaveCriticalSection m_writeCs
+            Exit Sub
+        End If
+        ' Fallback: write UTF-8 bytes via WriteFile — works for pipes and files.
+        ' IPC payloads are JSON but may contain non-ASCII string values (paths,
+        ' error messages); ANSI encoding would corrupt those, so encode as UTF-8
+        ' to match what the Python side decodes (accesshost_client uses "utf-8").
+        Dim bytes() As Byte
+        bytes = Utf8EncodeBytes(Value)
+        Dim bytesWritten As Long
+        If UBound(bytes) >= 0 Then WriteFile stdOut, VarPtr(bytes(0)), UBound(bytes) + 1, bytesWritten, 0
+        LeaveCriticalSection m_writeCs
+    End Sub
+
+    Sub WriteErr(ByVal Value As String)
+        Dim hErr As LongPtr = GetStdHandle(STD_ERROR_HANDLE)
+        Value &= vbLf
+        Dim bytes() As Byte
+        bytes = Utf8EncodeBytes(Value)
+        Dim bytesWritten As Long
+        EnterCriticalSection m_writeCs
+        If UBound(bytes) >= 0 Then WriteFile hErr, VarPtr(bytes(0)), UBound(bytes) + 1, bytesWritten, 0
+        LeaveCriticalSection m_writeCs
+    End Sub
+
+    Private m_eof As Boolean
+
+    ' True if the most recent ReadLine() call hit end-of-stream (broken pipe /
+    ' closed stdin) rather than returning a genuine blank line. Callers must
+    ' check this instead of testing the returned line for zero length — an
+    ' empty JSON line is a valid (if useless) IPC message, not EOF.
+    Property Get Eof() As Boolean
+        Eof = m_eof
+    End Property
+
+    ' Reads one line from stdin, stripping the terminating CR/LF.
+    ' Works for both an attached console (via ReadConsoleW) and a piped stdin
+    ' (via ReadFile), so the same binary handles both interactive and
+    ' subprocess IPC modes. Check the Eof property after calling this to
+    ' distinguish end-of-stream from a genuine blank line.
+    Function ReadLine() As String
+        m_eof = False
+        Dim readChars As Long
+        Dim inputControl As CONSOLE_READCONSOLE_CONTROL
+        inputControl.nLength = LenB(inputControl)
+        inputControl.dwCtrlWakeupMask = 1 << Asc(vbLf)
+        ReadConsoleW(stdIn, StrPtr(inputBuffer), Len(inputBuffer), readChars, VarPtr(inputControl))
+        If readChars > 0 Then
+            Return Replace(SysAllocStringLen(inputBuffer, readChars - 1), vbCr, "")
+        End If
+        ' ReadConsoleW returns 0 chars when stdin is a pipe.
+        ' Fall back to ReadFile, accumulating bytes until LF or EOF.
+        Return ReadFileLine()
+    End Function
+
+    ' Reads bytes from a piped stdin into a capacity-doubling buffer until LF or
+    ' EOF (ReadFile returns 0 bytes), then decodes the line as UTF-8. Sets
+    ' m_eof True only when the stream ends before any bytes (including a bare
+    ' LF) were read — a lone LF is a valid empty line, not end-of-stream.
+    Private Function ReadFileLine() As String
+        Dim capacity As Long = 256
+        Dim length As Long = 0
+        Dim buf() As Byte
+        ReDim buf(0 To capacity - 1)
+        Dim oneByte(0) As Byte
+        Dim bytesRead As Long
+        Do
+            bytesRead = 0
+            ReadFile stdIn, VarPtr(oneByte(0)), 1, bytesRead, 0
+            If bytesRead = 0 Then
+                If length = 0 Then m_eof = True   ' EOF or broken pipe before any data
+                Exit Do
+            End If
+            If oneByte(0) = 10 Then Exit Do   ' LF (0x0A) terminates the line
+            If oneByte(0) <> 13 Then   ' skip CR (0x0D)
+                If length >= capacity Then
+                    capacity = capacity * 2
+                    ReDim Preserve buf(0 To capacity - 1)
+                End If
+                buf(length) = oneByte(0)
+                length = length + 1
+            End If
+        Loop
+        Return Utf8DecodeBytes(buf, length)
+    End Function
+
+End Class

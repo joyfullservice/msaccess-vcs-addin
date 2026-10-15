@@ -1,0 +1,27 @@
+' IBreakModeClearer -- takes a suspended VBA project out of break mode.
+'
+' UNLIKE THE OTHER SEAMS HERE, THIS ONE HAS NO KNOWN ALTERNATIVE MECHANISM. It
+' is abstracted anyway, deliberately, and the reason is recorded here so the
+' exception is not mistaken for an oversight: without this seam, the only way to
+' exercise a caller's clear-then-confirm logic is to drive a live Access session
+' into break mode first, which is exactly the dependency the fakes exist to
+' remove. Nothing else in this project may be abstracted on that argument alone
+' -- an interface with neither a second implementation nor a testability reason
+' is a defect, not caution.
+'
+' The accessApp parameter is the live Access Application object: clearing runs
+' through the VBA editor's own command surface, which is only reachable over
+' COM.
+Interface IBreakModeClearer
+
+    ' Clears break mode on the bound instance. Returns a success envelope, or a
+    ' failure envelope carrying why.
+    '
+    ' Success here means THE CLEAR WAS ISSUED WITHOUT ERROR. It does not by
+    ' itself mean the project is running again -- a caller must read the mode
+    ' back and confirm rather than assume, because the failure this protects
+    ' against is a clear that appeared to work and left the session suspended,
+    ' which then blocks the next write to a module with no visible cause.
+    Function Clear(ByVal accessApp As Object) As String
+
+End Interface

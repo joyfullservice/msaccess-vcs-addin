@@ -1,0 +1,242 @@
+Module RemedyPolicy
+
+    ' ===========================================================================
+    ' Decides what a REMEDY call may do, given what the caller approved and what
+    ' the session looks like now.
+    '
+    ' WHY A REMEDY IS A SEPARATE CALL AT ALL. The default is to observe and
+    ' report: a blocking dialog is detected, described, and LEFT IN PLACE. The
+    ' caller decides whether to act, and comes back in a later turn to say so.
+    ' Nothing is dismissed on the strength of a decision nobody made.
+    '
+    ' THE WORLD CHANGES BETWEEN THOSE TWO TURNS, AND THAT IS THE NORMAL CASE.
+    ' A user clears the dialog by hand. A second dialog arrives behind the
+    ' first. The payload finishes on its own. So this re-reads the session and
+    ' compares against what was approved, and when they differ it REFUSES AND
+    ' RE-REPORTS rather than acting on a best guess.
+    '
+    ' For a feature whose premise is not acting without approval, the safe
+    ' answer to a changed world is to describe the new world and let the caller
+    ' decide again.
+    '
+    ' ---------------------------------------------------------------------------
+    ' "NO DIALOG" IS NOT "UNBLOCKED". THIS IS THE PART THAT IS EASY TO GET WRONG.
+    ' ---------------------------------------------------------------------------
+    ' The first version of this design treated a missing dialog as "nothing was
+    ' needed, succeed". That reports a usable session that is not, in four
+    ' separate ways -- all measured, none inferred:
+    '
+    '   BREAK MODE      A Stop or a breakpoint suspends execution with NO dialog
+    '                   at all. The session is as unusable as one behind a
+    '                   dialog, and nothing on screen says so.
+    '
+    '   RUN MODE        Means a payload is EXECUTING. A call issued now blocks
+    '                   until it finishes. This is the busiest state, not the
+    '                   healthiest -- the opposite of what "Run" suggests.
+    '
+    '   UNTRUSTED       The database is not allowed to run code. Reports mode
+    '                   DESIGN, which is identical to a perfectly healthy idle
+    '                   session, and fails with 0x800A9D9F when asked to run.
+    '
+    '   DESIGN TOGGLE   A user switched execution off from the VBE toolbar. Also
+    '                   reports mode DESIGN. Also fails with 0x800A9D9F. The
+    '                   project is TRUSTED, so the trust flag does not see it
+    '                   either -- only the toolbar control's pressed state does.
+    '
+    ' The last two are kept apart deliberately: both mean "VBA will not run",
+    ' and their remedies are completely different -- a Trust Center setting
+    ' versus a toolbar toggle somebody flipped. A caller told only "cannot run"
+    ' cannot act on either.
+    '
+    ' ---------------------------------------------------------------------------
+    ' WHY THIS TAKES THE SESSION STATE AS ARGUMENTS RATHER THAN READING IT.
+    ' ---------------------------------------------------------------------------
+    ' Reading the mode goes through COM, and COM reachability depends on what
+    ' Access is doing: while VBA executes, a COM call BLOCKS. A decision
+    ' procedure that read its own inputs could therefore hang on the exact state
+    ' it exists to diagnose.
+    '
+    ' It also makes every branch below reachable from a test without a live
+    ' session. Trust and the design toggle have no seam of their own -- nothing
+    ' in the codebase can inject them -- so taking them as parameters is the
+    ' only way to exercise those two states at all.
+    ' ===========================================================================
+
+    ' --- outcomes --------------------------------------------------------------
+    ' A refusal is an ANSWER, not an error. The caller needs the reason to
+    ' decide again, so every outcome travels with one.
+    Public Const REMEDY_ACTED        As String = "acted"
+    Public Const REMEDY_NOT_NEEDED   As String = "not_needed"
+    Public Const REMEDY_REFUSED      As String = "refused"
+    Public Const REMEDY_SESSION_GONE As String = "session_gone"
+
+    ' --- intervention modes ----------------------------------------------------
+    '
+    ' WHICH MODE A GUARDED CALL RUNS IN. Named here rather than in WatchdogGuard
+    ' because both the guard (which branches on them) and the result contract
+    ' (which reports them) need the same strings, and two copies of a string
+    ' that must match is a defect waiting for a typo.
+    '
+    ' OBSERVE IS THE DEFAULT, and the values are the strings the result carries
+    ' verbatim -- a caller reading `interventionMode` sees exactly these.
+    Public Const MODE_OBSERVE      As String = "observe"
+    Public Const MODE_AUTO_DISMISS As String = "auto_dismiss"
+
+    ' --- execution modes, mirroring VbeMode ------------------------------------
+    '
+    ' NOTE THE COLLISION IN NAMING, which is why this comment exists: the two
+    ' groups above and below are unrelated. An INTERVENTION mode says what this
+    ' worker is allowed to do; an EXECUTION mode says what the VBA engine is
+    ' doing. They are never compared with each other, and a value from one group
+    ' is meaningless in the other.
+    Public Const MODE_UNREADABLE As Long = -1
+
+    ' ---------------------------------------------------------------------------
+    ' A comparable identity for an observed dialog.
+    '
+    ' THREE PARTS, AND EACH ONE EARNS ITS PLACE:
+    '
+    '   kind      Makes a mismatch legible in a report rather than a hex diff.
+    '
+    '   controls  Identity by ID-SET is already this project's rule: captions are
+    '             localised and cannot be trusted. SORTED, because the runtime
+    '             dialog has been observed enumerating its controls in a
+    '             different order than recorded -- unsorted, the same dialog
+    '             could fail to match itself.
+    '
+    '   hwnd      The ONLY part that separates this dialog from a second one of
+    '             the same kind that arrived after the first was cleared. Kind
+    '             and control set are identical across two instances; without
+    '             the handle, "the dialog I approved" and "a dialog like the one
+    '             I approved" are the same string, and the remedy acts on the
+    '             wrong one.
+    '
+    ' Returns an EMPTY STRING for anything unusable. Returning a partial
+    ' fingerprint is how one ends up matching everything.
+    ' ---------------------------------------------------------------------------
+    Public Function Fingerprint(ByVal kind As String, _
+                                ByVal hwnd As LongPtr, _
+                                ByVal controlIdCsv As String) As String
+
+        If Len(kind) = 0 Then Return ""
+        If hwnd = 0 Then Return ""
+        If Len(controlIdCsv) = 0 Then Return ""
+
+        Return kind & "|" & CStr(hwnd) & "|" & SortedIds(controlIdCsv)
+    End Function
+
+    ' Sorts a CSV of control ids so enumeration order cannot change an identity.
+    ' Insertion sort: these sets are four or five elements, and a simple sort
+    ' that is obviously correct beats a clever one that is not.
+    Private Function SortedIds(ByVal csv As String) As String
+        Dim parts() As String
+        parts = Split(csv, ",")
+
+        Dim i As Long
+        Dim j As Long
+        For i = 1 To UBound(parts)
+            Dim cur As Long
+            cur = CLng(Val(Trim$(parts(i))))
+            j = i - 1
+            Do While j >= 0 AndAlso CLng(Val(Trim$(parts(j)))) > cur
+                parts(j + 1) = parts(j)
+                j = j - 1
+            Loop
+            parts(j + 1) = CStr(cur)
+        Next
+
+        Dim out As String
+        For i = 0 To UBound(parts)
+            If i > 0 Then out = out & ","
+            out = out & CStr(CLng(Val(Trim$(parts(i)))))
+        Next
+        Return out
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The decision.
+    '
+    '   approvedFingerprint  what the caller is acting on, from the observation
+    '   liveFingerprint      the dialog on screen NOW, or "" if there is none
+    '   sessionAlive         False when the Access process is gone
+    '   mode                 VbeMode.MODE_RUN / MODE_BREAK / MODE_DESIGN, or
+    '                        MODE_UNREADABLE when the read failed
+    '   isTrusted            CurrentProject.IsTrusted
+    '   designModeActive     the VBE design toggle's pressed state
+    '   outReason            always set; a refusal without a reason is useless
+    '
+    ' Order matters and is deliberate: session first (nothing else is meaningful
+    ' without it), then the approval itself, then the dialog, then the four
+    ' no-dialog states. Each check answers a question the next one presumes.
+    ' ---------------------------------------------------------------------------
+    Public Function ClassifyRemedy(ByVal approvedFingerprint As String, _
+                                   ByVal liveFingerprint As String, _
+                                   ByVal sessionAlive As Boolean, _
+                                   ByVal mode As Long, _
+                                   ByVal isTrusted As Boolean, _
+                                   ByVal designModeActive As Boolean, _
+                                   ByRef outReason As String) As String
+
+        If Not sessionAlive Then
+            outReason = "the Access session is no longer running"
+            Return REMEDY_SESSION_GONE
+        End If
+
+        ' Never fall back to "dismiss whatever is there". An absent fingerprint
+        ' is a caller error or a stale client, and acting anyway is precisely
+        ' the unapproved action this whole design exists to prevent.
+        If Len(approvedFingerprint) = 0 Then
+            outReason = "no usable fingerprint was supplied; refusing to act on an unidentified dialog"
+            Return REMEDY_REFUSED
+        End If
+
+        If Len(liveFingerprint) > 0 Then
+            If liveFingerprint = approvedFingerprint Then
+                outReason = "the approved dialog is still present"
+                Return REMEDY_ACTED
+            End If
+            outReason = "the dialog on screen is not the one that was approved" & _
+                        " (approved " & approvedFingerprint & _
+                        ", found " & liveFingerprint & ")"
+            Return REMEDY_REFUSED
+        End If
+
+        ' --- No dialog. Four states still mean "not usable". ------------------
+
+        If mode = MODE_UNREADABLE Then
+            ' Unreadable is not "not in break mode". Collapsing it into Run is
+            ' the inference a Boolean-returning mode read exists to prevent.
+            outReason = "the execution mode could not be read; refusing to infer that the session is usable"
+            Return REMEDY_REFUSED
+        End If
+
+        If mode = VbeMode.MODE_BREAK Then
+            outReason = "the dialog is gone but the project is in BREAK mode, which blocks " & _
+                        "execution just as the dialog did; clearing it is a separate request"
+            Return REMEDY_REFUSED
+        End If
+
+        If mode = VbeMode.MODE_RUN Then
+            outReason = "a payload is currently executing; a call now would block rather than succeed"
+            Return REMEDY_REFUSED
+        End If
+
+        ' Mode is DESIGN -- the normal idle state. Idle is not the same as able
+        ' to run, and two further signals decide that.
+        If Not isTrusted Then
+            outReason = "the database is not trusted, so VBA cannot run at all; " & _
+                        "this is a Trust Center setting, not a dialog"
+            Return REMEDY_REFUSED
+        End If
+
+        If designModeActive Then
+            outReason = "design mode is switched on, so VBA will not run; " & _
+                        "this is a toolbar toggle, not a dialog"
+            Return REMEDY_REFUSED
+        End If
+
+        outReason = "the dialog is gone and the session is idle and able to run"
+        Return REMEDY_NOT_NEEDED
+    End Function
+
+End Module

@@ -1,0 +1,207 @@
+Module DialogPolicy
+
+    ' ===========================================================================
+    ' Decides what a dialog IS, and which control that requires -- from the set
+    ' of control IDs found on it, and nothing else.
+    '
+    ' WHY A SET, AND WHY MATCHED WHOLE. Every dialog here is window class
+    ' "#32770", so the class distinguishes nothing. What does distinguish them is
+    ' which control IDs are present, and those sets are disjoint. Matching the
+    ' whole set fails CLOSED: a dialog nobody has catalogued matches nothing and
+    ' is reported as unrecognised. Probing for one signature ID would fail OPEN --
+    ' an unknown dialog that happens to contain one catalogued ID would be
+    ' confidently misidentified, and then pressed.
+    '
+    ' WHY THE IDS CANNOT BE GUESSED. They were discovered empirically, one dialog
+    ' at a time, and they do not follow the conventions their names suggest:
+    '
+    '   * The compile-error dialog's OK button is 2 -- the value normally meaning
+    '     CANCEL -- and the dialog HAS NO CONTROL 1 AT ALL.
+    '   * The reset-confirmation dialog's OK button IS 1.
+    '
+    ' So two dialogs of the same window class disagree about which ID means OK.
+    ' Any code that reaches for "the OK button" is therefore wrong for one of
+    ' them, and wrong in the worst way: GetDlgItem returns a null handle, the
+    ' click goes nowhere, nothing reports an error, and the session stays wedged.
+    ' That exact failure happened twice while this table was being established.
+    '
+    ' TWO RULES HERE ARE ABSOLUTE, AND BOTH ARE ABOUT NOT DESTROYING WORK:
+    '
+    '   * Debug (4801) is NEVER activated. It leaves VBA suspended in break mode,
+    '     which is the state this component exists to get out of.
+    '   * On the reset confirmation the answer is CANCEL (2), never OK (1).
+    '     OK accepts the reset and destroys the project's state. This is the one
+    '     dialog where the affirmative button is the wrong answer -- which is
+    '     exactly why it cannot be derived from "press the positive-looking one".
+    ' ===========================================================================
+
+    ' Dialog kinds. Returned as text because it travels in an envelope and ends
+    ' up in a diagnostic a human reads.
+    Public Const KIND_COMPILE_ERROR As String = "compile_error"
+    Public Const KIND_RUNTIME_ERROR As String = "runtime_error"
+    Public Const KIND_RESET_CONFIRM As String = "reset_confirm"
+    Public Const KIND_MESSAGE_BOX   As String = "message_box"
+    Public Const KIND_UNRECOGNISED  As String = "unrecognised"
+
+    ' The control that carries the dialog's message text, per kind. Captured
+    ' before dismissal: once the dialog is gone, an unrecorded message cannot be
+    ' recovered, and the caller is left holding only an opaque error code.
+    Public Const MESSAGE_ID_STANDARD As Long = 65535
+    Public Const MESSAGE_ID_RUNTIME  As Long = 4803
+
+    ' The control this watchdog must never press.
+    Public Const CONTROL_DEBUG As Long = 4801
+
+    ' -----------------------------------------------------------------------
+    ' Which kind of dialog has exactly this set of control IDs?
+    '
+    ' controlIdsJson is the array the detector reported. Order is not
+    ' significant; presence is.
+    ' -----------------------------------------------------------------------
+    Public Function ClassifyDialog(ByVal controlIdsJson As String) As String
+        On Error GoTo Failed
+
+        If SetMatches(controlIdsJson, "2,9,20,65535") Then Return KIND_COMPILE_ERROR
+        If SetMatches(controlIdsJson, "4800,4801,4802,4902,4803") Then Return KIND_RUNTIME_ERROR
+        ' Control 20 is present and empty, exactly as on the compile-error
+        ' dialog. It was missing from the first version of this row because that
+        ' row was recorded incidentally during unrelated work rather than
+        ' enumerated deliberately, and the omission was caught only when a live
+        ' reset dialog failed to match anything at all.
+        If SetMatches(controlIdsJson, "1,2,9,20,65535") Then Return KIND_RESET_CONFIRM
+        If SetMatches(controlIdsJson, "2,65535") Then Return KIND_MESSAGE_BOX
+
+        Return KIND_UNRECOGNISED
+
+    Failed:
+        ' A malformed list is an unknown dialog, not an error to raise. The
+        ' caller's response to both is identical and is already correct: report
+        ' it, dump the controls, press nothing.
+        Return KIND_UNRECOGNISED
+    End Function
+
+    ' -----------------------------------------------------------------------
+    ' Which control should be activated for a dialog of this kind?
+    '
+    ' Returns 0 for a kind with no safe action, which includes every
+    ' unrecognised dialog. Zero is not a control ID, so a caller that ignores
+    ' this and presses anyway addresses nothing rather than something arbitrary.
+    ' -----------------------------------------------------------------------
+    Public Function ControlToActivate(ByVal dialogKind As String) As Long
+        Select Case dialogKind
+            Case KIND_COMPILE_ERROR
+                ' OK -- and this dialog has no control 1 at all, so the value
+                ' that normally means Cancel is the affirmative one here.
+                Return 2
+            Case KIND_RUNTIME_ERROR
+                ' End. Never 4801 (Debug), which would leave VBA suspended in
+                ' the very state this component exists to recover from.
+                Return 4800
+            Case KIND_RESET_CONFIRM
+                ' CANCEL. OK on this dialog is 1, and accepting the reset
+                ' destroys the project's state. The same number 2 is correct
+                ' here and for the compile dialog for opposite reasons, which
+                ' is why neither can be derived from the other.
+                Return 2
+            Case KIND_MESSAGE_BOX
+                Return 2
+            Case Else
+                Return 0
+        End Select
+    End Function
+
+    ' -----------------------------------------------------------------------
+    ' Where the message text lives for this kind of dialog. Returns 0 when the
+    ' kind is unknown or carries no message control.
+    ' -----------------------------------------------------------------------
+    Public Function MessageControlId(ByVal dialogKind As String) As Long
+        Select Case dialogKind
+            Case KIND_RUNTIME_ERROR
+                ' The runtime dialog puts its message somewhere different from
+                ' every other dialog here. Nothing about it is derivable; it
+                ' was read off the live window.
+                Return MESSAGE_ID_RUNTIME
+            Case KIND_COMPILE_ERROR, KIND_RESET_CONFIRM, KIND_MESSAGE_BOX
+                Return MESSAGE_ID_STANDARD
+            Case Else
+                Return 0
+        End Select
+    End Function
+
+    ' -----------------------------------------------------------------------
+    ' True when a dialog of this kind needs break mode cleared after it is
+    ' dismissed.
+    '
+    ' Measured, not assumed: clearing the compile-error dialog leaves VBA in
+    ' break mode and a Reset is required; clearing the runtime-error dialog
+    ' takes it straight to design mode and a Reset is not. A caller must still
+    ' CONFIRM the mode afterwards rather than trusting this answer -- it says
+    ' what is expected, not what happened.
+    ' -----------------------------------------------------------------------
+    Public Function RequiresBreakModeClear(ByVal dialogKind As String) As Boolean
+        Return (dialogKind = KIND_COMPILE_ERROR)
+    End Function
+
+    ' -----------------------------------------------------------------------
+    ' Compares the detector's reported ID array against one table row.
+    '
+    ' Both sides are normalised to a sorted, delimited string, so a difference
+    ' in ORDER is not a difference in identity, while a missing or extra control
+    ' is. Extra controls have to count: a window carrying a control the
+    ' catalogued dialog does not have is not that dialog, and treating it as a
+    ' near-enough match is how a watchdog presses a button on a window it does
+    ' not understand.
+    ' -----------------------------------------------------------------------
+    Private Function SetMatches(ByVal controlIdsJson As String, ByVal expectedCsv As String) As Boolean
+        Return NormaliseIdSet(controlIdsJson) = NormaliseIdSet("[" & expectedCsv & "]")
+    End Function
+
+    ' Strips brackets and whitespace, sorts numerically, returns comma-delimited.
+    ' Sorting is what makes enumeration order irrelevant -- Windows hands back
+    ' child windows in an order that is not guaranteed stable, and identity must
+    ' not depend on it.
+    Private Function NormaliseIdSet(ByVal idsText As String) As String
+        Dim strWork As String
+        strWork = Replace(Replace(Replace(idsText, "[", ""), "]", ""), " ", "")
+        If Len(strWork) = 0 Then Return ""
+
+        Dim varParts As Variant
+        varParts = Split(strWork, ",")
+
+        Dim lngValues() As Long
+        ReDim lngValues(0 To UBound(varParts))
+
+        Dim i As Long
+        For i = 0 To UBound(varParts)
+            ' CLng raises on anything non-numeric, which is what sends a
+            ' malformed list to ClassifyDialog's handler and out as
+            ' "unrecognised" -- the same answer an unknown dialog gets, because
+            ' the correct response to both is identical.
+            lngValues(i) = CLng(varParts(i))
+        Next i
+
+        ' Insertion sort. These lists are four or five elements long, so the
+        ' simplest correct sort is the right one.
+        Dim j As Long
+        For i = 1 To UBound(lngValues)
+            Dim lngKey As Long
+            lngKey = lngValues(i)
+            j = i - 1
+            Do While j >= 0
+                If lngValues(j) <= lngKey Then Exit Do
+                lngValues(j + 1) = lngValues(j)
+                j = j - 1
+            Loop
+            lngValues(j + 1) = lngKey
+        Next i
+
+        Dim strResult As String
+        For i = 0 To UBound(lngValues)
+            If i > 0 Then strResult = strResult & ","
+            strResult = strResult & CStr(lngValues(i))
+        Next i
+
+        Return strResult
+    End Function
+
+End Module

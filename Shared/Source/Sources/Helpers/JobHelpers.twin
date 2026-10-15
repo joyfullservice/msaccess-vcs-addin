@@ -1,0 +1,92 @@
+Public Module JobHelpers
+
+' ===========================================================================
+' The small mechanical helpers both the in-process wait and the worker's
+' transport need: is the file there, read it, how long since, close a handle
+' without caring.
+'
+' These were identical private copies in JobWait and NamedEventTransport.
+' They are here because they were duplicated, not because they express
+' anything shared -- there is no contract in them. Anything that DOES carry
+' contract meaning (the status vocabulary, the cancel marker's name, the
+' envelope shape) belongs in JobContract instead, and this module must not
+' grow such things: it deliberately depends on nothing.
+'
+' Every one of them swallows its error and returns a safe value. That is
+' correct for what they are used for -- a missing file, a dead handle and a
+' clock that hiccupped are all ordinary conditions on a wait path, not
+' failures worth reporting. The callers decide what absence means.
+' ===========================================================================
+
+Private Const adTypeText        As Long = 2
+Private Const TEXT_CHARSET      As String = "utf-8"
+Private Const PROGID_STREAM     As String = "ADODB.Stream"
+Private Const PROGID_FILESYSTEM As String = "Scripting.FileSystemObject"
+
+Private Declare PtrSafe Function GetTickCount64 Lib "kernel32" () As LongLong
+Private Declare PtrSafe Function CloseHandle Lib "kernel32" (ByVal hObject As LongPtr) As Long
+
+' Milliseconds since a GetTickCount64 reading. Returns 0 rather than a
+' negative or wild number if anything goes wrong, because this value is only
+' ever reported, never used to decide anything.
+Public Function ElapsedSince(ByVal startTicks As LongLong) As Long
+    On Error Resume Next
+    Dim lngElapsed As Long
+    lngElapsed = CLng(GetTickCount64() - startTicks)
+    If Err.Number <> 0 Then Err.Clear: Return 0
+    Return lngElapsed
+End Function
+
+' Current tick reading, so callers need not declare the API themselves.
+Public Function TickCount() As LongLong
+    On Error Resume Next
+    Dim llTicks As LongLong
+    llTicks = GetTickCount64()
+    If Err.Number <> 0 Then Err.Clear: Return 0
+    Return llTicks
+End Function
+
+Public Function FileIsPresent(ByVal path As String) As Boolean
+    On Error Resume Next
+    Dim oFso As Object
+    Set oFso = CreateObject(PROGID_FILESYSTEM)
+    Dim blnExists As Boolean
+    blnExists = oFso.FileExists(path)
+    If Err.Number <> 0 Then Err.Clear: Return False
+    Return blnExists
+End Function
+
+' Reads the whole file as UTF-8 text.
+'
+' Deliberately has NO handler: a result file that exists but cannot be read
+' is a real failure and the caller must be able to tell it apart from one
+' that never arrived. Returning "" here would make the two indistinguishable
+' and report an empty payload as a successful job. The callers wrap this.
+Public Function ReadAllText(ByVal path As String) As String
+    Dim oStream As Object
+    Set oStream = CreateObject(PROGID_STREAM)
+    oStream.Type = adTypeText
+    oStream.Charset = TEXT_CHARSET
+    oStream.Open
+    oStream.LoadFromFile path
+    Dim strContent As String
+    strContent = oStream.ReadText
+    oStream.Close
+    Return strContent
+End Function
+
+Public Sub CloseQuietly(ByVal handle As LongPtr)
+    On Error Resume Next
+    If handle <> 0 Then CloseHandle(handle)
+    Err.Clear
+End Sub
+
+Public Sub DeleteQuietly(ByVal path As String)
+    On Error Resume Next
+    Dim oFso As Object
+    Set oFso = CreateObject(PROGID_FILESYSTEM)
+    If oFso.FileExists(path) Then oFso.DeleteFile(path)
+    Err.Clear
+End Sub
+
+End Module

@@ -1,4 +1,4 @@
-﻿# Version Control Add-in Binaries
+# Version Control Add-in Binaries
 # (This should be built from source and not committed to version control)
 *.mdb
 *.accda
@@ -37,8 +37,11 @@ mcp/
 .env.*
 !.env*.example
 
-# TwinBasic ribbon project packages
+# TwinBasic compiler packages, vendored into each project's export by the IDE.
+# Not committed: twinBASIC supplies them, and they are bulky (several hundred
+# files of control artwork per project) with no project-specific content.
 Ribbon/Source/Packages
+Shared/Source/Packages
 
 # VSCode settings
 /.vscode

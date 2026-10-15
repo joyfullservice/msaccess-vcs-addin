@@ -1,0 +1,55 @@
+{
+	"compiler.includeStackSymbols": true,
+	"configuration.inherits": "Defaults",
+	"project.appTitle": "Microsoft Access Version Control Add-in Shared Library",
+	"project.buildPath": "${SourcePath}\\Build\\${ProjectName}.${FileExtension}",
+	"project.buildType": "Package TWINPACK",
+	"project.depAware": true,
+	"project.description": "Microsoft Access Version Control Add-in Shared Library",
+	"project.exportPath": "${SourcePath}\\Source",
+	"project.exportPathIsV2": true,
+	"project.id": "{71D4C70E-6931-49F6-B817-2BFD83BB1128}",
+	"project.largeAddressAware": true,
+	"project.name": "MSAccessVCS_Shared",
+	"project.optionExplicit": true,
+	"project.references": [
+		{
+			"id": "{00020430-0000-0000-C000-000000000046}",
+			"lcid": 0,
+			"name": "OLE Automation",
+			"path32": "C:\\Windows\\SysWOW64\\stdole2.tlb",
+			"path64": "C:\\Windows\\System32\\stdole2.tlb",
+			"symbolId": "stdole",
+			"versionMajor": 2,
+			"versionMinor": 0
+		},
+		{
+			"id": "{C192FB39-64CA-4D9B-B477-A5502F48EFCC}",
+			"isCompilerPackage": true,
+			"licence": "MIT",
+			"name": "[COMPILER PACKAGE] twinBASIC - App global class object",
+			"path32": "",
+			"path64": "",
+			"publisher": "TWINBASIC-COMPILER",
+			"symbolId": "AppGlobalClassProject",
+			"versionBuild": 0,
+			"versionMajor": 1,
+			"versionMinor": 0,
+			"versionRevision": 0
+		}
+	],
+	"project.settingsVersion": 1,
+	"project.terminalServerAware": true,
+	"project.useProjectIdForTypeLibraryId": true,
+	"project.versionBuild": 0,
+	"project.versionMajor": 1,
+	"project.versionRevision": 0,
+	"project.warnings": {
+		"errors": [],
+		"hints": [],
+		"ignored": [],
+		"info": [],
+		"warnings": []
+	},
+	"runtime.useUnicodeStandardLibrary": true
+}

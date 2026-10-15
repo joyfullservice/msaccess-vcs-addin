@@ -1,0 +1,163 @@
+Public Module JobContract
+
+' ===========================================================================
+' The agreement between the worker and the in-process library about what a
+' job's outcome looks like.
+'
+' THIS IS THE FILE THAT EXISTS TO BE THE ONLY COPY. Before the extraction the
+' four status values below and the cancel-marker suffix were bare string
+' literals at eighteen sites across the two projects, with no constant on
+' either side. That is the most dangerous form duplication takes here,
+' because the failure is silent: rename one side's "timed_out" and both
+' components still pass every test they have -- each stays perfectly
+' consistent with itself, and they simply stop agreeing about what a
+' finished job is. Nothing breaks until a caller reads a field the other
+' side quietly stopped writing.
+'
+' WHO ELSE READS THESE VALUES. Not just the two twinBASIC components. The
+' add-in's own VBA and the Python MCP server both branch on wait_status. A
+' change here is a change to a published interface with callers in three
+' languages, which is why ContractTests freezes every one of them against a
+' longhand literal -- so changing one means changing it in two places on
+' purpose, and never by accident.
+'
+' WHAT IS NOT HERE. The waiting itself. The library waits with
+' CoWaitForMultipleHandles so Access's STA keeps serving COM calls; the
+' worker waits with an ordinary blocking wait because it has no apartment to
+' starve. Those differ because they must, and only because they must. This
+' module is what they must AGREE on, not how either
+' one works.
+' ===========================================================================
+
+' ---------------------------------------------------------------------------
+' The vocabulary. Exactly one of these is reported for every completed wait.
+' ---------------------------------------------------------------------------
+
+' The job finished and its result is readable.
+Public Const STATUS_COMPLETED   As String = "completed"
+
+' The wait ran out of time. Says nothing about the job, which may still be
+' running -- this is the caller's patience expiring, not the work failing.
+Public Const STATUS_TIMED_OUT   As String = "timed_out"
+
+' Someone asked for the wait to stop. Also says nothing about the job: a
+' cancellation stops WAITING and asks the worker to stop; it never undoes
+' work already done.
+Public Const STATUS_CANCELLED   As String = "cancelled"
+
+' The worker process ended without publishing a result. The distinction from
+' a timeout matters to the caller: waiting longer cannot help.
+Public Const STATUS_WORKER_DIED As String = "worker_died"
+
+' The envelope "id" for every wait outcome, successful or not.
+Public Const OPERATION_WAIT     As String = "wait"
+
+' ---------------------------------------------------------------------------
+' Where a finished result actually lands.
+'
+' THE RESERVATION FILE IS NOT THE DELIVERY FILE, and conflating the two caused a
+' real defect. Dispatch creates `<job>.result` empty, as the exclusive claim on a
+' job's name -- that is how two Access processes are stopped from picking the
+' same id. The collector then polls that same path, and the worker finishes by
+' renaming its staged output over it.
+'
+' Those two uses fight. MoveFileEx with REPLACE_EXISTING cannot complete while
+' the destination is open, and the collector re-opens it roughly every 7 ms --
+' measured at 2075 polls across a fifteen-second wait, each poll opening the file
+' three times over (exists, size, read). The publish is therefore attempting to
+' replace a file that is open for most of the interval it is trying to land in.
+' When it lost that race the worker reported failure for a job that had already
+' produced a correct answer, and the caller waited out its whole deadline.
+'
+' Retrying was tried first and is the wrong shape of fix: it buys more attempts
+' against a reader that never stops, so it lowers the odds without removing them.
+'
+' So the result is published to a DIFFERENT path, which nothing polls and nothing
+' holds open. The reservation file keeps its one real job -- owning the name --
+' and is never written to again. The collector watches for this path instead, and
+' a rename onto a path no reader touches cannot be refused by a reader.
+'
+' One side writes it and the other reads it, so like the cancel marker above this
+' is exactly the kind of value that must have a single definition. A disagreement
+' here is silent: the worker publishes somewhere nobody looks, and the caller
+' reports a timeout for a job that succeeded.
+' ---------------------------------------------------------------------------
+Public Const RESULT_READY_SUFFIX As String = ".done"
+
+' The path a finished result is published to, derived from the reservation path
+' the request already carries. Derived rather than passed as a second field so
+' the writer and the reader cannot disagree about where it is.
+Public Function ResultReadyPath(ByVal resultPath As String) As String
+    If Len(Trim(resultPath)) = 0 Then Return ""
+    Return resultPath & RESULT_READY_SUFFIX
+End Function
+
+' ---------------------------------------------------------------------------
+' The cancellation marker.
+'
+' Written beside the job's result file. It is a FILE for the same reason the
+' result is a file: a named event lives only while some handle is open, so a
+' cancellation requested before anyone was waiting would be destroyed when
+' the requester closed its handle, and never seen. For results and
+' cancellations alike the file is the source of truth and the event only a
+' prompt wake-up: the event makes an in-flight cancellation prompt; this
+' marker makes it durable.
+'
+' One side writes it and the other reads it, so the suffix is exactly the
+' kind of value that must have one definition. A disagreement here is
+' invisible: the request is simply never noticed, and the caller either
+' waits out the full timeout or is told the job was cancelled when it ran to
+' completion. No error is reported anywhere.
+' ---------------------------------------------------------------------------
+Public Const CANCEL_MARKER_SUFFIX As String = ".cancel"
+
+Public Function CancelMarkerPath(ByVal resultPath As String) As String
+    Return resultPath & CANCEL_MARKER_SUFFIX
+End Function
+
+' True when this job has been asked to stop. Reads the durable marker rather
+' than the event, so a request made before the wait began is still seen.
+Public Function CancelWasRequested(ByVal resultPath As String, _
+                                   ByVal cancelEventName As String) As Boolean
+    If Len(cancelEventName) = 0 Then Return False
+    Return JobHelpers.FileIsPresent(CancelMarkerPath(resultPath))
+End Function
+
+' ---------------------------------------------------------------------------
+' The envelopes.
+'
+' Every outcome below is success:true. That is deliberate and it is load
+' bearing: the caller asked to wait and something definite happened, so a
+' timeout or a cancellation is an OUTCOME, not an error. Callers branch on
+' wait_status and never on success. Reporting a cancelled or slow job as a
+' failure would make it indistinguishable from a broken one, and would send
+' every caller down its error path at once.
+' ---------------------------------------------------------------------------
+Public Function StatusEnvelope(ByVal status As String, _
+                               ByVal payload As String, _
+                               ByVal elapsedMs As Long) As String
+    Return ErrorBoundary.Success(OPERATION_WAIT, _
+        JsonHelpers.JsonPair("wait_status", JsonHelpers.JsonString(status)) & "," & _
+        JsonHelpers.JsonPair("elapsed_ms", JsonHelpers.JsonLong(elapsedMs)) & "," & _
+        JsonHelpers.JsonPair("payload", JsonHelpers.JsonString(payload)))
+End Function
+
+' Builds the completion envelope, reading the payload from disk. Reading is
+' what can fail here, so it carries its own handler: a result that exists but
+' cannot be read is a failure, distinct from one that never arrived. Do not
+' be tempted to return an empty payload on that path -- an empty payload is
+' what a job that legitimately returned nothing looks like.
+Public Function CompletedEnvelope(ByVal resultPath As String, ByVal elapsedMs As Long) As String
+    On Error GoTo Failed
+    Return ErrorBoundary.Success(OPERATION_WAIT, _
+        JsonHelpers.JsonPair("wait_status", JsonHelpers.JsonString(STATUS_COMPLETED)) & "," & _
+        JsonHelpers.JsonPair("elapsed_ms", JsonHelpers.JsonLong(elapsedMs)) & "," & _
+        JsonHelpers.JsonPair("payload", JsonHelpers.JsonString(JobHelpers.ReadAllText(resultPath))))
+Failed:
+    Dim strReason As String
+    strReason = "the result file at " & resultPath & " could not be read: " & Err.Description
+    Err.Clear
+    Return ErrorBoundary.Failure(OPERATION_WAIT, 0, strReason)
+End Function
+
+End Module

@@ -1,0 +1,52 @@
+' IDialogDetector -- looks for a dialog belonging to a specific Microsoft Access
+' process and reports WINDOW FACTS ABOUT IT, nothing more.
+'
+' Abstracted because the mechanism has a credible alternative: this is polled
+' window enumeration today, and an event source driven by a CBT hook would serve
+' the same contract without polling. The interface exists so that swap stays
+' possible, and so the logic built on detection can be tested against a double
+' instead of a live Access session.
+'
+' WHERE THE LINE IS, AND WHY IT MATTERS. A detector answers "there is a window
+' of class #32770 and these are its controls". It does NOT answer "a compile
+' error occurred" or "VBA is in break mode" -- those are conclusions, and they
+' belong to whichever component holds the table of which control ID means what
+' in which dialog. The reason for the split is not tidiness: three of the
+' dialogs involved here use three DIFFERENT control-ID schemes, and two of the
+' same window class disagree about which ID means OK. A detector that tried to
+' generalise across them would have to encode that table, and any component
+' holding it would then be making VBA-domain judgements from the window layer.
+' Keep the interpretation with the caller and this layer stays swappable.
+'
+' Fixed-arity, required parameters only -- no ParamArray, no Optional -- to stay
+' within confirmed-supported twinBASIC Interface syntax.
+'
+' The handle is reported in the envelope as decimal TEXT, while the seam that
+' consumes it takes a real LongPtr. That is not an inconsistency. This envelope
+' is JSON, and it ends up in diagnostics that other languages read; a 64-bit
+' handle in a JSON number is a precision hazard in any consumer whose numbers
+' are floating point, which silently rounds a handle into one that addresses
+' nothing. Text crosses that boundary exactly. Inside the process, where no such
+' boundary exists, the handle stays typed.
+Interface IDialogDetector
+
+    ' Looks for a dialog window owned by processId.
+    '
+    ' Returns an envelope whose "dialog_found" is a JSON boolean. When it is
+    ' true the envelope also carries:
+    '   "hwnd"         -- the dialog's window handle, as decimal text
+    '   "control_ids"  -- a JSON array of the child control IDs found
+    '   "control_text" -- a parallel JSON array of each control's window text
+    '
+    ' The two arrays are parallel by position, so a caller matching an ID can
+    ' read the text beside it. The text is reported because the message a dialog
+    ' displays is the only record of WHAT went wrong that survives dismissing
+    ' it -- once the dialog is gone, an unrecorded message is unrecoverable.
+    '
+    ' Scoping to a process id is not a convenience. With two Access instances
+    ' running, an unscoped enumeration finds the other one's dialogs and a
+    ' watchdog then dismisses windows belonging to a session it was never asked
+    ' to touch.
+    Function FindDialog(ByVal processId As Long) As String
+
+End Interface

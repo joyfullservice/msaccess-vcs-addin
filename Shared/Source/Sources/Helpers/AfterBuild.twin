@@ -1,0 +1,21 @@
+Private Module AfterBuild
+    [RunAfterBuild]
+    Private Sub BuildPostAction()
+        On Error Resume Next
+        
+        Dim strBuildPath As String = App.Path & "\Build\MSAccessVCS_Shared.twinpack"
+        Dim strFileName As String = Mid$(strBuildPath, InStrRev(strBuildPath, "\", Compare:=vbTextCompare) + 1)
+        Dim strTargetPath As String = Environ$("AppData") & "\twinBASIC\Packages\" & strFileName
+        
+        If Err.Number = 0 Then
+            FileCopy strBuildPath, strTargetPath
+        End If
+        
+        If Err.Number Then
+            Debug.Print "Post Build Action Failed -- " & Err.Number & " : " & Err.Description & "; Build Path: " & strBuildPath & "; Target Path: " & strTargetPath
+        Else
+            Debug.Print "Post Build Action: Copied file from '" & strBuildPath & "' to '" & strTargetPath & "'"
+        End If
+        On Error GoTo 0
+    End Sub
+End Module

@@ -1,0 +1,153 @@
+Module VbeMode
+
+    ' ===========================================================================
+    ' Reading and clearing the VBA execution mode of a bound Access instance.
+    '
+    ' TWO CHANNELS EXIST AND ONLY ONE IS USED. VBProject.Mode is read over COM
+    ' and is authoritative. The VBE window caption also carries [running] and
+    ' [break] markers and needs no COM at all, which is tempting for a watchdog
+    ' whose target may be unresponsive -- but it names whichever project owns the
+    ' ACTIVE CODE PANE, and with the add-in loaded there are always at least two
+    ' projects. A [break] in it therefore cannot be attributed to any particular
+    ' project, and a freshly loaded VBIDE has produced a caption with no project
+    ' segment at all. It is captured into the report, where a person reading it
+    ' supplies the attribution, and it is never parsed to make a decision.
+    '
+    ' CLEARING IS A VERB, NOT A STATE. ClearBreakMode reports that the Reset was
+    ' ISSUED without error. It does not report that the project is running again,
+    ' and a caller must read the mode back rather than assume. An issued Reset
+    ' that silently did not take leaves the session suspended, and the next write
+    ' to a module then blocks on a dialog nobody is waiting for.
+    '
+    ' AND THE RESET IS NOT FREE. It discards the project's module-level state --
+    ' the user's data. It is issued only on the path known to need it, never
+    ' pre-emptively.
+    ' ===========================================================================
+
+    ' VBProject.Mode values, named so a reader does not have to recognise them.
+    Public Const MODE_RUN    As Long = 0
+    Public Const MODE_BREAK  As Long = 1
+    Public Const MODE_DESIGN As Long = 2
+
+    ' The VBE command that clears break mode. Located by ID because the ID is the
+    ' same on every localised build and the control's NAME is not. Same rule, and
+    ' the same reason, as the dialog control-ID table.
+    Private Const CMD_RESET      As Long = 228
+    Private Const CMDBAR_TYPE_ID As Long = 1
+
+    ' -----------------------------------------------------------------------
+    ' Read the execution mode of the add-in's own host application object.
+    '
+    ' Returns True with outMode set, or False with outReason. One out-value plus
+    ' a reason follows the worker's convention: Boolean with ByRef for a single
+    ' answer, an envelope only when there are several.
+    '
+    ' A FAILURE HERE IS NOT "NOT IN BREAK MODE". The distinction matters enough
+    ' to be the reason this returns Boolean rather than just a Long: a caller
+    ' that reads a failed probe as mode 0 concludes the session is healthy at
+    ' precisely the moment it cannot tell.
+    ' -----------------------------------------------------------------------
+    Public Function TryReadMode(ByVal accessApp As Object, _
+                                ByRef outMode As Long, _
+                                ByRef outReason As String) As Boolean
+        On Error GoTo Failed
+
+        outMode = -1
+        outReason = ""
+
+        If accessApp Is Nothing Then
+            outReason = "no Access application object was supplied"
+            Return False
+        End If
+
+        ' Touching .VBE is not free of side effects: the VBIDE loads lazily and
+        ' this is what creates the window if it does not exist yet. That is
+        ' acceptable here because reading the mode is only ever done once a
+        ' payload is already running, by which point the project is loaded.
+        Dim oVbe As Object
+        Set oVbe = accessApp.VBE
+
+        Dim oProject As Object
+        Set oProject = oVbe.ActiveVBProject
+        If oProject Is Nothing Then
+            outReason = "the VBE reported no active project"
+            Return False
+        End If
+
+        outMode = oProject.Mode
+        Return True
+
+    Failed:
+        outReason = "could not read the execution mode: " & Err.Description
+        Return False
+    End Function
+
+    ' -----------------------------------------------------------------------
+    ' Issue the VBE Reset that clears break mode.
+    '
+    ' Returns True when the command was found and executed without error. That
+    ' is all it means -- see the header. The caller re-reads the mode.
+    ' -----------------------------------------------------------------------
+    Public Function TryClearBreakMode(ByVal accessApp As Object, _
+                                      ByRef outReason As String) As Boolean
+        On Error GoTo Failed
+
+        outReason = ""
+
+        If accessApp Is Nothing Then
+            outReason = "no Access application object was supplied"
+            Return False
+        End If
+
+        Dim oControl As Object
+        Set oControl = accessApp.VBE.CommandBars.FindControl(CMDBAR_TYPE_ID, CMD_RESET)
+
+        If oControl Is Nothing Then
+            ' Worth distinguishing from an execution failure: this means the
+            ' command was not found at all, which on a build where the ID
+            ' differs is what would happen -- and it would otherwise look
+            ' identical to a Reset that ran and achieved nothing.
+            outReason = "the VBE Reset command (control " & CStr(CMD_RESET) & _
+                        ") was not found"
+            Return False
+        End If
+
+        oControl.Execute()
+        Return True
+
+    Failed:
+        outReason = "the VBE Reset command failed: " & Err.Description
+        Return False
+    End Function
+
+    ' -----------------------------------------------------------------------
+    ' The VBE window caption, for the record only.
+    '
+    ' Returns "" rather than failing: this is diagnostic payload, and a report
+    ' that cannot be produced because its least important field was unavailable
+    ' would be a poor trade.
+    ' -----------------------------------------------------------------------
+    Public Function CaptionForDiagnostics(ByVal accessApp As Object) As String
+        On Error Resume Next
+        If accessApp Is Nothing Then Return ""
+        Dim strCaption As String
+        strCaption = accessApp.VBE.MainWindow.Caption
+        If Err.Number <> 0 Then
+            Err.Clear()
+            Return ""
+        End If
+        Return strCaption
+    End Function
+
+    ' -----------------------------------------------------------------------
+    ' Is this mode value one a caller must act on?
+    '
+    ' Break is the only mode that blocks a subsequent write. Design and Run both
+    ' mean "carry on". Expressed as a named question so callers do not each
+    ' re-derive which values matter.
+    ' -----------------------------------------------------------------------
+    Public Function ModeNeedsRecovery(ByVal mode As Long) As Boolean
+        Return (mode = MODE_BREAK)
+    End Function
+
+End Module

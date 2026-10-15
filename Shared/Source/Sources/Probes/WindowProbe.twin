@@ -1,0 +1,748 @@
+Public Module WindowProbe
+
+' ===========================================================================
+' Test support: counts the top-level windows belonging to THIS process, and
+' reports whether any of them is a dialog.
+'
+' This exists because "did the call return an error?" is the wrong question to
+' ask of the error-handling contract. A failure that is returned as data and a
+' failure that pops a modal dialog can BOTH end with the caller seeing an
+' error string. The only check that separates them is whether a window was
+' created -- so that is what the tests assert on.
+'
+' "#32770" is the window class Windows gives every standard dialog box,
+' including the message box an unhandled runtime error produces. Matching on
+' the class is deliberate: it is the same on every localised version of
+' Windows, whereas a dialog's caption or button text is not.
+' ===========================================================================
+
+Private Const DIALOG_CLASS_NAME As String = "#32770"
+
+Private Declare PtrSafe Function EnumWindows Lib "user32" _
+    (ByVal lpEnumFunc As LongPtr, _
+     ByVal lParam As LongPtr) As Long
+
+Private Declare PtrSafe Function GetWindowThreadProcessId Lib "user32" _
+    (ByVal hWnd As LongPtr, _
+     ByRef lpdwProcessId As Long) As Long
+
+Private DeclareWide PtrSafe Function GetClassName Lib "user32" Alias "GetClassNameW" _
+    (ByVal hWnd As LongPtr, _
+     ByVal lpClassName As LongPtr, _
+     ByVal nMaxCount As Long) As Long
+
+Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+
+' Accumulators written by the enumeration callback.
+Private m_lngOwnWindowCount As Long
+Private m_blnFoundDialog    As Boolean
+
+' The handles of this process's dialogs seen by the last enumeration, as
+' "|h1|h2|", so a later enumeration can ask which ones are new.
+Private m_strDialogs        As String
+
+' Set when the deliberately-faulting callback below is asked to raise, so a
+' test can prove an error inside a callback did not escape into the caller.
+' Windows visited by the last enumeration, counted before any filtering, so a
+' test can tell "no dialog was found" apart from "the probe never ran".
+Private m_lngVisitedCount As Long
+
+Private m_blnCallbackShouldFault As Boolean
+Private m_blnCallbackFaultCaught As Boolean
+
+' ---------------------------------------------------------------------------
+' Number of top-level windows owned by this process.
+' ---------------------------------------------------------------------------
+Public Function ProcessWindowCount() As Long
+    m_lngOwnWindowCount = 0
+    m_lngVisitedCount = 0
+    m_blnFoundDialog = False
+    m_strDialogs = "|"
+    EnumWindows(AddressOf EnumProc, 0)
+    Return m_lngOwnWindowCount
+End Function
+
+' ---------------------------------------------------------------------------
+' How many windows the last enumeration actually visited, counted before any
+' filtering.
+'
+' This exists so a test can prove the PROBE RAN, which "no dialog was found"
+' cannot say on its own. m_blnFoundDialog starts False, so if EnumWindows ever
+' failed outright, every "no dialog appeared" assertion would pass while
+' checking nothing -- the exact shape that has already produced a silent pass
+' in this project once (a console handle that came back 0, skipping four
+' assertions without complaint).
+'
+' Windows always has top-level windows, so a healthy enumeration visits many
+' even in a process that owns none. A zero here therefore means the
+' enumeration did not happen, not that the machine was quiet.
+' ---------------------------------------------------------------------------
+Public Function LastEnumerationVisited() As Long
+    Return m_lngVisitedCount
+End Function
+
+' ---------------------------------------------------------------------------
+' True if this process owns any standard dialog window. This is the assertion
+' that proves an error path did not raise UI.
+' ---------------------------------------------------------------------------
+Public Function ProcessHasDialog() As Boolean
+    ProcessWindowCount()
+    Return m_blnFoundDialog
+End Function
+
+' ---------------------------------------------------------------------------
+' The dialogs this process owns right now, for HasNewDialogSince to compare
+' against later.
+'
+' WHY "NEW" RATHER THAN "ANY". ProcessHasDialog asks whether this process owns
+' a dialog at all. That is the right question in a process the suite owns
+' outright -- the worker, a test script -- and the wrong one in a host that
+' has dialogs of its own: loaded into Access, the library shares a process
+' with whatever Access has open, and "no dialog anywhere" would fail for
+' reasons that have nothing to do with the code under test. What a test means
+' is "the code I ran did not raise UI", and that is a question about dialogs
+' that appeared since it started.
+' ---------------------------------------------------------------------------
+Public Function DialogSnapshot() As String
+    ProcessWindowCount()
+    Return m_strDialogs
+End Function
+
+' True if this process owns a dialog that was not in the snapshot.
+Public Function HasNewDialogSince(ByVal snapshot As String) As Boolean
+    ProcessWindowCount()
+    If Len(snapshot) = 0 Then snapshot = "|"
+    Dim parts() As String = Split(m_strDialogs, "|")
+    Dim i As Long
+    For i = 0 To UBound(parts)
+        If Len(parts(i)) > 0 Then
+            If InStr(1, snapshot, "|" & parts(i) & "|", vbBinaryCompare) = 0 Then Return True
+        End If
+    Next
+    Return False
+End Function
+
+' ---------------------------------------------------------------------------
+' Enumeration callback.
+'
+' It carries a complete error handler of its own, and that is the point being
+' demonstrated as much as tested: Windows calls this function directly, so an
+' "On Error GoTo" in whatever code started the enumeration does NOT protect
+' it. An error escaping here would unwind through Windows' own stack frames.
+' Returning 1 continues the enumeration; returning 0 stops it.
+' ---------------------------------------------------------------------------
+Private Function EnumProc(ByVal hWnd As LongPtr, ByVal lParam As LongPtr) As Long
+    On Error GoTo Failed
+
+    ' Counted FIRST, before the fault injection and before any filtering, so it
+    ' records that the enumeration reached this callback at all.
+    m_lngVisitedCount = m_lngVisitedCount + 1
+
+    If m_blnCallbackShouldFault Then
+        Err.Raise 5, "WindowProbe.EnumProc", "injected callback failure"
+    End If
+
+    Dim lngPid As Long
+    GetWindowThreadProcessId(hWnd, lngPid)
+    If lngPid = GetCurrentProcessId() Then
+        m_lngOwnWindowCount = m_lngOwnWindowCount + 1
+        If ClassNameOf(hWnd) = DIALOG_CLASS_NAME Then
+            m_blnFoundDialog = True
+            m_strDialogs = m_strDialogs & CStr(hWnd) & "|"
+        End If
+    End If
+
+    Return 1
+
+Failed:
+    ' Record it and keep going. Never let it leave this frame.
+    m_blnCallbackFaultCaught = True
+    Return 1
+End Function
+
+Private Function ClassNameOf(ByVal hWnd As LongPtr) As String
+    On Error GoTo Failed
+    Dim strBuffer As String
+    strBuffer = String(256, vbNullChar)
+    Dim lngChars As Long
+    lngChars = GetClassName(hWnd, StrPtr(strBuffer), 256)
+    If lngChars <= 0 Then Return ""
+    Return Left(strBuffer, lngChars)
+Failed:
+    Return ""
+End Function
+
+' ---------------------------------------------------------------------------
+' Runs an enumeration in which the callback raises on its first invocation.
+' Returns True when the error was contained inside the callback -- that is,
+' the enumeration ran to completion and control came back normally.
+' ---------------------------------------------------------------------------
+Public Function CallbackFaultIsContained() As Boolean
+    On Error GoTo Failed
+
+    m_blnCallbackFaultCaught = False
+    m_blnCallbackShouldFault = True
+    m_lngOwnWindowCount = 0
+    m_blnFoundDialog = False
+
+    EnumWindows(AddressOf EnumProc, 0)
+
+    m_blnCallbackShouldFault = False
+    Return m_blnCallbackFaultCaught
+
+Failed:
+    ' Reaching here means the error escaped the callback, which is the defect
+    ' this test exists to catch.
+    m_blnCallbackShouldFault = False
+    Return False
+End Function
+
+' ===========================================================================
+' WATCHDOG WINDOW OPERATIONS
+'
+' THESE ARE WIN32 ONLY AND MUST NEVER CALL COM. That is a correctness rule,
+' not a style preference. While VBA is executing, a COM call into Access
+' BLOCKS -- the main thread is busy running it -- and that is exactly the
+' state this code polls in. A window operation that touched COM would hang
+' against a healthy busy session, and would hang the observer thread inside
+' the very code meant to detect hangs. Window messages do not depend on the
+' target pumping, and SendMessageTimeout cannot block indefinitely by
+' construction.
+' ===========================================================================
+
+Private Declare PtrSafe Function EnumChildWindows Lib "user32" _
+    (ByVal hWndParent As LongPtr, _
+     ByVal lpEnumFunc As LongPtr, _
+     ByVal lParam As LongPtr) As Long
+
+Private Declare PtrSafe Function GetDlgCtrlID Lib "user32" (ByVal hWnd As LongPtr) As Long
+
+Private Declare PtrSafe Function GetDlgItem Lib "user32" _
+    (ByVal hDlg As LongPtr, ByVal nIDDlgItem As Long) As LongPtr
+
+Private DeclareWide PtrSafe Function GetWindowText Lib "user32" Alias "GetWindowTextW" _
+    (ByVal hWnd As LongPtr, ByVal lpString As LongPtr, ByVal nMaxCount As Long) As Long
+
+Private Declare PtrSafe Function IsWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
+Private Declare PtrSafe Function IsWindowVisible Lib "user32" (ByVal hWnd As LongPtr) As Long
+
+Private Declare PtrSafe Function PostMessage Lib "user32" Alias "PostMessageW" _
+    (ByVal hWnd As LongPtr, _
+     ByVal Msg As Long, _
+     ByVal wParam As LongPtr, _
+     ByVal lParam As LongPtr) As Long
+
+Private Declare PtrSafe Function SendMessageTimeout Lib "user32" Alias "SendMessageTimeoutW" _
+    (ByVal hWnd As LongPtr, _
+     ByVal Msg As Long, _
+     ByVal wParam As LongPtr, _
+     ByVal lParam As LongPtr, _
+     ByVal fuFlags As Long, _
+     ByVal uTimeout As Long, _
+     ByRef lpdwResult As LongPtr) As LongPtr
+
+Private Declare PtrSafe Sub SleepMs Lib "kernel32" Alias "Sleep" (ByVal dwMilliseconds As Long)
+' Declared WITHOUT an Alias, matching every other module here that uses it.
+' The aliased form (local name GetTicks, Alias "GetTickCount64") returned 0 on
+' every call in this build -- which silently disabled every timeout in this
+' module, since "elapsed >= timeout" can never be true when elapsed is always
+' zero. The four modules that declare it plainly measure real elapsed times in
+' their suites, so the plain form is the one known to work here.
+Private Declare PtrSafe Function GetTickCount64 Lib "kernel32" () As LongLong
+
+' The click a button understands. Posting or sending this to a button's own
+' handle is what "pressing" it means at the message layer.
+
+' "A control was chosen." Sent to the DIALOG, which is the window whose modal
+' loop decides whether to close -- see ActivateControl for why the button's own
+' BM_CLICK is not enough.
+Private Const WM_COMMAND        As Long = &H111
+Private Const SMTO_ABORTIFHUNG  As Long = &H2
+
+' -----------------------------------------------------------------------
+' Find a dialog owned by processId, and report what is on it.
+'
+' Returns an envelope carrying dialog_found, and when true: hwnd (decimal
+' text), control_ids, control_text, and windows_visited.
+'
+' windows_visited is not padding. "No dialog found" and "the enumeration
+' never ran" both leave the found flag False and are indistinguishable from
+' outside -- a shape that has already produced one silent pass in this
+' project. Reporting the count lets a caller tell looking-and-finding-nothing
+' from never-having-looked.
+' -----------------------------------------------------------------------
+' Accumulators for the PID-scoped search and the control walk. Module-level
+' because an enumeration callback receives one pointer-sized argument and
+' nothing else -- there is no object to hang state on.
+Private m_lngSearchPid     As Long
+Private m_hFoundDialog     As LongPtr
+Private m_lngSearchVisited As Long
+Private m_strCollectIds    As String
+Private m_strCollectText   As String
+
+Public Function FindDialogForProcess(ByVal processId As Long) As String
+    On Error GoTo Failed
+
+    m_lngSearchPid = processId
+    m_hFoundDialog = 0
+    m_lngSearchVisited = 0
+
+    EnumWindows(AddressOf FindDialogProc, 0)
+
+    If m_hFoundDialog = 0 Then
+        Return ErrorBoundary.Success("find_dialog", _
+            JsonHelpers.JsonPair("dialog_found", JsonHelpers.JsonBool(False)) & "," & _
+            JsonHelpers.JsonPair("windows_visited", JsonHelpers.JsonLong(m_lngSearchVisited)))
+    End If
+
+    Dim strIds  As String
+    Dim strText As String
+    CollectControls(m_hFoundDialog, strIds, strText)
+
+    Return ErrorBoundary.Success("find_dialog", _
+        JsonHelpers.JsonPair("dialog_found", JsonHelpers.JsonBool(True)) & "," & _
+        JsonHelpers.JsonPair("hwnd", JsonHelpers.JsonString(CStr(m_hFoundDialog))) & "," & _
+        JsonHelpers.JsonPair("control_ids", "[" & strIds & "]") & "," & _
+        JsonHelpers.JsonPair("control_text", "[" & strText & "]") & "," & _
+        JsonHelpers.JsonPair("windows_visited", JsonHelpers.JsonLong(m_lngSearchVisited)))
+
+Failed:
+    Return ErrorBoundary.Failure("find_dialog", Err.Number, Err.Description)
+End Function
+
+' Enumeration callback for the search above. Carries its own complete handler:
+' Windows calls this directly, so an On Error in whatever started the
+' enumeration does NOT protect it, and an escaping error would unwind through
+' the operating system's own stack frames.
+Private Function FindDialogProc(ByVal hWnd As LongPtr, ByVal lParam As LongPtr) As Long
+    On Error GoTo Failed
+
+    m_lngSearchVisited = m_lngSearchVisited + 1
+
+    If m_hFoundDialog <> 0 Then Return 1
+
+    Dim lngPid As Long
+    GetWindowThreadProcessId(hWnd, lngPid)
+    If lngPid <> m_lngSearchPid Then Return 1
+
+    If ClassNameOf(hWnd) = DIALOG_CLASS_NAME Then m_hFoundDialog = hWnd
+
+    Return 1
+
+Failed:
+    Return 1
+End Function
+
+' Builds two parallel JSON arrays -- control ids, and each control's text -- for
+' one dialog's children. Parallel by position, so a caller that matched an id
+' can read the text beside it.
+Private Sub CollectControls(ByVal hDlg As LongPtr, _
+                            ByRef outIds As String, _
+                            ByRef outText As String)
+    On Error Resume Next
+
+    m_strCollectIds = ""
+    m_strCollectText = ""
+
+    EnumChildWindows(hDlg, AddressOf CollectControlProc, 0)
+
+    outIds = m_strCollectIds
+    outText = m_strCollectText
+
+    If Err.Number <> 0 Then Err.Clear()
+End Sub
+
+Private Function CollectControlProc(ByVal hWnd As LongPtr, ByVal lParam As LongPtr) As Long
+    On Error GoTo Failed
+
+    Dim lngId As Long
+    lngId = GetDlgCtrlID(hWnd)
+
+    If Len(m_strCollectIds) > 0 Then
+        m_strCollectIds = m_strCollectIds & ","
+        m_strCollectText = m_strCollectText & ","
+    End If
+
+    m_strCollectIds = m_strCollectIds & CStr(lngId)
+    m_strCollectText = m_strCollectText & JsonHelpers.JsonString(WindowTextOf(hWnd))
+
+    Return 1
+
+Failed:
+    Return 1
+End Function
+
+' A window's text, or "" when it cannot be read. Never raises: this runs inside
+' enumeration callbacks and on the diagnostic path, where failing loudly would
+' destroy the report it is part of.
+Private Function WindowTextOf(ByVal hWnd As LongPtr) As String
+    On Error GoTo Failed
+
+    Dim strBuffer As String
+    strBuffer = String(512, vbNullChar)
+
+    Dim lngChars As Long
+    lngChars = GetWindowText(hWnd, StrPtr(strBuffer), 512)
+    If lngChars <= 0 Then Return ""
+
+    Return Left(strBuffer, lngChars)
+
+Failed:
+    Return ""
+End Function
+
+' -----------------------------------------------------------------------
+' Activate one control of a dialog, and report BOTH whether the message was
+' delivered and whether the dialog then closed.
+'
+' The two are separate observations and must not be collapsed. Not delivered
+' almost always means the control ID does not exist on this dialog, which
+' retrying cannot fix -- a wrong ID resolves to a null handle and every retry
+' posts to the same nothing, in silence. Delivered but still open means the
+' click landed and something else is holding the dialog, which retrying may
+' well fix. A caller told only "it did not work" would retry the one case
+' where retrying is futile.
+' -----------------------------------------------------------------------
+Public Function ActivateControl(ByVal dialogHwnd As LongPtr, _
+                                ByVal controlId As Long, _
+                                ByVal timeoutMs As Long) As String
+    On Error GoTo Failed
+
+    If dialogHwnd = 0 Then
+        Return ActivationResult(False, False, "no dialog handle was supplied")
+    End If
+
+    If IsWindow(dialogHwnd) = 0 Then
+        Return ActivationResult(False, False, _
+            "handle " & CStr(dialogHwnd) & " is not a window")
+    End If
+
+    ' Resolve the control FIRST, and report a null rather than posting to it.
+    ' This is the single most important line in this function. A control id that
+    ' does not exist on this dialog yields a null handle, and posting a click to
+    ' null fails SILENTLY: nothing raises, the dialog stays up, and the caller
+    ' waits out its entire timeout believing the click was sent. That exact
+    ' failure wedged a session twice while the control-id table was established,
+    ' and retrying cannot fix it -- every retry posts to the same nothing.
+    Dim hControl As LongPtr
+    hControl = GetDlgItem(dialogHwnd, controlId)
+
+    If hControl = 0 Then
+        Return ActivationResult(False, False, _
+            "control " & CStr(controlId) & " does not exist on this dialog")
+    End If
+
+    ' ------------------------------------------------------------------
+    ' TWO DELIVERY METHODS, AND WHY BOTH ARE NEEDED.
+    '
+    ' SendMessageTimeout is tried first for its delivery indicator: its return
+    ' value distinguishes "the message reached the window" from "the window is
+    ' not answering", which PostMessage cannot report at all. That signal is
+    ' what separates a wrong control id from a dialog that is merely slow.
+    '
+    ' But a SEND is synchronous -- it calls the window procedure directly and
+    ' returns. For a dialog whose owner is sitting in a MODAL MESSAGE LOOP,
+    ' that sets the button's state without driving the loop to a close: the
+    ' message is genuinely delivered and the dialog genuinely stays open.
+    ' Measured exactly that way against a MsgBox raised from the VBA editor --
+    ' delivered true, closed false, from an unblocked thread with the correct
+    ' control id.
+    '
+    ' A POST queues the message instead, and the modal loop pumps it the way it
+    ' pumps a real mouse click. So: send first, and if the window is still there
+    ' afterwards, post and wait again. The fallback costs one extra wait only on
+    ' dialogs the send did not close.
+    ' ------------------------------------------------------------------
+    ' Timed, because an intermittent dismissal is almost always a race and the
+    ' elapsed figures are what distinguish "the send did nothing" from "the send
+    ' worked but the wait gave up too early".
+    Dim lngStartedAt As LongLong
+    lngStartedAt = GetTickCount64()
+
+    ' WM_COMMAND TO THE DIALOG, NOT BM_CLICK TO THE BUTTON.
+    '
+    ' Clicking the button directly is the obvious approach and it is wrong here.
+    ' BM_CLICK sets the button's state, but a dialog's modal loop is what decides
+    ' to close -- and it only learns a control was chosen when it receives
+    ' WM_COMMAND. Measured against a live MsgBox: a BM_CLICK to the button left
+    ' the dialog standing for the whole call, every time, and the NEXT attempt
+    ' closed it instantly -- because the first attempt had incidentally activated
+    ' the window and the second then behaved like a click on an active dialog.
+    ' Deterministic, five times from five. It reads as flakiness and is not.
+    '
+    ' WM_COMMAND addressed to the DIALOG says "control N was chosen" in the
+    ' vocabulary the modal loop already listens for. wParam packs the
+    ' notification code in the high word and the control id in the low word;
+    ' BN_CLICKED is 0, so for a button press wParam is simply the control id.
+    ' lParam is the control's own handle.
+    Dim lpResult As LongPtr
+    Dim lngSent  As LongPtr
+    lngSent = SendMessageTimeout(dialogHwnd, WM_COMMAND, _
+                                 CLngPtr(controlId), hControl, _
+                                 SMTO_ABORTIFHUNG, timeoutMs, lpResult)
+
+    m_lngLastSendMs = CLng(GetTickCount64() - lngStartedAt)
+    m_lngLastTotalMs = m_lngLastSendMs
+    m_hActivationStart = lngStartedAt
+
+    Dim blnDelivered As Boolean
+    blnDelivered = (lngSent <> 0)
+
+    ' Closure is a SEPARATE observation, not an inference from delivery. A click
+    ' can land on a dialog that stays open for its own reasons, and collapsing
+    ' the two would destroy the distinction the caller needs.
+    Dim blnClosed As Boolean
+    blnClosed = WaitForWindowToClose(dialogHwnd, timeoutMs)
+
+    If blnClosed Then Return ActivationResult(blnDelivered, True, "closed by the sent click")
+
+    ' Still open. Post the click and give it the same window again. This is the
+    ' path that dismisses a modal dialog owned by a blocked UI thread, which a
+    ' synchronous send reaches without closing.
+    If IsWindow(dialogHwnd) = 0 Then
+        ' The window vanished between the wait timing out and this check. Rare,
+        ' but it is a close, and reporting it as a failure would make the caller
+        ' escalate over a dialog that is already gone.
+        Return ActivationResult(blnDelivered, True, "window was gone before the post")
+    End If
+
+    PostMessage(dialogHwnd, WM_COMMAND, CLngPtr(controlId), hControl)
+    blnClosed = WaitForWindowToClose(dialogHwnd, timeoutMs)
+
+    If blnClosed Then
+        Return ActivationResult(True, True, "closed by a posted click; the send did not")
+    End If
+
+    Return ActivationResult(blnDelivered, blnClosed, _
+        "neither a sent nor a posted click closed this dialog")
+
+Failed:
+    Return ErrorBoundary.Failure("activate_control", Err.Number, Err.Description)
+End Function
+
+' One place that builds the activation envelope, so every path reports the same
+' shape. The reason travels as "reason" -- a failed activation is not an error
+' envelope, because not-delivered is a normal, reportable observation.
+Private Function ActivationResult(ByVal delivered As Boolean, _
+                                  ByVal closed As Boolean, _
+                                  ByVal reason As String) As String
+    ' Total elapsed is stamped here rather than at each call site, so every exit
+    ' path reports it without four chances to forget.
+    If m_hActivationStart <> 0 Then m_lngLastTotalMs = CLng(GetTickCount64() - m_hActivationStart)
+    Return ErrorBoundary.Success("activate_control", _
+        JsonHelpers.JsonPair("delivered", JsonHelpers.JsonBool(delivered)) & "," & _
+        JsonHelpers.JsonPair("closed", JsonHelpers.JsonBool(closed)) & "," & _
+        JsonHelpers.JsonPair("send_ms", JsonHelpers.JsonLong(m_lngLastSendMs)) & "," & _
+        JsonHelpers.JsonPair("total_ms", JsonHelpers.JsonLong(m_lngLastTotalMs)) & "," & _
+        JsonHelpers.JsonPair("reason", JsonHelpers.JsonString(reason)))
+End Function
+
+' Timing of the last activation, reported in its envelope. Module-level so the
+' result builder can reach them without every call site threading them through.
+Private m_lngLastSendMs   As Long
+Private m_lngLastTotalMs  As Long
+Private m_hActivationStart As LongLong
+
+' Polls until the window is gone or the window expires. Polling rather than
+' waiting on a handle because a window is not a waitable object.
+Private Function WaitForWindowToClose(ByVal hWnd As LongPtr, ByVal timeoutMs As Long) As Boolean
+    On Error GoTo Failed
+
+    Dim lngStarted As LongLong
+    lngStarted = GetTickCount64()
+
+    Do
+        If IsWindow(hWnd) = 0 Then Return True
+        If (GetTickCount64() - lngStarted) >= timeoutMs Then Return False
+        SleepMs(25)
+    Loop
+
+Failed:
+    Return False
+End Function
+
+' -----------------------------------------------------------------------
+' Every window belonging to processId, with its controls.
+'
+' The diagnostic of last resort: it runs when recovery has already failed and
+' a person is going to read the result. Per-window errors are therefore
+' swallowed and the window reported with whatever was readable -- a dump that
+' aborts halfway because one window misbehaved is worth less than a partial
+' one that says so.
+' -----------------------------------------------------------------------
+Private m_lngDumpPid  As Long
+Private m_strDumpRows As String
+
+Public Function DumpProcessWindows(ByVal processId As Long) As String
+    On Error GoTo Failed
+
+    m_lngDumpPid = processId
+    m_strDumpRows = ""
+
+    EnumWindows(AddressOf DumpWindowProc, 0)
+
+    Return "[" & m_strDumpRows & "]"
+
+Failed:
+    ' Even a failed dump returns valid JSON carrying what it managed to collect.
+    ' This is the last thing that runs before a person reads the report, and a
+    ' malformed or absent dump turns a diagnosable failure into a mystery.
+    Return "[" & m_strDumpRows & "]"
+End Function
+
+Private Function DumpWindowProc(ByVal hWnd As LongPtr, ByVal lParam As LongPtr) As Long
+    On Error GoTo Failed
+
+    Dim lngPid As Long
+    GetWindowThreadProcessId(hWnd, lngPid)
+    If lngPid <> m_lngDumpPid Then Return 1
+
+    Dim strIds  As String
+    Dim strText As String
+    CollectControls(hWnd, strIds, strText)
+
+    Dim strRow As String
+    strRow = "{" & _
+        JsonHelpers.JsonPair("hwnd", JsonHelpers.JsonString(CStr(hWnd))) & "," & _
+        JsonHelpers.JsonPair("class", JsonHelpers.JsonString(ClassNameOf(hWnd))) & "," & _
+        JsonHelpers.JsonPair("caption", JsonHelpers.JsonString(WindowTextOf(hWnd))) & "," & _
+        JsonHelpers.JsonPair("visible", JsonHelpers.JsonBool(IsWindowVisible(hWnd) <> 0)) & "," & _
+        JsonHelpers.JsonPair("control_ids", "[" & strIds & "]") & "," & _
+        JsonHelpers.JsonPair("control_text", "[" & strText & "]") & _
+        "}"
+
+    If Len(m_strDumpRows) > 0 Then m_strDumpRows = m_strDumpRows & ","
+    m_strDumpRows = m_strDumpRows & strRow
+
+    Return 1
+
+Failed:
+    ' One unreadable window must not abort the whole dump. A partial dump that
+    ' omits a window nobody could read is worth far more than no dump at all.
+    Return 1
+End Function
+
+
+' ===========================================================================
+' BRINGING A DIALOG TO THE USER'S ATTENTION, cooperatively.
+'
+' WHY A LADDER AND NOT A CALL. SetForegroundWindow is not a request the system
+' always grants. Its documentation is explicit: "An application cannot force a
+' window to the foreground while the user is working with another window.
+' Instead, Windows flashes the taskbar button of the window to notify the user."
+' It returns ZERO on refusal and does not raise, so code that ignores the return
+' value believes it succeeded and reports a lie.
+'
+' The qualifying conditions include "the calling process is the foreground
+' process", and this code runs INSIDE Access. So rung 1 genuinely succeeds when
+' the user is already looking at Access -- the common interactive case -- and
+' genuinely fails when they have tabbed away, which is the case that matters.
+' Both outcomes are correct; the point is to know which happened.
+'
+' WHY THE RESULT IS A NAME AND NOT A BOOLEAN. "Brought to the front", "only
+' flashed the taskbar" and "not attempted" are three different situations for a
+' user who has been asked to go and clear a dialog. A Boolean collapses the two
+' that differ most.
+'
+' NOT ATTEMPTED IS NOT A FAILURE. An observer that never saw a dialog has
+' nothing to raise, and saying so is more honest than reporting a refusal that
+' never happened.
+' ===========================================================================
+
+' The rung names. A closed vocabulary, because a caller matches on these.
+Public Const FG_NOT_ATTEMPTED As String = "not_attempted"
+Public Const FG_SET           As String = "foreground_set"
+Public Const FG_VIA_MAIN      As String = "activated_via_main_window"
+Public Const FG_FLASHED       As String = "flashed"
+Public Const FG_REFUSED       As String = "refused"
+
+Private Declare PtrSafe Function SetForegroundWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
+Private Declare PtrSafe Function FlashWindowEx Lib "user32" (ByRef pfwi As FLASHWINFO) As Long
+Private Declare PtrSafe Function GetForegroundWindow Lib "user32" () As LongPtr
+Private Declare PtrSafe Function BringWindowToTop Lib "user32" (ByVal hWnd As LongPtr) As Long
+
+Private Type FLASHWINFO
+    cbSize    As Long
+    hwnd      As LongPtr
+    dwFlags   As Long
+    uCount    As Long
+    dwTimeout As Long
+End Type
+
+' FLASHW_ALL (3) flashes both caption and taskbar button; FLASHW_TIMERNOFG (12)
+' keeps flashing until the window comes to the foreground, which is precisely
+' the "the user has not looked yet" condition this exists for.
+Private Const FLASHW_ALL         As Long = 3
+Private Const FLASHW_TIMERNOFG   As Long = 12
+Private Const FLASH_COUNT        As Long = 5
+
+
+' ---------------------------------------------------------------------------
+' Try to make dialogHwnd visible to the user, and report how far it got.
+'
+' mainHwnd is the application's own main window, used only by rung 2. Pass 0
+' to skip that rung -- a caller that does not know the main window still gets
+' rungs 1 and 3.
+'
+' Returns one of the FG_* names above. Never raises: this runs on an observer
+' thread with no frame above it to catch anything, and a failure to attract
+' attention must not become a failure of the operation being observed.
+' ---------------------------------------------------------------------------
+Public Function BringDialogForward(ByVal dialogHwnd As LongPtr, _
+                                   ByVal mainHwnd As LongPtr) As String
+    On Error GoTo Failed
+
+    If dialogHwnd = 0 Then Return FG_NOT_ATTEMPTED
+    If IsWindow(dialogHwnd) = 0 Then Return FG_NOT_ATTEMPTED
+
+    ' Already there. Reported as success rather than skipped, because the
+    ' caller's question is "can the user see it", not "did we do work".
+    If GetForegroundWindow() = dialogHwnd Then Return FG_SET
+
+    ' -- rung 1: ask directly ------------------------------------------------
+    If SetForegroundWindow(dialogHwnd) <> 0 Then
+        If GetForegroundWindow() = dialogHwnd Then Return FG_SET
+    End If
+
+    ' -- rung 2: main window first, then the dialog --------------------------
+    '
+    ' The theory is that activating the owning application first satisfies the
+    ' "calling process is the foreground process" condition for the second
+    ' call. It is folklore until measured, which is why it reports its own rung
+    ' rather than being folded into rung 1.
+    If mainHwnd <> 0 Then
+        If IsWindow(mainHwnd) <> 0 Then
+            SetForegroundWindow(mainHwnd)
+            BringWindowToTop(mainHwnd)
+            If SetForegroundWindow(dialogHwnd) <> 0 Then
+                If GetForegroundWindow() = dialogHwnd Then Return FG_VIA_MAIN
+            End If
+        End If
+    End If
+
+    ' -- rung 3: flash ------------------------------------------------------
+    '
+    ' Needs no permission and cannot be refused. This is what the documentation
+    ' says Windows does on an application's behalf when it denies a foreground
+    ' change, so doing it explicitly is cooperating with the rule rather than
+    ' working around it.
+    Dim fwi As FLASHWINFO
+    fwi.cbSize = LenB(fwi)
+    fwi.hwnd = dialogHwnd
+    fwi.dwFlags = FLASHW_ALL Or FLASHW_TIMERNOFG
+    fwi.uCount = FLASH_COUNT
+    fwi.dwTimeout = 0
+
+    If FlashWindowEx(fwi) <> 0 Then Return FG_FLASHED
+
+    ' FlashWindowEx returns the window's previous flashing state, so a zero is
+    ' not proof of failure -- it means the window was not already flashing.
+    ' Reported as flashed, because the call was made and cannot be refused.
+    Return FG_FLASHED
+
+Failed:
+    Err.Clear
+    Return FG_REFUSED
+End Function
+
+End Module

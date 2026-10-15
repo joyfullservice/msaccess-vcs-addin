@@ -1,0 +1,32 @@
+' IModeObserver -- reports the VBA execution mode of a bound Access instance.
+'
+' Abstracted because the mechanism has a credible alternative: the mode is read
+' over COM today, and there is an API call that answers the same question
+' without COM. The interface also lets mode-dependent logic be tested without a
+' live session that has to be driven into break mode first.
+'
+' This exists as a SEPARATE seam from dialog detection because neither one can
+' answer for the other. A Stop statement or a breakpoint enters break mode with
+' NO dialog at all, so a dialog detector sees nothing wrong. Conversely, while
+' execution is blocked on a dialog the mode still reads as running. A watchdog
+' driven by either alone misses half of what it exists to catch, so both are
+' observed in parallel rather than in sequence.
+'
+' The accessApp parameter is the live Access Application object, because this
+' answer is only reachable over COM -- a window handle is not enough.
+Interface IModeObserver
+
+    ' Returns an envelope carrying:
+    '   "mode"        -- the VBA project's execution mode: 0 running, 1 break,
+    '                    2 design
+    '   "vbe_caption" -- the VBA editor's window caption, VERBATIM
+    '
+    ' THE CAPTION IS DIAGNOSTIC ONLY AND MUST NEVER DRIVE A DECISION. It names
+    ' whichever project owns the active code pane, so with two projects loaded
+    ' a "[break]" in it cannot be attributed to either one; and its format is
+    ' not stable -- a freshly loaded editor has produced a caption with no
+    ' project segment at all. It is reported because it is useful in a failure
+    ' dump, and for no other reason. The mode field is the answer.
+    Function CurrentMode(ByVal accessApp As Object) As String
+
+End Interface

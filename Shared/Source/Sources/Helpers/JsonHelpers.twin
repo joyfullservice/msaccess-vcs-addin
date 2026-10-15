@@ -1,0 +1,319 @@
+Public Module JsonHelpers
+
+' ===========================================================================
+' Serialisation — build JSON values from twinBASIC types
+' ===========================================================================
+
+' Wraps a string in JSON double-quotes, escaping \, ", CR, LF, TAB.
+Public Function JsonString(ByVal value As String) As String
+    value = Replace(value, "\", "\\")
+    value = Replace(value, """", "\""")
+    value = Replace(value, vbCr, "\r")
+    value = Replace(value, vbLf, "\n")
+    value = Replace(value, vbTab, "\t")
+    Return """" & value & """"
+End Function
+
+Public Function JsonBool(ByVal value As Boolean) As String
+    If value Then Return "true"
+    Return "false"
+End Function
+
+Public Function JsonNull() As String
+    Return "null"
+End Function
+
+Public Function JsonLong(ByVal value As Long) As String
+    Return CStr(value)
+End Function
+
+' Formats a Double with up to 3 decimal places, no trailing zeros.
+' Locale-invariant by construction: Format()/Str() are unsuitable here because
+' Format() uses the user's regional decimal separator (a comma-decimal Windows
+' locale emits e.g. "42,1"), which produces invalid JSON and silently corrupts
+' every vcs_build/vcs_export success envelope. This builds the string from
+' integer whole/fractional parts only, so no locale-sensitive formatting is
+' ever invoked.
+Public Function JsonDouble(ByVal value As Double) As String
+    Dim negative As Boolean
+    Dim scaled As Double
+    Dim whole As Long
+    Dim frac As Long
+    Dim fracStr As String
+    Dim result As String
+
+    negative = (value < 0)
+    scaled = Int(Abs(value) * 1000 + 0.5)   ' round to 3 decimal places
+    whole = CLng(Int(scaled / 1000))
+    frac = CLng(scaled - whole * 1000)
+
+    fracStr = Right$("000" & CStr(frac), 3)
+    Do While Len(fracStr) > 0
+        If Right$(fracStr, 1) <> "0" Then Exit Do
+        fracStr = Left$(fracStr, Len(fracStr) - 1)
+    Loop
+
+    result = CStr(whole)
+    If Len(fracStr) > 0 Then result = result & "." & fracStr
+    If negative And (whole <> 0 Or Len(fracStr) > 0) Then result = "-" & result
+
+    Return result
+End Function
+
+' Returns JSON null when value is empty string; otherwise returns a quoted/escaped string.
+Public Function JsonStringOrNull(ByVal value As String) As String
+    If Len(value) = 0 Then Return "null"
+    Return JsonString(value)
+End Function
+
+' Returns "key":serialisedValue  (key is always quoted; value must already be serialised).
+Public Function JsonPair(ByVal key As String, ByVal serialisedValue As String) As String
+    Return JsonString(key) & ":" & serialisedValue
+End Function
+
+' Builds the standard 5-field IPC response envelope.
+' Pass empty string for errorType / errorMessage / userAction to emit JSON null.
+Public Function BuildEnvelope(ByVal id As String, ByVal success As Boolean, _
+                              ByVal errorType As String, ByVal errorMessage As String, _
+                              ByVal userAction As String) As String
+    Return "{" & _
+        JsonPair("id", JsonString(id)) & "," & _
+        JsonPair("success", JsonBool(success)) & "," & _
+        JsonPair("error_type", JsonStringOrNull(errorType)) & "," & _
+        JsonPair("error_message", JsonStringOrNull(errorMessage)) & "," & _
+        JsonPair("user_action", JsonStringOrNull(userAction)) & _
+        "}"
+End Function
+
+' Like BuildEnvelope but injects additional serialised key:value pairs before the
+' closing brace.  extraFields must be a comma-separated list with NO leading comma,
+' e.g. JsonPair("pid", JsonLong(1234)) & "," & JsonPair("owned", JsonBool(False))
+Public Function BuildEnvelopeWith(ByVal id As String, ByVal success As Boolean, _
+                                  ByVal errorType As String, ByVal errorMessage As String, _
+                                  ByVal userAction As String, _
+                                  ByVal extraFields As String) As String
+    If Len(extraFields) = 0 Then
+        Return BuildEnvelope(id, success, errorType, errorMessage, userAction)
+    End If
+    Dim core As String = BuildEnvelope(id, success, errorType, errorMessage, userAction)
+    Return Left(core, Len(core) - 1) & "," & extraFields & "}"
+End Function
+
+' ===========================================================================
+' Deserialization — extract field values from flat JSON objects
+' ===========================================================================
+
+' Returns the character position immediately after the ":" for the named field,
+' skipping over string literals so field names inside string values are ignored.
+' Returns 0 if the field is not found.
+Private Function FindFieldPos(ByVal json As String, ByVal fieldName As String) As Long
+    Dim searchKey As String = """" & fieldName & """"
+    Dim keyLen As Long = Len(searchKey)
+    Dim jLen As Long = Len(json)
+    Dim pos As Long = 1
+    Dim inStr As Boolean = False
+    Dim escaped As Boolean = False
+
+    Do While pos <= jLen
+        Dim c As String = Mid(json, pos, 1)
+        If escaped Then
+            escaped = False
+        ElseIf inStr Then
+            If c = "\" Then
+                escaped = True
+            ElseIf c = """" Then
+                inStr = False
+            End If
+        Else
+            If c = """" Then
+                If pos + keyLen - 1 <= jLen Then
+                    If Mid(json, pos, keyLen) = searchKey Then
+                        Dim afterKey As Long = pos + keyLen
+                        ' Skip optional whitespace before ":" (space, tab, CR, LF —
+                        ' matches what a pretty-printed or externally-produced JSON
+                        ' payload may use, not just the compact form we emit).
+                        afterKey = SkipWs(json, afterKey)
+                        If afterKey <= jLen And Mid(json, afterKey, 1) = ":" Then
+                            FindFieldPos = afterKey + 1
+                            Exit Function
+                        End If
+                    End If
+                End If
+                inStr = True  ' start of a non-matching string literal
+            End If
+        End If
+        pos = pos + 1
+    Loop
+    FindFieldPos = 0
+End Function
+
+' Skips whitespace (space, tab, CR, LF) from pos; returns the first
+' non-whitespace position.
+Private Function SkipWs(ByVal json As String, ByVal pos As Long) As Long
+    Dim jLen As Long = Len(json)
+    Do While pos <= jLen
+        Dim c As String = Mid(json, pos, 1)
+        If c <> " " And c <> vbTab And c <> vbCr And c <> vbLf Then Exit Do
+        pos = pos + 1
+    Loop
+    SkipWs = pos
+End Function
+
+' Parses a JSON string value starting at startPos (the opening quote).
+' Returns the unescaped string content.
+Private Function ParseJsonStr(ByVal json As String, ByVal startPos As Long) As String
+    Dim result As String = ""
+    Dim i As Long = startPos + 1   ' skip opening "
+    Dim jLen As Long = Len(json)
+    Do While i <= jLen
+        Dim c As String = Mid(json, i, 1)
+        If c = "\" Then
+            i = i + 1
+            If i > jLen Then Exit Do
+            Dim esc As String = Mid(json, i, 1)
+            Select Case esc
+                Case """": result = result & """"
+                Case "\": result = result & "\"
+                Case "n": result = result & vbLf
+                Case "r": result = result & vbCr
+                Case "t": result = result & vbTab
+                Case "u"
+                    ' Decodes one \uXXXX escape per iteration. Astral characters
+                    ' (outside the BMP, e.g. emoji) are represented in JSON as a
+                    ' surrogate pair — two consecutive \uXXXX escapes. Decoding
+                    ' each escape independently via ChrW and concatenating still
+                    ' produces the correct result: a VB String is UTF-16 code
+                    ' units, so appending the high- then low-surrogate code unit
+                    ' reconstructs the same surrogate pair without special-casing.
+                    If i + 4 <= jLen Then
+                        Dim hex4 As String = Mid(json, i + 1, 4)
+                        result = result & ChrW(CLng("&H" & hex4))
+                        i = i + 4
+                    Else
+                        result = result & esc
+                    End If
+                Case Else: result = result & esc
+            End Select
+        ElseIf c = """" Then
+            Exit Do   ' closing quote
+        Else
+            result = result & c
+        End If
+        i = i + 1
+    Loop
+    ParseJsonStr = result
+End Function
+
+' Extracts a string field value (unescaped).
+' Returns empty string if the field is missing or its value is JSON null.
+Public Function ParseString(ByVal json As String, ByVal fieldName As String) As String
+    Dim pos As Long = FindFieldPos(json, fieldName)
+    If pos = 0 Then ParseString = "": Exit Function
+    pos = SkipWs(json, pos)
+    If pos > Len(json) Then ParseString = "": Exit Function
+    If Mid(json, pos, 1) = """" Then
+        ParseString = ParseJsonStr(json, pos)
+    Else
+        ParseString = ""   ' null or non-string value
+    End If
+End Function
+
+' Extracts a boolean field value.  Returns False if the field is missing.
+Public Function ParseBool(ByVal json As String, ByVal fieldName As String) As Boolean
+    Dim pos As Long = FindFieldPos(json, fieldName)
+    If pos = 0 Then ParseBool = False: Exit Function
+    pos = SkipWs(json, pos)
+    ParseBool = (Mid(json, pos, 4) = "true")
+End Function
+
+' Extracts a Long integer field value.  Returns 0 if the field is missing.
+Public Function ParseLong(ByVal json As String, ByVal fieldName As String) As Long
+    Dim pos As Long = FindFieldPos(json, fieldName)
+    If pos = 0 Then ParseLong = 0: Exit Function
+    pos = SkipWs(json, pos)
+    Dim numStr As String = ""
+    Dim i As Long = pos
+    Dim jLen As Long = Len(json)
+    Do While i <= jLen
+        Dim c As String = Mid(json, i, 1)
+        If c = "," Or c = "}" Or c = " " Or c = "]" Then Exit Do
+        numStr = numStr & c
+        i = i + 1
+    Loop
+    If Len(numStr) = 0 Then ParseLong = 0: Exit Function
+    On Error Resume Next
+    ParseLong = CLng(numStr)
+    If Err.Number <> 0 Then ParseLong = 0
+    On Error GoTo 0
+End Function
+
+' Returns True if the named field exists and its value is JSON null,
+' or if the field is absent entirely.
+Public Function IsFieldNull(ByVal json As String, ByVal fieldName As String) As Boolean
+    Dim pos As Long = FindFieldPos(json, fieldName)
+    If pos = 0 Then IsFieldNull = True: Exit Function
+    pos = SkipWs(json, pos)
+    IsFieldNull = (Mid(json, pos, 4) = "null")
+End Function
+
+' Extracts a raw JSON value (string, number, bool, null, array, or object)
+' from json for the named field.  Returns the raw JSON substring, or empty
+' string if the field is not found.
+Public Function ParseRawValue(ByVal json As String, ByVal fieldName As String) As String
+    Dim pos As Long = FindFieldPos(json, fieldName)
+    If pos = 0 Then Return ""
+    pos = SkipWs(json, pos)
+    If pos > Len(json) Then Return ""
+    Dim firstChar As String = Mid(json, pos, 1)
+    If firstChar = "[" Or firstChar = "{" Then
+        Dim openCh As String = firstChar
+        Dim closeCh As String = IIf(firstChar = "[", "]", "}")
+        Dim depth As Long = 1
+        Dim i As Long = pos + 1
+        Dim jLen As Long = Len(json)
+        Dim inStr2 As Boolean = False
+        Dim esc2 As Boolean = False
+        Do While i <= jLen And depth > 0
+            Dim c2 As String = Mid(json, i, 1)
+            If esc2 Then
+                esc2 = False
+            ElseIf inStr2 Then
+                If c2 = "\" Then esc2 = True
+                If c2 = Chr(34) Then inStr2 = False
+            Else
+                If c2 = Chr(34) Then inStr2 = True
+                If c2 = openCh Then depth = depth + 1
+                If c2 = closeCh Then depth = depth - 1
+            End If
+            i = i + 1
+        Loop
+        Return Mid(json, pos, i - pos)
+    ElseIf firstChar = Chr(34) Then
+        Dim strEnd As Long = pos + 1
+        Dim jLen2 As Long = Len(json)
+        Dim escStr As Boolean = False
+        Do While strEnd <= jLen2
+            Dim cs As String = Mid(json, strEnd, 1)
+            If escStr Then
+                escStr = False
+            ElseIf cs = "\" Then
+                escStr = True
+            ElseIf cs = Chr(34) Then
+                Exit Do
+            End If
+            strEnd = strEnd + 1
+        Loop
+        Return Mid(json, pos, strEnd - pos + 1)
+    Else
+        Dim valEnd As Long = pos
+        Dim jLen3 As Long = Len(json)
+        Do While valEnd <= jLen3
+            Dim cv As String = Mid(json, valEnd, 1)
+            If cv = "," Or cv = "}" Or cv = "]" Then Exit Do
+            valEnd = valEnd + 1
+        Loop
+        Return Trim(Mid(json, pos, valEnd - pos))
+    End If
+End Function
+
+End Module
