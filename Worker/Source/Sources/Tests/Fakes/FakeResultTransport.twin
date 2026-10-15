@@ -1,0 +1,133 @@
+Class FakeResultTransport
+
+    ' ===========================================================================
+    ' Test double for IResultTransport.
+    '
+    ' It exists so that logic BUILT ON the transport -- job dispatch, waiting,
+    ' cancellation -- can be driven through completion, timeout and failure
+    ' without creating kernel objects or touching the file system, and without
+    ' waiting out real timeouts in a test run.
+    '
+    ' It is NOT a second implementation of the mechanism, and must never be used
+    ' to conclude anything about the real one. What it guarantees is that it
+    ' speaks the same envelope: the suite asserts field-for-field parity against
+    ' the real transport, because a double that drifts from the real shape makes
+    ' every test built on it quietly wrong.
+    ' ===========================================================================
+
+    Implements IResultTransport
+
+    ' Scripted outcomes, set by the test before use.
+    Private m_publishSucceeds As Boolean
+    Private m_waitCompletes   As Boolean
+    Private m_payload         As String
+    Private m_elapsedMs       As Long
+
+    ' Observations, read by the test afterwards.
+    Private m_publishCount    As Long
+    Private m_waitCount       As Long
+    Private m_lastEventName   As String
+    Private m_lastTimeoutMs   As Long
+    Private m_cancelCount     As Long
+    Private m_waitStatus      As String   ' overrides the completes/timeout pair when set
+
+    Public Sub Init(ByVal publishSucceeds As Boolean, _
+                    ByVal waitCompletes As Boolean, _
+                    ByVal payload As String, _
+                    ByVal elapsedMs As Long)
+        m_publishSucceeds = publishSucceeds
+        m_waitCompletes = waitCompletes
+        m_payload = payload
+        m_elapsedMs = elapsedMs
+        m_publishCount = 0
+        m_waitCount = 0
+        m_lastEventName = ""
+        m_lastTimeoutMs = 0
+        m_cancelCount = 0
+        m_waitStatus = ""
+    End Sub
+
+    ' Force a specific wait_status, so a consumer can be driven through
+    ' "cancelled" and "worker_died" without a real worker or real events.
+    Public Sub SetWaitStatus(ByVal status As String)
+        m_waitStatus = status
+    End Sub
+
+    Public Function CancelCount() As Long
+        Return m_cancelCount
+    End Function
+
+    Public Function PublishCount() As Long
+        Return m_publishCount
+    End Function
+
+    Public Function WaitCount() As Long
+        Return m_waitCount
+    End Function
+
+    ' The event name the double was last asked to use. Lets a test assert that
+    ' each job got its own name, which is the property a shared name violates.
+    Public Function LastEventName() As String
+        Return m_lastEventName
+    End Function
+
+    Public Function LastTimeoutMs() As Long
+        Return m_lastTimeoutMs
+    End Function
+
+    Public Function Publish(ByVal resultPath As String, _
+                            ByVal eventName As String, _
+                            ByVal resultJson As String) As String Implements IResultTransport.Publish
+        m_publishCount = m_publishCount + 1
+        m_lastEventName = eventName
+        m_payload = resultJson
+
+        If Not m_publishSucceeds Then
+            Return ErrorBoundary.Failure("publish", 0, "fake transport was scripted to fail publishing")
+        End If
+        Return ErrorBoundary.Success("publish", "")
+    End Function
+
+    Public Function RequestCancel(ByVal resultPath As String, _
+                                  ByVal cancelEventName As String) As String Implements IResultTransport.RequestCancel
+        m_cancelCount = m_cancelCount + 1
+        m_lastEventName = cancelEventName
+        ' Success means the request was made, never that the work stopped.
+        Return ErrorBoundary.Success("cancel", "")
+    End Function
+
+    Public Function WaitForResult(ByVal resultPath As String, _
+                                  ByVal eventName As String, _
+                                  ByVal cancelEventName As String, _
+                                  ByVal workerPid As Long, _
+                                  ByVal timeoutMs As Long) As String Implements IResultTransport.WaitForResult
+        m_waitCount = m_waitCount + 1
+        m_lastEventName = eventName
+        m_lastTimeoutMs = timeoutMs
+
+        If Len(m_waitStatus) > 0 Then Return StatusEnvelope(m_waitStatus, "")
+
+        If Not m_waitCompletes Then
+            ' A timeout is a normal, reportable outcome -- not an error.
+            Return ErrorBoundary.Success("wait", _
+                JsonHelpers.JsonPair("wait_status", JsonHelpers.JsonString("timed_out")) & "," & _
+                JsonHelpers.JsonPair("elapsed_ms", JsonHelpers.JsonLong(m_elapsedMs)) & "," & _
+                JsonHelpers.JsonPair("payload", JsonHelpers.JsonString("")))
+        End If
+
+        Return ErrorBoundary.Success("wait", _
+            JsonHelpers.JsonPair("wait_status", JsonHelpers.JsonString("completed")) & "," & _
+            JsonHelpers.JsonPair("elapsed_ms", JsonHelpers.JsonLong(m_elapsedMs)) & "," & _
+            JsonHelpers.JsonPair("payload", JsonHelpers.JsonString(m_payload)))
+    End Function
+
+    ' One place that builds a wait envelope, so every status the double can
+    ' report has the same shape as every other.
+    Private Function StatusEnvelope(ByVal status As String, ByVal payload As String) As String
+        Return ErrorBoundary.Success("wait", _
+            JsonHelpers.JsonPair("wait_status", JsonHelpers.JsonString(status)) & "," & _
+            JsonHelpers.JsonPair("elapsed_ms", JsonHelpers.JsonLong(m_elapsedMs)) & "," & _
+            JsonHelpers.JsonPair("payload", JsonHelpers.JsonString(payload)))
+    End Function
+
+End Class

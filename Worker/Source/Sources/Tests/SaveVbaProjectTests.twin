@@ -1,0 +1,200 @@
+Module SaveVbaProjectTests
+
+    ' ===========================================================================
+    ' Tests for the save-VBA-project job.
+    '
+    ' WHAT THE JOB IS FOR. Executing the VBE's Save command from inside the VBA
+    ' stack that is being saved reports success and saves nothing -- upstream
+    ' measured that and documented it as a mechanism tried and dropped. The job
+    ' exists so the same command runs from OUTSIDE the project, where it works.
+    '
+    ' WHICH PROJECT, AND WHY IT IS NOT OBVIOUS. The caller's Access session may
+    ' have several projects loaded -- its own database and the add-in at least --
+    ' and the VBE's ActiveVBProject is whichever the user last touched. Saving the
+    ' wrong one would report success while leaving the caller's work unsaved,
+    ' which is the failure shape this project keeps finding: a correct-looking
+    ' answer about the wrong thing. So the project is resolved by FILE NAME
+    ' against the caller's current database, never by whatever happens to be
+    ' active.
+    '
+    ' WHAT IS NOT TESTED HERE, deliberately: the save itself. That needs a live
+    ' Access session with a dirty project, which no unit test can arrange, and
+    ' asserting it against a double would be a test agreeing with whatever it was
+    ' told. What IS reachable is everything that decides WHETHER and WHERE to
+    ' save -- the request checks and the project-matching rule -- and those are
+    ' worth testing precisely because they come first and cost nothing to reach.
+    ' ===========================================================================
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String   ' JSON-string array elements, comma-separated
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Public Function RunAll() As String
+        Reset()
+
+        ' == the request must be well formed before anything is bound ==========
+        '
+        ' These come first because they are the cheapest failures and because a
+        ' job that bound the wrong instance would report success about somebody
+        ' else's project. A refusal that names what was missing is the whole
+        ' difference between a caller fixing its request and guessing.
+        Dim strNoHwnd As String
+        strNoHwnd = SaveVbaProjectJob.Run("{""job_type"":""save_vba_project""}")
+        Check "Run_NoHandle_IsNotSuccess", _
+            InStr(strNoHwnd, """success"":true") = 0
+        Check "Run_NoHandle_SaysWhy", _
+            InStr(strNoHwnd, "handle") > 0
+
+        Dim strZeroHwnd As String
+        strZeroHwnd = SaveVbaProjectJob.Run( _
+            "{""job_type"":""save_vba_project"",""hwnd"":0,""payload"":""C:\\x.accdb""}")
+        Check "Run_ZeroHandle_IsNotSuccess", _
+            InStr(strZeroHwnd, """success"":true") = 0
+
+        ' THE HANDLE MUST BE READ WHETHER IT ARRIVES QUOTED OR BARE.
+        '
+        ' The add-in builds its request through a JSON serialiser, so hwnd is a
+        ' bare NUMBER -- and ParseString returns empty for any non-string value.
+        ' Reading it as a string alone therefore reported 'no window handle' for a
+        ' request that plainly carried one, and it did so for the REAL caller, not
+        ' just for a test fixture. A caller assembling JSON by hand tends to quote
+        ' everything instead, so both forms are produced and both must be read.
+        Dim strQuoted As String
+        strQuoted = SaveVbaProjectJob.Run( _
+            "{""job_type"":""save_vba_project"",""hwnd"":""123456789"",""payload"":""C:\x.accdb""}")
+        Check "Run_QuotedHandle_IsRead", _
+            InStr(strQuoted, "123456789") > 0
+
+        ' A handle that is not a window cannot be bound. Reported as a failure
+        ' rather than as "saved false": the caller asked about a session that is
+        ' not there, and answering "not saved" would imply one that is.
+        Dim strDeadHwnd As String
+        strDeadHwnd = SaveVbaProjectJob.Run( _
+            "{""job_type"":""save_vba_project"",""hwnd"":123456789,""payload"":""C:\\x.accdb""}")
+        Check "Run_DeadHandle_IsNotSuccess", _
+            InStr(strDeadHwnd, """success"":true") = 0
+        Check "Run_DeadHandle_NamesTheHandle", _
+            InStr(strDeadHwnd, "123456789") > 0
+
+        ' The subject database must travel with the request. Without it there is
+        ' nothing to match a project against, and the job would fall back to
+        ' whatever the VBE happened to have active -- the exact mistake the
+        ' matching rule exists to prevent.
+        Dim strNoPayload As String
+        strNoPayload = SaveVbaProjectJob.Run( _
+            "{""job_type"":""save_vba_project"",""hwnd"":123456789}")
+        Check "Run_NoDatabasePath_IsNotSuccess", _
+            InStr(strNoPayload, """success"":true") = 0
+        Check "Run_NoDatabasePath_SaysWhy", _
+            InStr(strNoPayload, "database") > 0
+
+        ' == the project-matching rule ========================================
+        '
+        ' MATCHED BY FILE NAME, NEVER BY PROJECT NAME. Two projects routinely
+        ' share a name -- the add-in loaded alongside a copy of itself is the
+        ' standard case -- and a name match returns whichever the collection
+        ' yields first. An absolute path has exactly one candidate.
+        Check "Matches_IdenticalPath", _
+            SaveVbaProjectJob.IsProjectForDatabase( _
+                "C:\Data\App.accdb", "C:\Data\App.accdb")
+
+        ' The VBE reports FileName in upper case whatever the caller wrote, so a
+        ' case-sensitive comparison would never match anything.
+        Check "Matches_IgnoringCase", _
+            SaveVbaProjectJob.IsProjectForDatabase( _
+                "C:\DATA\APP.ACCDB", "c:\data\app.accdb")
+
+        Check "DoesNotMatch_DifferentFile", _
+            Not SaveVbaProjectJob.IsProjectForDatabase( _
+                "C:\Data\Other.accdb", "C:\Data\App.accdb")
+
+        ' A same-named file in a different folder is a DIFFERENT database. This
+        ' is the add-in-beside-its-own-copy case, and matching on the leaf name
+        ' would pick the wrong one.
+        Check "DoesNotMatch_SameNameDifferentFolder", _
+            Not SaveVbaProjectJob.IsProjectForDatabase( _
+                "C:\Other\App.accdb", "C:\Data\App.accdb")
+
+        ' Neither side present is not a match. An empty project FileName is what
+        ' an unsaved or protected project reports, and treating that as equal to
+        ' an absent database path would match everything to everything.
+        Check "DoesNotMatch_BothEmpty", _
+            Not SaveVbaProjectJob.IsProjectForDatabase("", "")
+        Check "DoesNotMatch_EmptyProject", _
+            Not SaveVbaProjectJob.IsProjectForDatabase("", "C:\Data\App.accdb")
+
+        ' == the envelope shape ===============================================
+        '
+        ' The caller reads "saved" to decide whether the project ended up clean.
+        ' It is a verdict about state, not about whether the command ran, so it
+        ' must be present on a successful job whatever the command did.
+        Dim strVerdict As String
+        strVerdict = SaveVbaProjectJob.SavedEnvelope(True, "")
+        Check "Envelope_CarriesSaved", InStr(strVerdict, """saved"":true") > 0
+        Check "Envelope_IsSuccess", InStr(strVerdict, """success"":true") > 0
+
+        Dim strUnsaved As String
+        strUnsaved = SaveVbaProjectJob.SavedEnvelope(False, "the VBE Save control was not found")
+        Check "Envelope_CarriesUnsaved", InStr(strUnsaved, """saved"":false") > 0
+        Check "Envelope_CarriesReason", _
+            InStr(strUnsaved, "the VBE Save control was not found") > 0
+
+        ' A job that could not save is still a job that RAN. Reporting it as a
+        ' transport failure would make the caller retry a request that was
+        ' delivered perfectly.
+        Check "Envelope_UnsavedIsStillSuccess", InStr(strUnsaved, """success"":true") > 0
+
+        ' No window on any path above, including every refusal. A modal dialog in
+        ' a process with no interactive user does not fail the job -- it hangs
+        ' it, and hangs whatever waits on the result.
+        Check "ShowsNoDialog", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+
+        Return Report()
+    End Function
+
+    Private Function Report() As String
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

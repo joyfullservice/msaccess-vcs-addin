@@ -1,0 +1,237 @@
+Module CommandDispatchTests
+
+    ' ===========================================================================
+    ' Tests for job dispatch.
+    '
+    ' The behaviour under test is that every input -- valid, unrecognised or
+    ' malformed -- produces a result envelope, and that no input produces a
+    ' window. In a process with no interactive user, a dialog on an error path
+    ' does not fail the job; it hangs the job, and hangs whatever is waiting on
+    ' its result.
+    ' ===========================================================================
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String   ' JSON-string array elements, comma-separated
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    ' Reports both values on failure. "Condition was False" tells you a string
+    ' comparison failed; it does not tell you what came back instead, which is
+    ' the only thing that shortens the diagnosis.
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Public Function RunAll() As String
+        Reset()
+
+        Dim lngWindowsBefore As Long
+        lngWindowsBefore = WindowProbe.ProcessWindowCount()
+
+        ' -- An unrecognised job type fails, and NAMES the type ---------------
+        ' Naming it is the point. A caller that mistypes a job name needs to see
+        ' what the worker actually received; "dispatch failed" leaves it guessing.
+        Dim strUnknown As String
+        strUnknown = CommandDispatch.Dispatch("{""job_type"":""no_such_job_xyz""}")
+        Check "Unknown_ReturnsNonEmpty", Len(strUnknown) > 0
+        Check "Unknown_SuccessIsFalse", Not JsonHelpers.ParseBool(strUnknown, "success")
+        Check "Unknown_NamesTheJobType", _
+            InStr(JsonHelpers.ParseString(strUnknown, "error_message"), "no_such_job_xyz") > 0
+
+        ' -- The echo job round-trips its payload ------------------------------
+        ' Echo exists so a caller can ask "is the dispatch path alive?" without
+        ' needing Access, a scratch module or a real payload. These assertions
+        ' are what make that answer trustworthy: a recognised job type must
+        ' SUCCEED where an unrecognised one fails, and the payload must come
+        ' back unchanged -- an echo that altered its input would be reporting on
+        ' its own transformation rather than on the path.
+        Dim strEcho As String
+        strEcho = CommandDispatch.Dispatch( _
+            "{""job_type"":""echo"",""payload"":""round trip me""}")
+        Check "Echo_Succeeded", JsonHelpers.ParseBool(strEcho, "success")
+        CheckEq "Echo_ReturnedThePayloadVerbatim", _
+            "round trip me", JsonHelpers.ParseString(strEcho, "echoed")
+        CheckEq "Echo_NamesItsJobType", _
+            "echo", JsonHelpers.ParseString(strEcho, "job_type")
+
+        ' An empty payload is a legitimate echo, not a failure: the question it
+        ' answers is whether the path works, and that is worth asking with
+        ' nothing to carry.
+        Dim strEchoEmpty As String
+        strEchoEmpty = CommandDispatch.Dispatch("{""job_type"":""echo"",""payload"":""""}")
+        Check "Echo_EmptyPayloadStillSucceeds", JsonHelpers.ParseBool(strEchoEmpty, "success")
+
+        ' ===================================================================
+        ' THE REMEDY JOB: what it REFUSES before it ever looks at a session
+        '
+        ' WHAT THESE CAN AND CANNOT COVER. Everything past the request checks
+        ' needs a live Access instance -- binding a window handle, reading the
+        ' execution mode, finding a dialog. None of that is reachable from a
+        ' unit test, and pretending otherwise would mean asserting against a
+        ' double that agrees with whatever it was told.
+        '
+        ' What IS reachable is the part that must never depend on a session:
+        ' the refusals. A remedy that acted on a malformed request would be
+        ' acting without approval, which is the one thing this whole design
+        ' exists to prevent -- so those branches are worth testing precisely
+        ' because they come first and cost nothing to reach.
+        '
+        ' The live half is Worker/Tests/Invoke-RemedyProbe.ps1.
+        ' ===================================================================
+
+        ' -- A remedy with no fingerprint is REFUSED, never defaulted ---------
+        ' The fallback that must not exist is "dismiss whatever is there". An
+        ' absent fingerprint means a caller error or a stale client, and acting
+        ' anyway would press a button nobody approved.
+        Dim strNoFp As String
+        strNoFp = CommandDispatch.Dispatch("{""job_type"":""remedy"",""hwnd"":""12345""}")
+        Check "Remedy_NoFingerprintFails", Not JsonHelpers.ParseBool(strNoFp, "success")
+        Check "Remedy_NoFingerprintSaysWhy", _
+            InStr(1, JsonHelpers.ParseString(strNoFp, "error_message"), "fingerprint") > 0
+
+        ' -- And an EMPTY fingerprint is the same refusal ---------------------
+        ' Present-but-empty is how a caller building the request dynamically
+        ' gets it wrong, and it must not be treated as "no constraint".
+        Dim strEmptyFp As String
+        strEmptyFp = CommandDispatch.Dispatch( _
+            "{""job_type"":""remedy"",""hwnd"":""12345"",""fingerprint"":""""}")
+        Check "Remedy_EmptyFingerprintFails", Not JsonHelpers.ParseBool(strEmptyFp, "success")
+
+        ' -- A remedy with no window handle is refused ------------------------
+        ' Without it the worker cannot know WHICH session to inspect, and a
+        ' worker that guessed could report on somebody else's entirely.
+        Dim strNoHwnd As String
+        strNoHwnd = CommandDispatch.Dispatch( _
+            "{""job_type"":""remedy"",""fingerprint"":""message_box|123|2,65535""}")
+        Check "Remedy_NoHandleFails", Not JsonHelpers.ParseBool(strNoHwnd, "success")
+        Check "Remedy_NoHandleSaysWhy", _
+            InStr(1, JsonHelpers.ParseString(strNoHwnd, "error_message"), "handle") > 0
+
+        ' -- A handle that resolves to no process reports SESSION_GONE --------
+        ' Not an error: the caller asked to unblock something that no longer
+        ' exists, and that is an answer. Reporting it as a failure would send
+        ' them looking for a fault that is not there.
+        '
+        ' The handle is deliberately absurd so it cannot resolve on any machine.
+        Dim strDead As String
+        strDead = CommandDispatch.Dispatch( _
+            "{""job_type"":""remedy"",""hwnd"":""2147483646"",""fingerprint"":""message_box|123|2,65535""}")
+        Check "Remedy_DeadSessionSucceeds", JsonHelpers.ParseBool(strDead, "success")
+        CheckEq "Remedy_DeadSessionOutcomeIsSessionGone", _
+            RemedyPolicy.REMEDY_SESSION_GONE, JsonHelpers.ParseString(strDead, "outcome")
+
+        ' -- Every remedy answer carries its job type and a reason ------------
+        ' One shape whatever happened, so a caller parses one thing. A refusal
+        ' without a reason leaves them nothing to decide on -- which is the
+        ' difference between a refusal and a shrug.
+        CheckEq "Remedy_NamesItsJobType", _
+            "remedy", JsonHelpers.ParseString(strDead, "job_type")
+        Check "Remedy_CarriesAReason", _
+            Len(JsonHelpers.ParseString(strDead, "reason")) > 0
+
+        ' -- Malformed and empty input still return envelopes -----------------
+        Dim strMalformed As String
+        strMalformed = CommandDispatch.Dispatch("{ this is not json")
+        Check "Malformed_ReturnsNonEmpty", Len(strMalformed) > 0
+        Check "Malformed_SuccessIsFalse", Not JsonHelpers.ParseBool(strMalformed, "success")
+
+        Dim strEmpty As String
+        strEmpty = CommandDispatch.Dispatch("")
+        Check "Empty_ReturnsNonEmpty", Len(strEmpty) > 0
+        Check "Empty_SuccessIsFalse", Not JsonHelpers.ParseBool(strEmpty, "success")
+
+        Dim strNoType As String
+        strNoType = CommandDispatch.Dispatch("{""something_else"":1}")
+        Check "MissingJobType_ReturnsNonEmpty", Len(strNoType) > 0
+        Check "MissingJobType_SuccessIsFalse", Not JsonHelpers.ParseBool(strNoType, "success")
+
+        ' -- A missing job file is a returned failure, not an exception --------
+        Dim strMissingFile As String
+        strMissingFile = CommandDispatch.DispatchJobFile("C:\no\such\path\job-that-does-not-exist.json")
+        Check "MissingFile_ReturnsNonEmpty", Len(strMissingFile) > 0
+        Check "MissingFile_SuccessIsFalse", Not JsonHelpers.ParseBool(strMissingFile, "success")
+
+        Dim strEmptyPath As String
+        strEmptyPath = CommandDispatch.DispatchJobFile("")
+        Check "EmptyPath_ReturnsNonEmpty", Len(strEmptyPath) > 0
+        Check "EmptyPath_SuccessIsFalse", Not JsonHelpers.ParseBool(strEmptyPath, "success")
+
+        ' -- run_tests and run_library_tests ----------------------------------
+        ' The names are a contract with the add-in, which sends them; spelled
+        ' out so a rename here cannot pass silently.
+        CheckEq "RunTests_JobTypeName", "run_tests", CommandDispatch.JOB_TYPE_RUN_TESTS
+        CheckEq "RunLibrary_JobTypeName", "run_library_tests", CommandDispatch.JOB_TYPE_RUN_LIBRARY_TESTS
+        CheckEq "RunTests_HeartbeatSuffix", ".beat", RunTestsJob.HEARTBEAT_SUFFIX
+
+        ' A real run of one small suite, nested inside this one. Its result is
+        ' the recorder's JSON, filtered to the named suite.
+        Dim strRun As String
+        strRun = CommandDispatch.Dispatch("{""job_type"":""run_tests"",""payload"":""ContractTests""}")
+        CheckEq "RunTests_ReportsTheWorker", "Worker", JsonHelpers.ParseString(strRun, "binary")
+        Check "RunTests_RanTheNamedSuite", InStr(strRun, """Worker_ContractTests.") > 0
+        Check "RunTests_RanOnlyTheNamedSuite", InStr(strRun, """Worker_DialogPolicyTests.") = 0
+
+        Dim strUnknownSuite As String
+        strUnknownSuite = CommandDispatch.Dispatch("{""job_type"":""run_tests"",""payload"":""Zed""}")
+        Check "RunTests_UnknownSuiteIsAnError", InStr(JsonHelpers.ParseString(strUnknownSuite, "error"), "Zed") > 0
+
+        ' Without the installed add-in's path there is nothing to call in the
+        ' second Access, so the job refuses before starting one.
+        Dim strNoAddIn As String
+        strNoAddIn = CommandDispatch.Dispatch("{""job_type"":""run_library_tests"",""payload"":""""}")
+        Check "RunLibrary_RefusesWithoutAddIn", _
+            InStr(LCase$(JsonHelpers.ParseString(strNoAddIn, "error_message")), "add-in") > 0
+
+        CheckEq "RunLibrary_TemplatePath", "C:\co\scratch\LibraryHost.accdb", _
+            RunLibraryTestsJob.TemplatePath("C:\co\scratch")
+        CheckEq "RunLibrary_TemplatePathTrailingSlash", "C:\co\scratch\LibraryHost.accdb", _
+            RunLibraryTestsJob.TemplatePath("C:\co\scratch\")
+        CheckEq "RunLibrary_RunCopyPath", "C:\co\scratch\run\job1.accdb", _
+            RunLibraryTestsJob.RunCopyPath("C:\co\scratch", "job1")
+
+        ' -- No input may create a window -------------------------------------
+        ' Checked last, so a window opened by any assertion above is still
+        ' standing and gets caught here.
+        Check "NoWindowCreated", WindowProbe.ProcessWindowCount() = lngWindowsBefore
+        Check "NoDialogPresent", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

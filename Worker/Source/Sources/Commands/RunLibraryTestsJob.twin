@@ -1,0 +1,200 @@
+Module RunLibraryTestsJob
+
+    ' ===========================================================================
+    ' The run_library_tests job: run the ribbon library's unit suites inside a
+    ' disposable second Access, the environment the library is used in.
+    '
+    ' HOW. Start a hidden Access, open a per-run copy of an EMPTY template
+    ' database, and call the INSTALLED add-in's RunLibraryTests through
+    ' Application.Run by its file path. That function activates the library from
+    ' the add-in's own VBA, in-process -- exactly as production activates the
+    ' library's observer -- and returns the recorder's JSON. Then quit, release,
+    ' wait for the instance to exit, and delete the copy.
+    '
+    ' WHY NOT THE DEVELOPER'S OWN ACCESS. The library's window suites create
+    ' real dialog windows, send them clicks and move the foreground; its wait
+    ' suite dispatches COM calls. In a session the developer is using, those
+    ' would meet the add-in's own dialog observer. A second instance keeps the
+    ' environment without sharing it.
+    '
+    ' WHY AN EMPTY TEMPLATE, MADE HERE. It holds no code -- the code under test
+    ' runs from the installed add-in -- so there is nothing to version. It is
+    ' created once with NewCurrentDatabase, which does not touch the VBA editor:
+    ' a database built through the editor's object model from another process
+    ' left Access unable to exit. Each run works on a copy, so a run that dies
+    ' cannot damage the template.
+    '
+    ' The template and its copies live in the checkout's scratch folder, never
+    ' the temp folder, which Access does not trust.
+    ' ===========================================================================
+
+    Private Const OPERATION_RUN_LIBRARY As String = "run_library_tests"
+    Private Const PROGID_FILESYSTEM As String = "Scripting.FileSystemObject"
+    Private Const TEMPLATE_NAME As String = "LibraryHost.accdb"
+    Private Const RUN_FOLDER As String = "run"
+
+    ' The add-in function called in the second Access, by the add-in's path.
+    Private Const ENTRY_POINT As String = "RunLibraryTests"
+
+    ' WaitForSingleObject's "no limit". The wait for the instance to exit has no
+    ' deadline of its own: the add-in watches this job's heartbeat, and a close
+    ' that never finishes is silence after the "close" beat, which it reports
+    ' and cleans up -- the worker AND the instance named in host_pid.
+    Private Const WAIT_FOREVER As Long = -1
+
+    ' A run copy can still be locked for a moment after its instance exits.
+    ' This is a short retry of a delete, not a limit on anything being waited for.
+    Private Const DELETE_ATTEMPTS As Long = 10
+    Private Const DELETE_PAUSE_MS As Long = 250
+
+    Private Declare PtrSafe Sub SleepLibraryJob Lib "kernel32" Alias "Sleep" (ByVal dwMilliseconds As Long)
+
+    ' Request fields, besides job_type / payload (the suite filter) / result_file:
+    '   addin_path       the installed add-in, without extension, as Application.Run
+    '                    addresses a project by file
+    '   scratch_folder   the checkout's scratch folder (never the temp folder)
+    '   negative_control true to make the library record its deliberate failure.
+    '                    Passed on explicitly: an Access started through COM is
+    '                    launched by the system, not by this process, so it does not
+    '                    inherit this process's environment.
+    Public Function Run(ByVal requestJson As String) As String
+        On Error GoTo Failed
+
+        Dim strPhase As String = "request"
+        Dim oAccess As Object
+        Dim lngHostPid As Long
+        Dim strCopy As String
+
+        Dim strAddIn As String = JsonHelpers.ParseString(requestJson, "addin_path")
+        If Len(Trim$(strAddIn)) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_RUN_LIBRARY, 0, _
+                "no installed add-in path was given, so there is nothing to run the library's suites from")
+        End If
+
+        Dim strScratch As String = JsonHelpers.ParseString(requestJson, "scratch_folder")
+        If Len(Trim$(strScratch)) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_RUN_LIBRARY, 0, _
+                "no scratch folder was given; the host database is never put in the temp folder, which Access does not trust")
+        End If
+
+        Dim strFilter As String = JsonHelpers.ParseString(requestJson, "payload")
+        Dim blnNegative As Boolean = JsonHelpers.ParseBool(requestJson, "negative_control")
+        Dim strResultFile As String = JsonHelpers.ParseString(requestJson, "result_file")
+        Dim strBeat As String = RunTestsJob.HeartbeatPathFor(strResultFile)
+
+        Dim oFso As Object
+        Set oFso = CreateObject(PROGID_FILESYSTEM)
+        Dim strTemplate As String = TemplatePath(strScratch)
+        strCopy = RunCopyPath(strScratch, JobIdFor(strResultFile))
+        EnsureFolder oFso, oFso.GetParentFolderName(strTemplate)
+        EnsureFolder oFso, oFso.GetParentFolderName(strCopy)
+
+        strPhase = "start_access"
+        Heartbeat.WriteBeat strBeat, strPhase, "", 0, 0, 0
+        Set oAccess = CreateObject("Access.Application")
+        lngHostPid = InstanceBinding.ProcessIdForWindow(CLngPtr(oAccess.hWndAccessApp))
+        oAccess.SetOption "Error Trapping", 2
+
+        ' Created once, by this instance, with no VBA editor involved -- see the
+        ' module header. A run that finds it already there just copies it.
+        If Not oFso.FileExists(strTemplate) Then
+            strPhase = "create_template"
+            Heartbeat.WriteBeat strBeat, strPhase, "", 0, 0, lngHostPid
+            oAccess.NewCurrentDatabase strTemplate
+            oAccess.CloseCurrentDatabase
+        End If
+
+        strPhase = "open_copy"
+        Heartbeat.WriteBeat strBeat, strPhase, "", 0, 0, lngHostPid
+        oFso.CopyFile strTemplate, strCopy, True
+        oAccess.OpenCurrentDatabase strCopy
+
+        ' From here the library beats for itself, from inside this instance.
+        strPhase = "run"
+        Heartbeat.WriteBeat strBeat, strPhase, "", 0, 0, lngHostPid
+        Dim strJson As String
+        strJson = oAccess.Run(strAddIn & "." & ENTRY_POINT, strFilter, strBeat, blnNegative)
+
+        strPhase = "close"
+        Heartbeat.WriteBeat strBeat, strPhase, "", 0, 0, lngHostPid
+        CloseHost oAccess, lngHostPid
+        Set oAccess = Nothing
+        DeleteWithRetry oFso, strCopy
+
+        If Len(Trim$(strJson)) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_RUN_LIBRARY, 0, _
+                "calling " & strAddIn & "." & ENTRY_POINT & " in the host returned nothing")
+        End If
+        Return strJson
+
+    Failed:
+        Dim lngErr As Long = Err.Number
+        Dim strDesc As String = Err.Description
+        On Error Resume Next
+        If Not oAccess Is Nothing Then CloseHost oAccess, lngHostPid
+        Set oAccess = Nothing
+        If Len(strCopy) > 0 Then DeleteWithRetry CreateObject(PROGID_FILESYSTEM), strCopy
+        Err.Clear
+        Return ErrorBoundary.Failure(OPERATION_RUN_LIBRARY, lngErr, _
+            "the library run failed during '" & strPhase & "': " & strDesc)
+    End Function
+
+    ' Where the empty template database lives in a scratch folder.
+    Public Function TemplatePath(ByVal scratchFolder As String) As String
+        Return WithoutTrailingSlash(scratchFolder) & "\" & TEMPLATE_NAME
+    End Function
+
+    ' Where one run's working copy of the template goes.
+    Public Function RunCopyPath(ByVal scratchFolder As String, ByVal jobId As String) As String
+        Return WithoutTrailingSlash(scratchFolder) & "\" & RUN_FOLDER & "\" & jobId & ".accdb"
+    End Function
+
+    ' The job id is the result file's base name, which is unique per job.
+    Private Function JobIdFor(ByVal resultFile As String) As String
+        Dim strName As String = resultFile
+        Dim lngSlash As Long = InStrRev(strName, "\")
+        If lngSlash > 0 Then strName = Mid$(strName, lngSlash + 1)
+        Dim lngDot As Long = InStrRev(strName, ".")
+        If lngDot > 1 Then strName = Left$(strName, lngDot - 1)
+        If Len(strName) = 0 Then strName = "library-run"
+        Return strName
+    End Function
+
+    Private Function WithoutTrailingSlash(ByVal folder As String) As String
+        Dim s As String = Trim$(folder)
+        Do While Len(s) > 0 And Right$(s, 1) = "\"
+            s = Left$(s, Len(s) - 1)
+        Loop
+        Return s
+    End Function
+
+    Private Sub EnsureFolder(ByVal oFso As Object, ByVal folder As String)
+        If Len(folder) = 0 Then Exit Sub
+        If oFso.FolderExists(folder) Then Exit Sub
+        EnsureFolder oFso, oFso.GetParentFolderName(folder)
+        oFso.CreateFolder folder
+    End Sub
+
+    ' Close the database, quit without saving, and wait for the PROCESS to end:
+    ' a quit that returns is not an instance that has exited.
+    Private Sub CloseHost(ByVal oAccess As Object, ByVal hostPid As Long)
+        On Error Resume Next
+        oAccess.CloseCurrentDatabase
+        oAccess.Quit 2   ' acQuitSaveNone
+        Err.Clear
+        If hostPid > 0 Then BuildAndInstallJob.WaitForProcessExit hostPid, WAIT_FOREVER
+    End Sub
+
+    Private Sub DeleteWithRetry(ByVal oFso As Object, ByVal path As String)
+        On Error Resume Next
+        Dim i As Long
+        For i = 1 To DELETE_ATTEMPTS
+            Err.Clear
+            If oFso.FileExists(path) Then oFso.DeleteFile path, True
+            If Not oFso.FileExists(path) Then Exit For
+            SleepLibraryJob DELETE_PAUSE_MS
+        Next
+        Err.Clear
+    End Sub
+
+End Module

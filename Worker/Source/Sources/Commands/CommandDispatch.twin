@@ -72,6 +72,14 @@ Module CommandDispatch
     ' build, through the same routine and dialog.
     Public Const JOB_TYPE_INSTALL_ADDIN As String = "install_addin"
 
+    ' Run this worker's own unit suites and return the recorder's JSON, so the
+    ' add-in's test runner can show them as tests of its own.
+    Public Const JOB_TYPE_RUN_TESTS As String = "run_tests"
+
+    ' Run the ribbon library's unit suites in a disposable second Access, and
+    ' return the recorder's JSON the same way.
+    Public Const JOB_TYPE_RUN_LIBRARY_TESTS As String = "run_library_tests"
+
     ' The VBE's design-mode toggle on the Standard command bar. Discovered
     ' empirically and used by id, never by caption -- captions are localised,
     ' and this one reads "Design Mode" or "Exit Design Mode" depending on the
@@ -207,6 +215,15 @@ Failed:
 
             Case JOB_TYPE_INSTALL_ADDIN
                 Return InstallAddinJob.Run(requestJson)
+
+            Case JOB_TYPE_RUN_TESTS
+                ' Its result is the test recorder's JSON rather than a success
+                ' envelope: the add-in merges it into its own runner, and a run
+                ' that could not proceed says so in that JSON's "error" field.
+                Return RunTestsJob.Run(requestJson)
+
+            Case JOB_TYPE_RUN_LIBRARY_TESTS
+                Return RunLibraryTestsJob.Run(requestJson)
 
             Case Else
                 Return ErrorBoundary.Failure(OPERATION_DISPATCH, 0, _

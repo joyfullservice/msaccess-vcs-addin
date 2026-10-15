@@ -5,6 +5,7 @@ Module MainModule
     '
     ' Invocation:
     '   MSAccessVCSWorker_win64.exe --job "<path to request.json>"
+    '   MSAccessVCSWorker_win64.exe --test [Suite,Suite...]
     '
     ' The worker is a console application: results and diagnostics go to stdout
     ' as JSON, and the exit code is 0 for success, non-zero for failure, so a
@@ -13,6 +14,10 @@ Module MainModule
 
     Private Const EXIT_SUCCESS      As Long = 0
     Private Const EXIT_FAILURE      As Long = 1
+    ' --test only: the request itself was wrong (an unknown suite name), so
+    ' nothing ran. Kept apart from 1 because "fix the code" and "fix the
+    ' command" are different responses.
+    Private Const EXIT_BAD_REQUEST  As Long = 2
     Private Const OPERATION_STARTUP As String = "startup"
     Private Const OPERATION_BINDPROBE As String = "bind_probe"
     Private Const OPERATION_MODEPROBE As String = "mode_probe"
@@ -23,6 +28,7 @@ Module MainModule
 
     ' Command-line switches, named rather than repeated as literals so a typo in
     ' one place cannot disagree with another.
+    Private Const SWITCH_TEST                As String = "--test"
     Private Const SWITCH_JOB                 As String = "--job"
     Private Const SWITCH_SELFTEST_UNHANDLED  As String = "--selftest-unhandled"
     Private Const SWITCH_SELFTEST_TRAP       As String = "--selftest-trap"
@@ -102,6 +108,18 @@ Module MainModule
         ' unhandled ones.
         If IsSelfTestTrapCommand(strCommand) Then
             Console.WriteLine(RunTrapDiagnostic())
+            Exit Sub
+        End If
+
+        ' --test [suites]: run the named suites (all of them when none are named),
+        ' print the result as JSON, and exit with a code that agrees with it. The
+        ' exit code used to be 0 whatever the suites found, so a script that
+        ' checked it saw every red run as green.
+        If IsTestCommand(strCommand) Then
+            Dim strResult As String
+            strResult = RunAllTests(ParseTestFilter(strCommand))
+            Console.WriteLine(strResult)
+            ExitProcess(TestExitCode(strResult))
             Exit Sub
         End If
 
@@ -300,6 +318,54 @@ Failed:
         Console.WriteLine(ErrorBoundary.Failure(OPERATION_STARTUP, Err.Number, Err.Description))
         ExitProcess(EXIT_FAILURE)
     End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' True when the command line asks for the test suite.
+    '
+    ' The SWITCH is matched whole, not as a prefix: "--testfoo" is not a request
+    ' to run the tests, and treating it as one would run a test suite in a
+    ' process the caller expected to do work. What follows it, after a space, is
+    ' a suite filter.
+    ' ---------------------------------------------------------------------------
+    Public Function IsTestCommand(ByVal commandLine As String) As Boolean
+        On Error GoTo Failed
+        Dim strTrimmed As String
+        strTrimmed = Trim(commandLine)
+        If strTrimmed = SWITCH_TEST Then Return True
+        Return Left(strTrimmed, Len(SWITCH_TEST) + 1) = SWITCH_TEST & " "
+Failed:
+        Return False
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The suite filter after --test: "A,B" from "--test A,B", or "" when none was
+    ' given. See SuiteFilter for what the string means.
+    ' ---------------------------------------------------------------------------
+    Public Function ParseTestFilter(ByVal commandLine As String) As String
+        If Not IsTestCommand(commandLine) Then Return ""
+        Return Trim(Mid(Trim(commandLine), Len(SWITCH_TEST) + 1))
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The process exit code for a --test run, decided from its JSON result:
+    '   0  every check ran and passed
+    '   1  any check failed or a suite raised -- or NOTHING ran, since a run that
+    '      verified nothing has not passed
+    '   2  the request itself was bad (an unknown suite name), so nothing ran
+    ' A caller that only looks at the exit code must get the same answer as one
+    ' that reads the JSON.
+    ' ---------------------------------------------------------------------------
+    Public Function TestExitCode(ByVal resultJson As String) As Long
+        On Error GoTo Failed
+        If Left(Trim(resultJson), 1) <> "{" Then Return EXIT_FAILURE
+        If Not JsonHelpers.IsFieldNull(resultJson, "error") Then Return EXIT_BAD_REQUEST
+        Dim lngRun As Long = JsonHelpers.ParseLong(resultJson, "tests_run")
+        Dim lngPassed As Long = JsonHelpers.ParseLong(resultJson, "tests_passed")
+        If lngRun > 0 And lngPassed = lngRun Then Return EXIT_SUCCESS
+        Return EXIT_FAILURE
+Failed:
+        Return EXIT_FAILURE
+    End Function
 
     ' True when the command line asks for the deliberate-unhandled-error probe.
     Public Function IsSelfTestUnhandledCommand(ByVal commandLine As String) As Boolean
@@ -946,5 +1012,137 @@ Caught:
 Failed:
         Return ""
     End Function
+
+    ' ===========================================================================
+    ' Test runner. Each suite module exposes RunAll(); results are merged into a
+    ' single JSON object so one command reports the whole project.
+    ' ===========================================================================
+
+    ' Runs every suite and reports how many were actually run.
+    '
+    ' The suite count exists because of a real near-miss: a new suite was added
+    ' and its module written to disk, but this file was not re-imported, so the
+    ' runner still merged the previous set. The build succeeded, the new suite
+    ' compiled, and the run reported every test passing -- while a whole suite
+    ' had never been invoked. Nothing in the output distinguished that from a
+    ' genuine pass.
+    '
+    ' Note what the count is and is not. It reports what this binary ACTUALLY
+    ' ran. It cannot verify itself: a stale copy of this file reports a stale
+    ' count just as confidently. The comparison has to be made from OUTSIDE,
+    ' by whoever knows how many suites should exist -- which is why the number
+    ' is published rather than merely checked here.
+    '
+    ' Every suite now reports through a TestRecorder, check by check, so a host
+    ' can show each check as a test of its own; see TestRecorder for the shape.
+    ' The suites' own RunAll return values are no longer merged: the recorder's
+    ' totals replace them, and a bracket-counting merge that a failure message
+    ' containing "]" could corrupt goes with them.
+
+    ' Every suite this binary runs, in run order. Also the list a filter's names
+    ' are checked against, so a suite missing from here cannot be asked for.
+    Private Const WORKER_SUITES As String = _
+        "MainModuleTests,CommandDispatchTests,InstanceBindingTests,ResultTransportTests," & _
+        "CancellationTests,WatchdogSeamTests,DialogPolicyTests,VbeModeTests,WindowOpsTests," & _
+        "WatchdogGuardTests,ScratchModuleTests,PayloadWriterTests,ScratchInvokerTests,CompanionScratchTests," & _
+        "DispatchCollectTests," & _
+        "RemedyPolicyTests,DbAccessProbeTests,StartedMarkerTests,SaveVbaProjectTests," & _
+        "UninstallJobTests,BuildAndInstallJobTests,InstallFlowTests,ContractTests,TestRecorderTests"
+
+    ' Public for the run_tests job, which runs the same suites the same way and
+    ' returns this JSON as its result. heartbeatPath, when given, is where the
+    ' run writes its heartbeat for a waiter in another process.
+    '
+    ' THE OUTER RECORDER IS HANDED BACK, not detached. A run can start inside
+    ' another -- CommandDispatchTests dispatches a run_tests job while the --test
+    ' run that is executing it is still recording -- and detaching would leave
+    ' the rest of that outer run reporting into nothing.
+    Public Function RunAllTests(ByVal filter As String, _
+                                Optional ByVal heartbeatPath As String = "") As String
+        Dim rec As New TestRecorder
+        rec.Init "Worker"
+
+        ' A name that matches no suite is refused before anything runs. Running
+        ' the rest would report a green result for a request that was wrong.
+        Dim strUnknown As String
+        strUnknown = SuiteFilter.UnknownNames(filter, WORKER_SUITES)
+        If Len(strUnknown) > 0 Then
+            rec.SetError "unknown suite(s): " & strUnknown & "; known: " & WORKER_SUITES
+            Return rec.ToJson(ModuleIdentity.OwnModulePath())
+        End If
+
+        rec.SetHeartbeat heartbeatPath, SuiteFilter.CountSelected(filter, WORKER_SUITES)
+
+        Dim previous As TestRecorder
+        Set previous = TestLog.Attach(rec)
+        Dim names() As String = Split(WORKER_SUITES, ",")
+        Dim i As Long
+        For i = 0 To UBound(names)
+            If SuiteFilter.Selects(filter, names(i)) Then RunSuite(rec, names(i))
+        Next
+        TestLog.Restore previous
+
+        Return rec.ToJson(ModuleIdentity.OwnModulePath())
+    End Function
+
+    ' Runs one suite inside its own error handler, so a suite that raises is
+    ' recorded as ERRORED and the suites after it still run. Before this, one
+    ' raise unwound the whole --test run and every later suite went unreported.
+    Private Sub RunSuite(ByVal rec As TestRecorder, ByVal suiteName As String)
+        ' The suites that come from the shared package, and so also run in the
+        ' library -- tagged, so a host can pick them out.
+        Dim blnShared As Boolean
+        Select Case suiteName
+            Case "DialogPolicyTests", "VbeModeTests", "WindowOpsTests", _
+                 "RemedyPolicyTests", "ContractTests", "TestRecorderTests"
+                blnShared = True
+        End Select
+
+        rec.BeginSuite suiteName, blnShared
+        On Error GoTo Raised
+
+        Select Case suiteName
+            Case "MainModuleTests":         MainModuleTests.RunAll()
+            Case "CommandDispatchTests":    CommandDispatchTests.RunAll()
+            Case "InstanceBindingTests":    InstanceBindingTests.RunAll()
+            Case "ResultTransportTests":    ResultTransportTests.RunAll()
+            Case "CancellationTests":       CancellationTests.RunAll()
+            Case "WatchdogSeamTests":       WatchdogSeamTests.RunAll()
+            Case "DialogPolicyTests":       DialogPolicyTests.RunAll()
+            Case "VbeModeTests":            VbeModeTests.RunAll()
+            Case "WindowOpsTests":          WindowOpsTests.RunAll()
+            Case "WatchdogGuardTests":      WatchdogGuardTests.RunAll()
+            Case "ScratchModuleTests":      ScratchModuleTests.RunAll()
+            Case "PayloadWriterTests":      PayloadWriterTests.RunAll()
+            Case "ScratchInvokerTests":     ScratchInvokerTests.RunAll()
+            Case "CompanionScratchTests":   CompanionScratchTests.RunAll()
+            Case "DispatchCollectTests":    DispatchCollectTests.RunAll()
+            Case "RemedyPolicyTests":       RemedyPolicyTests.RunAll()
+            Case "DbAccessProbeTests":      DbAccessProbeTests.RunAll()
+            Case "StartedMarkerTests":      StartedMarkerTests.RunAll()
+            Case "SaveVbaProjectTests":     SaveVbaProjectTests.RunAll()
+            Case "UninstallJobTests":       UninstallJobTests.RunAll()
+            Case "BuildAndInstallJobTests": BuildAndInstallJobTests.RunAll()
+            Case "InstallFlowTests":        InstallFlowTests.RunAll()
+            ' Lives in the shared package and runs in the library's suite too,
+            ' so a drift in the values the two components must agree on fails on
+            ' both sides rather than only wherever it was introduced.
+            Case "ContractTests":           ContractTests.RunAll()
+            ' Also from the shared package, for the same reason: the recorder
+            ' that reports a run must be right in both binaries that use it.
+            Case "TestRecorderTests":       TestRecorderTests.RunAll()
+            Case Else
+                ' Listed in WORKER_SUITES but not dispatched here: a wiring
+                ' mistake, reported rather than silently running nothing.
+                rec.SuiteRaised 0, "suite is listed but has no dispatch entry: " & suiteName
+        End Select
+
+        rec.EndSuite
+        Exit Sub
+
+    Raised:
+        rec.SuiteRaised Err.Number, Err.Description
+        rec.EndSuite
+    End Sub
 
 End Module

@@ -1,0 +1,241 @@
+Module CompanionScratchTests
+
+    ' ===========================================================================
+    ' The worker's side of the scratch COMPANION: finding it (never creating it),
+    ' writing the same wrapper the add-in writes, and invoking it by its path.
+    '
+    ' THE COMPANION'S CONTRACT IS SHARED WITH THE ADD-IN. A payload must behave
+    ' the same whichever process wrote it, so two things are pinned here as
+    ' literals that the add-in's own suite asserts too: the exact wrapper text,
+    ' and a set of line-numbering cases. If either side changes alone, one of the
+    ' two suites fails.
+    '
+    ' Doubles only, as in ScratchModuleTests: what Access really does with the
+    ' companion is the live probe's to show (Worker\Tests\Invoke-RunVbaProbe.ps1).
+    ' ===========================================================================
+
+    Private Const COMPANION_PATH As String = "C:\Users\Test\AppData\Roaming\MSAccessVCS\MSAccessVCSScratch.accda"
+    Private Const COMPANION_BASE As String = "C:\Users\Test\AppData\Roaming\MSAccessVCS\MSAccessVCSScratch"
+    Private Const ADDIN_PATH     As String = "C:\Users\Test\AppData\Roaming\MSAccessVCS\Version Control.accda"
+    Private Const MODULE_NAME    As String = "modVcsScratch"
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+
+    Private Sub Reset()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Private Sub CheckEqLong(ByVal testName As String, ByVal expected As Long, ByVal actual As Long)
+        TestLog.Named testName
+        CheckEq testName, CStr(expected), CStr(actual)
+    End Sub
+
+    ' -- builders -----------------------------------------------------------
+
+    ' The add-in's project (listed first, as a decoy that also has a module of
+    ' the same name in old installs) and the companion's project with its module.
+    Private Function VbeWithCompanion(ByVal blnWithModule As Boolean) As FakeVbeRoot
+        Dim vbe As FakeVbeRoot
+        Set vbe = New FakeVbeRoot
+
+        Dim addin As FakeVbProject
+        Set addin = New FakeVbProject
+        addin.Name = "MSAccessVCS"
+        addin.FileNameValue = ADDIN_PATH
+        Dim old As FakeVbComponent
+        Set old = New FakeVbComponent
+        old.Name = MODULE_NAME
+        addin.VBComponents.Seed old
+        vbe.VBProjects.AddProject addin
+
+        Dim companion As FakeVbProject
+        Set companion = New FakeVbProject
+        companion.Name = "MSAccessVCSScratch"
+        companion.FileNameValue = UCase(COMPANION_PATH)      ' the VBE upper-cases library paths
+        If blnWithModule Then
+            Dim comp As FakeVbComponent
+            Set comp = New FakeVbComponent
+            comp.Name = MODULE_NAME
+            companion.VBComponents.Seed comp
+        End If
+        vbe.VBProjects.AddProject companion
+        Return vbe
+    End Function
+
+    ' The exact wrapper for "MCP_TempFunction = 1" -- the SAME literal the
+    ' add-in's clsTestRunVbaCompanion asserts for modCompanionRun.CompanionWrapper.
+    Private Function ExpectedWrapper() As String
+        Return "Public Function MCP_TempFunction() As Variant" & vbCrLf & _
+               "    On Error Resume Next" & vbCrLf & _
+               "    m_lngErrNumber = 0: m_strErrDescription = vbNullString: m_lngErrLine = 0" & vbCrLf & _
+               "    1 MCP_TempFunction = 1" & vbCrLf & _
+               "    m_lngErrNumber = Err.Number" & vbCrLf & _
+               "    m_strErrDescription = Err.Description" & vbCrLf & _
+               "    m_lngErrLine = Erl" & vbCrLf & _
+               "    Err.Clear" & vbCrLf & _
+               "End Function"
+    End Function
+
+    Public Function RunAll() As String
+        On Error GoTo Raised
+        Reset()
+
+        Dim finder  As ScratchModule
+        Dim vbe     As FakeVbeRoot
+        Dim codeMod As Object
+
+        ' == finding the companion: by FileName, never created =================
+        Set vbe = VbeWithCompanion(True)
+        Set finder = New ScratchModule
+        Set codeMod = finder.FindScratch(vbe, COMPANION_PATH, MODULE_NAME)
+        Check "Find_ReturnsTheCompanionsModule", Not (codeMod Is Nothing)
+        CheckEq "Find_NoError", "", finder.LastError
+        ' The add-in's own project also has a module of that name (an older
+        ' install); the companion's file is what decides.
+        CheckEqLong "Find_AddInUntouched", 0, vbe.VBProjects.Item(1).VBComponents.AddCount
+
+        Set vbe = VbeWithCompanion(False)
+        Set finder = New ScratchModule
+        Set codeMod = finder.FindScratch(vbe, COMPANION_PATH, MODULE_NAME)
+        Check "MissingModule_ReturnsNothing", codeMod Is Nothing
+        Check "MissingModule_Reported", Len(finder.LastError) > 0
+        CheckEqLong "MissingModule_NeverCreated", 0, vbe.VBProjects.Item(2).VBComponents.AddCount
+
+        Set vbe = New FakeVbeRoot
+        Set finder = New ScratchModule
+        Set codeMod = finder.FindScratch(vbe, COMPANION_PATH, MODULE_NAME)
+        Check "MissingCompanion_ReturnsNothing", codeMod Is Nothing
+        Check "MissingCompanion_Reported", Len(finder.LastError) > 0
+
+        ' == the wrapper: the add-in's, character for character ===============
+        CheckEq "Wrapper_IsTheAddInsWrapper", ExpectedWrapper(), _
+            PayloadWriter.BuildCompanionPayload("MCP_TempFunction = 1")
+        CheckEq "Contract_PayloadProcedure", "MCP_TempFunction", PayloadWriter.COMPANION_PROC_NAME
+        CheckEq "Contract_ErrorAccessor", "VcsScratchError", PayloadWriter.COMPANION_ERROR_PROC
+        CheckEq "Contract_Canary", "VcsScratchPing", PayloadWriter.COMPANION_PING_PROC
+
+        ' == line numbering: the cases the add-in's suite pins too ============
+        CheckEq "Numbering_DimThenStatement", "    1 Dim a As Long" & vbCrLf & "    2 a = 1", _
+            PayloadWriter.AddVbaLineNumbers("Dim a As Long" & vbLf & "a = 1", "    ")
+        CheckEq "Numbering_CommentAndBlankKeepTheirPlace", "    ' note" & vbCrLf & "    " & vbCrLf & "    3 x = 1", _
+            PayloadWriter.AddVbaLineNumbers("' note" & vbLf & "" & vbLf & "x = 1", "    ")
+        CheckEq "Numbering_ContinuationNotNumbered", "    1 x = 1 + _" & vbCrLf & "        2", _
+            PayloadWriter.AddVbaLineNumbers("x = 1 + _" & vbLf & "    2", "    ")
+        CheckEq "Numbering_CallersNumberWins", "    10 x = 1", _
+            PayloadWriter.AddVbaLineNumbers("10 x = 1", "    ")
+        CheckEq "Numbering_CrLfInput", "    1 a = 1" & vbCrLf & "    2 b = 2", _
+            PayloadWriter.AddVbaLineNumbers("a = 1" & vbCrLf & "b = 2", "    ")
+
+        ' == the canary: VcsScratchPing, by the companion's path ===============
+        Dim app As FakeRunnerApp
+        Dim reason As String
+        Set app = New FakeRunnerApp
+        Check "Canary_Reaches", ScratchInvoker.CanReachCompanion(app, COMPANION_PATH, reason)
+        Check "Canary_CallsPingByPath", InStr(1, app.CallLog, COMPANION_BASE & ".VcsScratchPing", vbTextCompare) > 0
+        Set app = New FakeRunnerApp
+        app.RaiseNumber = 2517
+        app.RaiseForFragment = "VcsScratchPing"
+        app.RaiseDescription = "cannot find the procedure"
+        Check "Canary_UnreachableIsFalse", Not ScratchInvoker.CanReachCompanion(app, COMPANION_PATH, reason)
+        Check "Canary_UnreachableSaysWhy", Len(reason) > 0
+
+        ' == invoking: value, then the recorded error, built into one envelope =
+        Dim strJson As String
+        Set app = New FakeRunnerApp
+        app.SetReturn COMPANION_BASE & ".MCP_TempFunction", 42
+        app.SetReturn COMPANION_BASE & ".VcsScratchError", Array(0, "", 0)
+        strJson = ScratchInvoker.InvokeCompanion(app, COMPANION_PATH)
+        Check "Invoke_Succeeds", JsonHelpers.ParseBool(strJson, "success")
+        CheckEq "Invoke_Value", "42", JsonHelpers.ParseString(strJson, "value")
+        Check "Invoke_ReturnedSomething", Not JsonHelpers.ParseBool(strJson, "returned_nothing")
+        CheckEqLong "Invoke_NoError", 0, JsonHelpers.ParseLong(strJson, "err_num")
+        Check "Invoke_PayloadBeforeError", _
+            InStr(1, app.CallLog, ".MCP_TempFunction", vbTextCompare) > 0 And _
+            InStr(1, app.CallLog, ".MCP_TempFunction", vbTextCompare) < InStr(1, app.CallLog, ".VcsScratchError", vbTextCompare)
+
+        Set app = New FakeRunnerApp
+        app.SetReturn COMPANION_BASE & ".VcsScratchError", Array(11, "Division by zero", 4)
+        strJson = ScratchInvoker.InvokeCompanion(app, COMPANION_PATH)
+        Check "RuntimeError_CallSucceeded", JsonHelpers.ParseBool(strJson, "success")
+        CheckEqLong "RuntimeError_Number", 11, JsonHelpers.ParseLong(strJson, "err_num")
+        CheckEqLong "RuntimeError_Line", 4, JsonHelpers.ParseLong(strJson, "err_line")
+        CheckEq "RuntimeError_Text", "Division by zero", JsonHelpers.ParseString(strJson, "err_desc")
+
+        ' Assigned nothing (Empty) is not the same as returning an empty string.
+        Set app = New FakeRunnerApp
+        app.SetReturn COMPANION_BASE & ".VcsScratchError", Array(0, "", 0)
+        strJson = ScratchInvoker.InvokeCompanion(app, COMPANION_PATH)
+        Check "Nothing_Reported", JsonHelpers.ParseBool(strJson, "returned_nothing")
+        CheckEq "Nothing_ValueIsNull", "null", JsonHelpers.ParseRawValue(strJson, "value")
+        Set app = New FakeRunnerApp
+        app.SetReturn COMPANION_BASE & ".MCP_TempFunction", ""
+        app.SetReturn COMPANION_BASE & ".VcsScratchError", Array(0, "", 0)
+        strJson = ScratchInvoker.InvokeCompanion(app, COMPANION_PATH)
+        Check "EmptyString_IsNotNothing", Not JsonHelpers.ParseBool(strJson, "returned_nothing")
+        CheckEq "EmptyString_Value", "", JsonHelpers.ParseString(strJson, "value")
+
+        ' The call itself failing is a failed CALL, not a payload error.
+        Set app = New FakeRunnerApp
+        app.RaiseNumber = 2517
+        app.RaiseForFragment = "MCP_TempFunction"
+        app.RaiseDescription = "cannot find the procedure"
+        strJson = ScratchInvoker.InvokeCompanion(app, COMPANION_PATH)
+        Check "RunFails_IsAFailedCall", Not JsonHelpers.ParseBool(strJson, "success")
+
+        ' == uninstall removes the companion too ==============================
+        Dim strFiles As String
+        strFiles = "|" & UninstallJob.FilesToRemove("C:\inst\Version Control.accda") & "|"
+        Check "Uninstall_Companion", InStr(1, strFiles, "|C:\inst\MSAccessVCSScratch.accda|", vbTextCompare) > 0
+        Check "Uninstall_CompanionLock", InStr(1, strFiles, "|C:\inst\MSAccessVCSScratch.laccdb|", vbTextCompare) > 0
+        ' The fixed positions the removal relies on stay where they were.
+        Dim varFiles As Variant
+        varFiles = Split(UninstallJob.FilesToRemove("C:\inst\Version Control.accda"), "|")
+        CheckEq "Uninstall_LockStillFirst", "C:\inst\Version Control.laccdb", CStr(varFiles(0))
+        CheckEq "Uninstall_AddInStillSecond", "C:\inst\Version Control.accda", CStr(varFiles(1))
+
+        Return Report()
+
+Raised:
+        Fail "RunAll raised after " & CStr(totalRun) & " test(s): " & _
+             CStr(Err.Number) & " " & Err.Description
+        Return Report()
+    End Function
+
+    Private Function Report() As String
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

@@ -1,0 +1,320 @@
+Module ResultTransportTests
+
+    ' ===========================================================================
+    ' Tests for getting a job's result back to whoever is waiting for it.
+    '
+    ' Two groups, in one module because they share their fixtures:
+    '
+    '   CONTRACT -- the test double answers in the same envelope shape as the
+    '   real transport. Checked explicitly, because every test that uses the
+    '   double to stand in for the real thing is worthless if the two have
+    '   drifted apart.
+    '
+    '   KERNEL BOUNDARY -- the real transport against real named events and real
+    '   files. No Access is involved; these run anywhere.
+    '
+    ' The timeout assertions allow slack in both directions. Windows wait
+    ' timeouts are not exact -- an observed 4000 ms wait returned at 4012 ms --
+    ' and a test that demands exactness fails for reasons that have nothing to
+    ' do with the code.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function GetTickCount64 Lib "kernel32" () As LongLong
+    Private Declare PtrSafe Function CreateEventW Lib "kernel32" _
+        (ByVal lpEventAttributes As LongPtr, _
+         ByVal bManualReset As Long, _
+         ByVal bInitialState As Long, _
+         ByVal lpName As LongPtr) As LongPtr
+    Private Declare PtrSafe Function SetEvent Lib "kernel32" (ByVal hEvent As LongPtr) As Long
+    Private Declare PtrSafe Function CloseHandle Lib "kernel32" (ByVal hObject As LongPtr) As Long
+
+    ' Short enough to keep the suite quick, long enough that scheduling noise
+    ' cannot be mistaken for the timeout having been ignored.
+    Private Const TIMEOUT_SHORT_MS As Long = 300
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+    Private seq         As Long
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+        seq = 0
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    ' Every fixture gets its own name. A name shared between jobs leaves an
+    ' event still set from the previous one, so the next wait returns instantly
+    ' with somebody else's result -- which looks exactly like success.
+    Private Function UniqueTag() As String
+        seq = seq + 1
+        Return "MSAccessVCSTest_" & CStr(GetTickCount64()) & "_" & CStr(seq)
+    End Function
+
+    Private Function UniqueEventName() As String
+        Return "Local\" & UniqueTag()
+    End Function
+
+    Private Function UniqueResultPath() As String
+        Return Environ("TEMP") & "\" & UniqueTag() & ".json"
+    End Function
+
+    ' Removes a path AND the published result beside it -- see the same helper in
+    ' CancellationTests. A publish lands on the ready path, not the path it is given,
+    ' so a cleanup that deletes only what it named leaks one file per job.
+    Private Sub DeleteIfPresent(ByVal path As String)
+        On Error Resume Next
+        Dim oFso As Object
+        Set oFso = CreateObject("Scripting.FileSystemObject")
+        If oFso.FileExists(path) Then oFso.DeleteFile(path)
+        Dim strReady As String
+        strReady = JobContract.ResultReadyPath(path)
+        If Len(strReady) > 0 Then
+            If oFso.FileExists(strReady) Then oFso.DeleteFile(strReady)
+        End If
+        Err.Clear
+    End Sub
+
+    Public Function RunAll() As String
+        Reset()
+
+        Dim transport As IResultTransport
+        Set transport = New NamedEventTransport
+
+        Dim strEnvelope As String
+        Dim strPath     As String
+        Dim strEvent    As String
+
+        ' ===================================================================
+        ' CONTRACT: the double answers in the same shape as the real thing
+        ' ===================================================================
+        Dim fake As FakeResultTransport
+        Set fake = New FakeResultTransport
+        fake.Init(True, True, "the payload", 5)
+
+        Dim fakeWait As String
+        fakeWait = fake.WaitForResult("ignored", "ignored", "", 0, 1000)
+        CheckEq "Fake_ReportsCompleted", "completed", JsonHelpers.ParseString(fakeWait, "wait_status")
+        CheckEq "Fake_ReturnsPayload", "the payload", JsonHelpers.ParseString(fakeWait, "payload")
+        Check "Fake_ReportsElapsed", JsonHelpers.ParseLong(fakeWait, "elapsed_ms") >= 0
+
+        Dim fakeTimeout As FakeResultTransport
+        Set fakeTimeout = New FakeResultTransport
+        fakeTimeout.Init(True, False, "", 1000)
+        Dim fakeTo As String
+        fakeTo = fakeTimeout.WaitForResult("ignored", "ignored", "", 0, 1000)
+        CheckEq "Fake_ReportsTimedOut", "timed_out", JsonHelpers.ParseString(fakeTo, "wait_status")
+        ' A timeout is an outcome, not an error. If the double called it a
+        ' failure, consumer tests would take the wrong branch.
+        Check "Fake_TimeoutIsNotAnError", JsonHelpers.ParseBool(fakeTo, "success")
+
+        Dim fakeBad As FakeResultTransport
+        Set fakeBad = New FakeResultTransport
+        fakeBad.Init(False, True, "", 0)
+        Check "Fake_PublishFailureReported", _
+            Not JsonHelpers.ParseBool(fakeBad.Publish("p", "e", "{}"), "success")
+
+        ' ===================================================================
+        ' KERNEL BOUNDARY: the real transport
+        ' ===================================================================
+
+        ' -- round trip, exact payload ---------------------------------------
+        strPath = UniqueResultPath()
+        strEvent = UniqueEventName()
+        Dim strPayload As String
+        strPayload = "{""ok"":true,""text"":""quotes \"" and a newline" & vbCrLf & "plus unicode caf\u00e9""}"
+
+        strEnvelope = transport.Publish(strPath, strEvent, strPayload)
+        Check "Publish_Succeeds", JsonHelpers.ParseBool(strEnvelope, "success")
+
+        strEnvelope = transport.WaitForResult(strPath, strEvent, "", 0, 5000)
+        CheckEq "RoundTrip_Completed", "completed", JsonHelpers.ParseString(strEnvelope, "wait_status")
+        CheckEq "RoundTrip_PayloadExact", strPayload, JsonHelpers.ParseString(strEnvelope, "payload")
+        DeleteIfPresent strPath
+
+        ' -- a large payload must survive intact ------------------------------
+        ' Job payloads carry VBA source, so truncation at a buffer boundary is a
+        ' real risk and would corrupt code rather than merely losing a message.
+        strPath = UniqueResultPath()
+        strEvent = UniqueEventName()
+        Dim strBig As String
+        strBig = String(100000, "x")
+        transport.Publish(strPath, strEvent, strBig)
+        strEnvelope = transport.WaitForResult(strPath, strEvent, "", 0, 5000)
+        CheckEq "LargePayload_LengthPreserved", CStr(Len(strBig)), _
+            CStr(Len(JsonHelpers.ParseString(strEnvelope, "payload")))
+        DeleteIfPresent strPath
+
+        ' -- nothing published: a timeout, not a hang -------------------------
+        ' This is the case a dead worker produces.
+        strPath = UniqueResultPath()
+        strEvent = UniqueEventName()
+        Dim llStart As LongLong
+        llStart = GetTickCount64()
+        strEnvelope = transport.WaitForResult(strPath, strEvent, "", 0, TIMEOUT_SHORT_MS)
+        Dim lngElapsed As Long
+        lngElapsed = CLng(GetTickCount64() - llStart)
+
+        CheckEq "NoPublish_TimesOut", "timed_out", JsonHelpers.ParseString(strEnvelope, "wait_status")
+        Check "NoPublish_WaitedAboutTheTimeout", lngElapsed >= (TIMEOUT_SHORT_MS - 100)
+        Check "NoPublish_DidNotHang", lngElapsed <= (TIMEOUT_SHORT_MS + 2000)
+        Check "NoPublish_ReportsElapsed", JsonHelpers.ParseLong(strEnvelope, "elapsed_ms") > 0
+
+        ' -- a signal with no file is a FAILURE, not an empty success ---------
+        strPath = UniqueResultPath()
+        strEvent = UniqueEventName()
+        Dim hEvent As LongPtr
+        hEvent = CreateEventW(0, 1, 0, StrPtr(strEvent))   ' manual-reset, unset
+        Check "SignalNoFile_EventCreated", hEvent <> 0
+        SetEvent(hEvent)
+
+        strEnvelope = transport.WaitForResult(strPath, strEvent, "", 0, 2000)
+        Check "SignalNoFile_ReportsFailure", Not JsonHelpers.ParseBool(strEnvelope, "success")
+        Check "SignalNoFile_GivesReason", Len(JsonHelpers.ParseString(strEnvelope, "error_message")) > 0
+        CloseHandle(hEvent)
+
+        ' -- one job's signal must not release another's wait -----------------
+        Dim strPathA As String: strPathA = UniqueResultPath()
+        Dim strEventA As String: strEventA = UniqueEventName()
+        Dim strEventB As String: strEventB = UniqueEventName()
+
+        transport.Publish(strPathA, strEventA, "{""job"":""A""}")
+        strEnvelope = transport.WaitForResult(UniqueResultPath(), strEventB, "", 0, TIMEOUT_SHORT_MS)
+        CheckEq "DistinctNames_NoCrossSignal", "timed_out", _
+            JsonHelpers.ParseString(strEnvelope, "wait_status")
+        DeleteIfPresent strPathA
+
+        ' -- a fresh name is never already signalled --------------------------
+        ' The failure this guards against returns instantly with a stale result,
+        ' which is indistinguishable from a fast success.
+        strEnvelope = transport.WaitForResult(UniqueResultPath(), UniqueEventName(), "", 0, 100)
+        CheckEq "FreshName_NotPreSignalled", "timed_out", _
+            JsonHelpers.ParseString(strEnvelope, "wait_status")
+
+        ' -- publishing somewhere unwritable fails cleanly --------------------
+        strEnvelope = transport.Publish("Z:\no\such\place\result.json", UniqueEventName(), "{}")
+        Check "UnwritablePath_ReportsFailure", Not JsonHelpers.ParseBool(strEnvelope, "success")
+        Check "UnwritablePath_GivesReason", Len(JsonHelpers.ParseString(strEnvelope, "error_message")) > 0
+        Check "UnwritablePath_DidNotRaise", Err.Number = 0
+        Err.Clear
+
+        ' -- no leftover temporary file ---------------------------------------
+        ' The payload is staged then renamed; a stray temp file would accumulate
+        ' once per job in the user's temp directory.
+        strPath = UniqueResultPath()
+        strEvent = UniqueEventName()
+        transport.Publish(strPath, strEvent, "{""ok"":true}")
+        Dim oFso As Object
+        Set oFso = CreateObject("Scripting.FileSystemObject")
+        ' THE RESULT LANDS ON THE READY PATH, not the one passed in. The argument is
+        ' the reservation -- the name the job is known by -- and publishing onto it is
+        ' what raced the collector's polling. Nothing polls the ready path.
+        Check "Publish_FinalFileExists", oFso.FileExists(JobContract.ResultReadyPath(strPath))
+        Check "Publish_ReservationNotWritten", Not oFso.FileExists(strPath)
+        Check "Publish_NoTempLeftBehind", Not oFso.FileExists(strPath & ".tmp")
+        DeleteIfPresent JobContract.ResultReadyPath(strPath)
+        DeleteIfPresent strPath
+
+        ' -- a HELD RESERVATION no longer blocks publishing ---------------------
+        '
+        ' THE DEFECT THIS PINS, and it is the reason the ready path exists.
+        ' MoveFileEx with REPLACE_EXISTING cannot complete while its destination is
+        ' open, and the collector polls the reservation ~2000 times across a
+        ' fifteen-second wait -- three opens per poll, roughly every 7 ms. While the
+        ' result was published ONTO that reservation, the worker lost the race often
+        ' enough to report failure for jobs that had already produced a correct answer,
+        ' and the caller then waited out its whole deadline.
+        '
+        ' Retrying was tried first and was the wrong shape: it bought more attempts
+        ' against a reader that never stops. Publishing somewhere nothing polls removes
+        ' the race instead of shortening the odds.
+        '
+        ' Held for the WHOLE call here, deliberately -- a lock that would have defeated
+        ' every retry in the old design. The publish must now be untouched by it.
+        strPath = UniqueResultPath()
+        strEvent = UniqueEventName()
+
+        Dim oHolder As Object
+        Set oHolder = oFso.CreateTextFile(strPath, True)
+        oHolder.Write ""
+
+        strEnvelope = transport.Publish(strPath, strEvent, "{""unblocked"":true}")
+
+        Check "HeldReservation_PublishSucceeds", JsonHelpers.ParseBool(strEnvelope, "success")
+        Check "HeldReservation_ResultLanded", oFso.FileExists(JobContract.ResultReadyPath(strPath))
+        Check "HeldReservation_ResultNotEmpty", _
+            oFso.GetFile(JobContract.ResultReadyPath(strPath)).Size > 0
+        Check "HeldReservation_NoTempLeftBehind", Not oFso.FileExists(strPath & ".tmp")
+        Check "HeldReservation_DidNotRaise", Err.Number = 0
+        Err.Clear
+
+        oHolder.Close
+        Set oHolder = Nothing
+        DeleteIfPresent JobContract.ResultReadyPath(strPath)
+        DeleteIfPresent strPath
+
+        ' -- a publish that genuinely cannot land KEEPS THE ANSWER ---------------
+        '
+        ' The staged file is deliberately left on disk. It holds the job's real result,
+        ' so deleting it destroys the only copy and guarantees the caller learns
+        ' nothing. The original code deleted it on the first refusal, which is what
+        ' turned a retryable race into a permanently lost result; one stray file is the
+        ' cheaper outcome and is the evidence whoever investigates will want.
+        '
+        ' Provoked with an unwritable destination rather than a lock, since a lock can
+        ' no longer stop a publish -- which is the point of the test above.
+        strEnvelope = transport.Publish("Z:\no\such\place\result.json", UniqueEventName(), "{}")
+        Check "UnpublishableResult_ReportsFailure", Not JsonHelpers.ParseBool(strEnvelope, "success")
+        Check "UnpublishableResult_GivesAReason", _
+            Len(JsonHelpers.ParseString(strEnvelope, "error_message")) > 0
+        Check "UnpublishableResult_DidNotRaise", Err.Number = 0
+        Err.Clear
+
+        ' -- nothing here may create a window ---------------------------------
+        ' The second assertion is what makes the first one mean anything. A
+        ' dialog flag that starts False reports "no dialog" just as confidently
+        ' when the enumeration never ran, so the probe is asked to prove it
+        ' looked before its answer is trusted.
+        Check "NoDialogCreated", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+        Check "DialogProbe_ActuallyEnumerated", WindowProbe.LastEnumerationVisited() > 0
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

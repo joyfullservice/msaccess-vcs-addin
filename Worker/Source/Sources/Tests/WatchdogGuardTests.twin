@@ -1,0 +1,448 @@
+Module WatchdogGuardTests
+
+    ' ===========================================================================
+    ' The arm/disarm seam: what the watchdog records, what it dismisses, and what
+    ' it refuses to touch.
+    '
+    ' HOW THE OBSERVER IS TESTED WITHOUT A BLOCKED CALLER. The real observer runs
+    ' on its own thread while the main thread sits inside a COM call that may
+    ' never return. Nothing about that is reachable from a unit test: there is no
+    ' blocked caller to arrange, and stepping a thread that only runs during a
+    ' hang is not something a test can do. So ObserveOnce is public and driven
+    ' DIRECTLY here -- the cycle's logic (classify, record, act, escalate) is
+    ' what these assertions are about. That the same logic runs on a real thread
+    ' against a real wedged session is a separate claim, proven by the probe
+    ' harness, and it is not claimed here.
+    '
+    ' The fixture dialogs are real #32770 windows created in THIS process. The
+    ' watchdog is armed against this process's own
+    ' id, so it finds them exactly as it would find Access's.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function CreateWindowEx Lib "user32" Alias "CreateWindowExW" _
+        (ByVal dwExStyle As Long, _
+         ByVal lpClassName As LongPtr, _
+         ByVal lpWindowName As LongPtr, _
+         ByVal dwStyle As Long, _
+         ByVal x As Long, ByVal y As Long, _
+         ByVal nWidth As Long, ByVal nHeight As Long, _
+         ByVal hWndParent As LongPtr, _
+         ByVal hMenu As LongPtr, _
+         ByVal hInstance As LongPtr, _
+         ByVal lpParam As LongPtr) As LongPtr
+
+    Private Declare PtrSafe Function DestroyWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
+
+    ' Used to assert that observe mode LEFT A DIALOG UP. A dismissed-count of
+    ' zero is bookkeeping; the window still existing is the fact.
+    Private Declare PtrSafe Function IsWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
+    Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+
+    ' A window owned by this process, to arm against. Created rather than
+    ' borrowed: the obvious candidate -- this process's console window -- is
+    ' ABSENT when the worker runs under a redirected or hidden host, and the
+    ' tests that depended on it then skipped silently, reporting all-green while
+    ' four assertions never executed. A message-only window has no environment
+    ' dependence, needs no class registration, and is invisible to top-level
+    ' enumeration, so it cannot be mistaken for a dialog by the very code under
+    ' test here.
+    Private Const HWND_MESSAGE As LongPtr = -3
+
+    Private Const WS_OVERLAPPED As Long = &H0
+    Private Const WS_CHILD      As Long = &H40000000
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Private Sub CheckEqLong(ByVal testName As String, ByVal expected As Long, ByVal actual As Long)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & CStr(expected) & "] actual=[" & CStr(actual) & "]")
+        End If
+    End Sub
+
+    ' A real dialog window carrying the control ids of one catalogued dialog.
+    ' idCsv drives which dialog it imitates, so a single fixture builder covers
+    ' the recognised and unrecognised cases alike.
+    Private Function CreateDialogWith(ByVal idCsv As String, ByVal messageText As String) As LongPtr
+        On Error GoTo Failed
+
+        Dim strClass As String
+        strClass = "#32770"
+        Dim strCaption As String
+        strCaption = "WatchdogGuardTests fixture"
+
+        Dim hDlg As LongPtr
+        hDlg = CreateWindowEx(0, StrPtr(strClass), StrPtr(strCaption), WS_OVERLAPPED, _
+                              0, 0, 100, 100, 0, 0, 0, 0)
+        If hDlg = 0 Then Return 0
+
+        Dim strStatic As String
+        strStatic = "STATIC"
+        Dim strButton As String
+        strButton = "BUTTON"
+        Dim strBlank As String
+        strBlank = ""
+
+        Dim varIds As Variant
+        varIds = Split(idCsv, ",")
+
+        Dim i As Long
+        For i = 0 To UBound(varIds)
+            Dim lngId As Long
+            lngId = CLng(varIds(i))
+
+            ' The message control carries the text; everything else is a button.
+            ' Which control id means "message" differs per dialog, so the caller
+            ' passes the text and the id list, and 65535/4803 get it.
+            If lngId = 65535 Or lngId = 4803 Then
+                CreateWindowEx(0, StrPtr(strStatic), StrPtr(messageText), WS_CHILD, _
+                               0, 0, 10, 10, hDlg, CLngPtr(lngId), 0, 0)
+            Else
+                CreateWindowEx(0, StrPtr(strButton), StrPtr(strBlank), WS_CHILD, _
+                               0, 0, 10, 10, hDlg, CLngPtr(lngId), 0, 0)
+            End If
+        Next i
+
+        Return hDlg
+
+    Failed:
+        Return 0
+    End Function
+
+    Public Function RunAll() As String
+        Reset()
+
+        Dim lngOwnPid As Long
+        lngOwnPid = GetCurrentProcessId()
+
+        ' A message-only window of this process: a real window with a real
+        ' owner, which is all Arm needs to resolve a process id.
+        Dim strStaticClass As String
+        strStaticClass = "STATIC"
+        Dim strAnchorName As String
+        strAnchorName = "WatchdogGuardTests anchor"
+
+        Dim hOwn As LongPtr
+        hOwn = CreateWindowEx(0, StrPtr(strStaticClass), StrPtr(strAnchorName), 0, _
+                              0, 0, 0, 0, HWND_MESSAGE, 0, 0, 0)
+
+        ' Asserted, never assumed. If this fails every assertion below would arm
+        ' against a null handle and report failures that blame the code under
+        ' test for the fixture not existing.
+        Check "Fixture_AnchorWindowCreated", hOwn <> 0
+
+        ' ===================================================================
+        ' ARM AND DISARM
+        ' ===================================================================
+        Dim strReason As String
+
+        Check "Arm_RejectsNullHandle", _
+            Not WatchdogGuard.Arm(0, strReason)
+        Check "Arm_NullHandleSaysWhy", Len(strReason) > 0
+        Check "Arm_NotArmedAfterRejection", Not WatchdogGuard.IsArmed()
+
+        Check "Arm_Succeeds", WatchdogGuard.Arm(hOwn, strReason)
+        Check "Arm_IsArmedAfterwards", WatchdogGuard.IsArmed()
+        CheckEqLong "Arm_ResolvedOurProcessId", lngOwnPid, WatchdogGuard.TargetPid()
+
+        ' A second arm must be refused rather than silently accepted: the two
+        ' would share one set of observations, and the first caller's record
+        ' would be overwritten by the second's.
+        Check "Arm_SecondArmRefused", _
+            Not WatchdogGuard.Arm(hOwn, strReason)
+        Check "Arm_SecondArmSaysWhy", InStr(1, strReason, "already armed") > 0
+
+        WatchdogGuard.Disarm()
+        Check "Disarm_ClearsArmedState", Not WatchdogGuard.IsArmed()
+
+        ' Disarm runs on the way out of a FAILED call too, so calling it when
+        ' not armed must be harmless rather than an error.
+        WatchdogGuard.Disarm()
+        Check "Disarm_IsIdempotent", Not WatchdogGuard.IsArmed()
+
+        ' Observing while disarmed must do nothing at all. This is the guard
+        ' against a stale observer thread still polling after its call returned
+        ' and dismissing a dialog that belongs to the NEXT operation.
+        Check "Observe_WhileDisarmed_DoesNothing", Not WatchdogGuard.ObserveOnce()
+
+        ' ===================================================================
+        ' A RECOGNISED DIALOG: recorded, then acted on
+        ' ===================================================================
+        Dim hMsgBox As LongPtr
+        hMsgBox = CreateDialogWith("2,65535", "fixture probe message")
+        Check "Fixture_MessageBoxCreated", hMsgBox <> 0
+
+        If hMsgBox <> 0 Then
+            ' auto_dismiss explicitly: these assertions are about what the
+            ' guard DOES to a dialog, and the default no longer does anything.
+            ' A test of intervention has to ask for intervention.
+            WatchdogGuard.Arm(hOwn, strReason, RemedyPolicy.MODE_AUTO_DISMISS)
+
+            Check "Observe_DetectedTheDialog", WatchdogGuard.ObserveOnce()
+            CheckEqLong "Observe_CountedOneObservation", 1, WatchdogGuard.ObservedCount()
+
+            Dim strRecord As String
+            strRecord = WatchdogGuard.ObservationsJson()
+
+            ' The record must name what it saw. A report saying only "recovered
+            ' from a dialog" is barely worth producing.
+            Check "Record_NamesTheDialogKind", _
+                InStr(1, strRecord, DialogPolicy.KIND_MESSAGE_BOX) > 0
+            Check "Record_CarriesTheControlIds", InStr(1, strRecord, "65535") > 0
+            Check "Record_NamesTheControlActivated", _
+                InStr(1, strRecord, """control_activated"":2") > 0
+
+            ' THE ASSERTION THIS SUITE EXISTS FOR. The message text lives in a
+            ' control that stops existing the moment the dialog closes, so a
+            ' record assembled after dismissal can say what was dismissed but
+            ' never what it said. Capturing before acting is the only way, and
+            ' this is what proves the order was right.
+            Check "Record_CapturedMessageTextBeforeDismissal", _
+                InStr(1, strRecord, "fixture probe message") > 0
+
+            ' WHAT THIS FIXTURE CAN AND CANNOT PROVE. It is a bare #32770 window
+            ' with no dialog procedure behind it, so a WM_COMMAND naming its OK
+            ' button is received and nothing acts on it -- the window never
+            ' closes. That is not a defect in the guard: against a real MsgBox
+            ' the same code dismisses on the first attempt, which the live probe
+            ' demonstrates. It does mean dismissal CANNOT be asserted here, and
+            ' the assertions below are about the undismissable case instead.
+            CheckEqLong "Undismissable_NothingWasDismissed", 0, WatchdogGuard.DismissedCount()
+            CheckEq "Undismissable_OutcomeIsUnrecoverable", _
+                WatchdogGuard.GUARD_UNRECOVERABLE, WatchdogGuard.Outcome()
+
+            ' Continued polling must not change a settled outcome. The observer
+            ' thread keeps calling ObserveOnce until its guarded call returns,
+            ' and a live run proved that matters: the deadline was keyed on
+            ' "have I ever seen a dialog", the observed counter never falls, and
+            ' five seconds after a SUCCESSFUL dismissal the thread overwrote
+            ' "recovered" with "unrecoverable" -- reporting dismissed_count 1
+            ' beside outcome unrecoverable, which is contradictory on its face.
+            ' The deadline is now keyed on observed > dismissed, an UNRESOLVED
+            ' dialog. This asserts the stability half of that fix; the recovered
+            ' half is only observable against a dialog that can actually close,
+            ' and lives in the live probe.
+            Dim strOutcomeBefore As String
+            strOutcomeBefore = WatchdogGuard.Outcome()
+            Dim lngObservedBefore As Long
+            lngObservedBefore = WatchdogGuard.ObservedCount()
+
+            WatchdogGuard.ObserveOnce()
+            WatchdogGuard.ObserveOnce()
+
+            CheckEq "Settled_OutcomeSurvivesFurtherPolling", _
+                strOutcomeBefore, WatchdogGuard.Outcome()
+            Check "Settled_KeepsObservingWhileDialogRemains", _
+                WatchdogGuard.ObservedCount() > lngObservedBefore
+
+            WatchdogGuard.Disarm()
+            DestroyWindow(hMsgBox)
+        End If
+
+        ' ===================================================================
+        ' AN UNRECOGNISED DIALOG: the loud, terminal path
+        ' ===================================================================
+        Dim hStrange As LongPtr
+        hStrange = CreateDialogWith("7,8,9", "a dialog nobody catalogued")
+        Check "Fixture_UnknownDialogCreated", hStrange <> 0
+
+        If hStrange <> 0 Then
+            ' auto_dismiss: the point of this case is that the guard REFUSES
+            ' to act even when asked, because the dialog is unidentifiable.
+            ' Under observe mode it would decline for an entirely different
+            ' reason and prove nothing about that rule.
+            WatchdogGuard.Arm(hOwn, strReason, RemedyPolicy.MODE_AUTO_DISMISS)
+
+            Check "Unrecognised_WasDetected", WatchdogGuard.ObserveOnce()
+            CheckEq "Unrecognised_OutcomeIsUnrecoverable", _
+                WatchdogGuard.GUARD_UNRECOVERABLE, WatchdogGuard.Outcome()
+
+            ' Nothing may have been dismissed. Acting on a dialog we cannot
+            ' identify is how a watchdog presses a button that destroys state.
+            CheckEqLong "Unrecognised_NothingWasDismissed", 0, WatchdogGuard.DismissedCount()
+
+            ' And the dump must be there, because it is the only thing that
+            ' makes an unrecognised dialog diagnosable rather than a mystery.
+            Dim strDump As String
+            strDump = WatchdogGuard.LastDumpJson()
+            Check "Unrecognised_EmitsTheWindowDump", strDump <> "null" And Len(strDump) > 2
+            Check "Unrecognised_DumpNamesTheDialogClass", InStr(1, strDump, "#32770") > 0
+            Check "Unrecognised_DumpCarriesControlIds", InStr(1, strDump, "7") > 0
+
+            ' The record still names it, even though nothing was activated --
+            ' "I saw this and did not act" is the report.
+            Check "Unrecognised_RecordedAnyway", _
+                InStr(1, WatchdogGuard.ObservationsJson(), DialogPolicy.KIND_UNRECOGNISED) > 0
+
+            WatchdogGuard.Disarm()
+            DestroyWindow(hStrange)
+        End If
+
+        ' ===================================================================
+        ' OBSERVE MODE: THE DEFAULT, AND IT TAKES NO ACTION
+        '
+        ' The same fixture the dismissal case uses, armed WITHOUT asking for
+        ' intervention. Everything about detection must be identical; the only
+        ' difference permitted is that nothing is pressed.
+        '
+        ' These assertions are paired deliberately: "did not dismiss" on its
+        ' own is satisfied by a guard that never saw the dialog at all, which
+        ' would be a broken detector reading as a working default. So each
+        ' negative sits beside the positive that proves the dialog WAS found.
+        ' ===================================================================
+        Dim hObserve As LongPtr
+        hObserve = CreateDialogWith("2,65535", "observe mode leaves me alone")
+        Check "Fixture_ObserveDialogCreated", hObserve <> 0
+
+        If hObserve <> 0 Then
+            ' No mode argument: this is what a caller who says nothing gets.
+            WatchdogGuard.Arm(hOwn, strReason)
+
+            CheckEq "ObserveMode_IsTheDefault", _
+                RemedyPolicy.MODE_OBSERVE, WatchdogGuard.Mode()
+
+            ' THE POSITIVE HALF. Detection is unchanged -- observe mode is a
+            ' stopping point, not a blindfold.
+            Check "ObserveMode_StillDetects", WatchdogGuard.ObserveOnce()
+            CheckEqLong "ObserveMode_CountedTheObservation", 1, WatchdogGuard.ObservedCount()
+
+            ' The record is written BEFORE the fork, so it must be complete --
+            ' including the message text, which is the whole reason recording
+            ' happens before anything is dismissed.
+            Check "ObserveMode_RecordedWhatItSaw", _
+                InStr(1, WatchdogGuard.ObservationsJson(), DialogPolicy.KIND_MESSAGE_BOX) > 0
+
+            ' THE NEGATIVE HALF. Nothing was pressed.
+            CheckEqLong "ObserveMode_DismissedNothing", 0, WatchdogGuard.DismissedCount()
+
+            ' And the dialog is still there. This is the assertion that makes
+            ' the claim real rather than bookkeeping: a counter can say zero
+            ' while a window was closed by some other path.
+            Check "ObserveMode_LeftTheDialogUp", IsWindow(hObserve) <> 0
+
+            ' OBSERVED, not CLEAN. "Nothing was wrong" and "something was wrong
+            ' and I was told not to touch it" leave the session in completely
+            ' different states, and a caller needs to know which happened
+            ' before deciding whether to send a remedy.
+            CheckEq "ObserveMode_OutcomeIsObserved", _
+                WatchdogGuard.GUARD_OBSERVED, WatchdogGuard.Outcome()
+
+            WatchdogGuard.Disarm()
+            DestroyWindow(hObserve)
+        End If
+
+        ' ===================================================================
+        ' THE MODE IS VALIDATED, NOT COERCED
+        '
+        ' An unrecognised mode is refused. Silently falling back to observe
+        ' would mean a typo -- "auto-dismiss" for "auto_dismiss" -- produced
+        ' the safe behaviour while the caller believed they had opted in, and
+        ' they would learn otherwise from a session that stayed blocked.
+        ' ===================================================================
+        Check "Mode_UnknownIsRefused", _
+            Not WatchdogGuard.Arm(hOwn, strReason, "auto-dismiss")
+        Check "Mode_UnknownSaysWhy", InStr(1, strReason, "unknown intervention mode") > 0
+        Check "Mode_NotArmedAfterRefusal", Not WatchdogGuard.IsArmed()
+
+        ' An empty mode is the one case that DOES fall back, because an
+        ' unsupplied argument and an empty string are the same thing to a
+        ' caller building one dynamically.
+        Check "Mode_EmptyFallsBackToObserve", WatchdogGuard.Arm(hOwn, strReason, "")
+        CheckEq "Mode_EmptyBecameObserve", RemedyPolicy.MODE_OBSERVE, WatchdogGuard.Mode()
+        WatchdogGuard.Disarm()
+
+        ' ===================================================================
+        ' A CLEAN RUN: nothing on screen, nothing recorded, nothing claimed
+        ' ===================================================================
+        WatchdogGuard.Arm(hOwn, strReason)
+        Check "Clean_ObserveFindsNothing", Not WatchdogGuard.ObserveOnce()
+        CheckEqLong "Clean_NothingObserved", 0, WatchdogGuard.ObservedCount()
+        CheckEq "Clean_OutcomeIsClean", WatchdogGuard.GUARD_CLEAN, WatchdogGuard.Outcome()
+        CheckEq "Clean_RecordIsEmpty", "[]", WatchdogGuard.ObservationsJson()
+        CheckEq "Clean_NoDumpProduced", "null", WatchdogGuard.LastDumpJson()
+        WatchdogGuard.Disarm()
+
+        ' ===================================================================
+        ' ARMING RESETS THE RECORD
+        '
+        ' Two guarded calls in sequence must not share observations. Without
+        ' this, a second call inherits the first's record and reports a dialog
+        ' that was dismissed before it started.
+        ' ===================================================================
+        Dim hSecond As LongPtr
+        hSecond = CreateDialogWith("2,65535", "first call's dialog")
+        ' Named like the other fixtures above: without it, a fixture that failed
+        ' to appear would silently drop the four Rearm_ checks below, and a test
+        ' that is missing looks exactly like one that never existed.
+        Check "Fixture_SecondDialogCreated", hSecond <> 0
+        If hSecond <> 0 Then
+            WatchdogGuard.Arm(hOwn, strReason)
+            WatchdogGuard.ObserveOnce()
+            WatchdogGuard.Disarm()
+            DestroyWindow(hSecond)
+
+            WatchdogGuard.Arm(hOwn, strReason)
+            CheckEqLong "Rearm_ObservationCountReset", 0, WatchdogGuard.ObservedCount()
+            CheckEq "Rearm_RecordReset", "[]", WatchdogGuard.ObservationsJson()
+            CheckEq "Rearm_OutcomeReset", WatchdogGuard.GUARD_CLEAN, WatchdogGuard.Outcome()
+            CheckEq "Rearm_DumpReset", "null", WatchdogGuard.LastDumpJson()
+            WatchdogGuard.Disarm()
+        End If
+
+        ' ===================================================================
+        ' The watchdog must never have raised UI of its own.
+        ' ===================================================================
+        Check "NoDialogCreated", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+        Check "DialogProbe_ActuallyEnumerated", WindowProbe.LastEnumerationVisited() > 0
+
+        If hOwn <> 0 Then DestroyWindow(hOwn)
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

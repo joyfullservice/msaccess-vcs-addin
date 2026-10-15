@@ -1,0 +1,275 @@
+Module InstallFlowTests
+
+    ' ===========================================================================
+    ' Tests for the install, rebuild and uninstall flow's decisions, and for the
+    ' progress dialog's logic that can be judged without a window.
+    '
+    ' WHAT IS TESTED HERE AND WHAT IS NOT. Everything below is a decision made
+    ' from plain values: which steps a job shows, what each says, how far the bar
+    ' is, whether a failed or cancelled job may offer to restore the previous
+    ' version, where the backup goes, whether the theme is dark, that Cancel can
+    ' only be requested once, what an install request must carry, and which files
+    ' an uninstall removes. The window itself -- that it stays responsive, lands in
+    ' front and follows the theme -- is measured live (a probe of the window, and the
+    ' install-dialog probe), because no suite can judge a window from inside.
+    ' ===========================================================================
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String   ' JSON-string array elements, comma-separated
+
+    Private Sub Reset()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Public Function RunAll() As String
+        Reset()
+
+        StepTests()
+        CaptionTests()
+        PercentTests()
+        RestoreOfferTests()
+        BackupTests()
+        ThemeTests()
+        CancelTests()
+        RequestTests()
+        UninstallFileTests()
+
+        Return "{""tests_run"":" & CStr(totalRun) & ",""tests_passed"":" & CStr(totalPassed) & _
+               ",""failures"":[" & failures & "]}"
+    End Function
+
+    ' == the steps each job shows =============================================
+    '
+    ' The same routine serves the Install button and the rebuild, so the two
+    ' differ only where the work differs: the rebuild builds and compiles first.
+    ' "Open after install" adds the last step; the rebuild's caller always asks
+    ' for it, but the routine itself honours whatever it is given.
+    Private Sub StepTests()
+        CheckEq "Steps_Install", "close,install,verify", _
+            InstallFlow.StepsFor(InstallFlow.KIND_INSTALL, False)
+        CheckEq "Steps_InstallThenOpen", "close,install,verify,open", _
+            InstallFlow.StepsFor(InstallFlow.KIND_INSTALL, True)
+        CheckEq "Steps_RebuildThenOpen", "close,build,compile,install,verify,open", _
+            InstallFlow.StepsFor(InstallFlow.KIND_REBUILD, True)
+        CheckEq "Steps_RebuildWithoutOpen", "close,build,compile,install,verify", _
+            InstallFlow.StepsFor(InstallFlow.KIND_REBUILD, False)
+
+        ' Uninstall has nothing to open afterwards, whatever is asked.
+        CheckEq "Steps_Uninstall", "close,remove", _
+            InstallFlow.StepsFor(InstallFlow.KIND_UNINSTALL, False)
+        CheckEq "Steps_UninstallIgnoresOpen", "close,remove", _
+            InstallFlow.StepsFor(InstallFlow.KIND_UNINSTALL, True)
+
+        ' An unknown kind names no steps rather than guessing at some.
+        CheckEq "Steps_UnknownKind", "", InstallFlow.StepsFor("defragment", False)
+    End Sub
+
+    ' == what each step says ==================================================
+    Private Sub CaptionTests()
+        Dim ids() As String = Split("close,build,compile,install,verify,open,remove", ",")
+        Dim seen As String
+        Dim i As Long
+        For i = 0 To UBound(ids)
+            Dim strCaption As String
+            strCaption = InstallFlow.StepCaption(ids(i))
+            Check "Caption_Present_" & ids(i), Len(strCaption) > 0
+            ' Two steps reading the same would make the dialog lie about where
+            ' it is.
+            Check "Caption_Distinct_" & ids(i), _
+                Len(strCaption) > 0 And InStr(1, seen, "|" & strCaption & "|", vbBinaryCompare) = 0
+            seen = seen & "|" & strCaption & "|"
+        Next
+
+        ' The reopen waits on the user: the trust prompt is theirs to answer, and
+        ' the dialog must say so or it looks hung.
+        Check "Caption_OpenTellsTheUserToEnable", _
+            InStr(1, InstallFlow.StepCaption(InstallFlow.STEP_OPEN), "Enable Content", vbTextCompare) > 0
+
+        CheckEq "Caption_UnknownStep", "", InstallFlow.StepCaption("defragment")
+    End Sub
+
+    ' == the bar ==============================================================
+    '
+    ' The position at the START of a step, so the bar never claims a step is
+    ' done before it is. One past the last step is "done", which is 100.
+    Private Sub PercentTests()
+        CheckEq "Percent_FirstStepStartsAtZero", "0", CStr(InstallFlow.StepPercent(1, 4))
+        CheckEq "Percent_SecondOfFour", "25", CStr(InstallFlow.StepPercent(2, 4))
+        CheckEq "Percent_LastOfFour", "75", CStr(InstallFlow.StepPercent(4, 4))
+        CheckEq "Percent_DoneIsFull", "100", CStr(InstallFlow.StepPercent(5, 4))
+        CheckEq "Percent_ThirdOfSix", "33", CStr(InstallFlow.StepPercent(3, 6))
+        ' Out of range in either direction is clamped, never a raise.
+        CheckEq "Percent_ZeroIndexClamped", "0", CStr(InstallFlow.StepPercent(0, 4))
+        CheckEq "Percent_NoStepsIsZero", "0", CStr(InstallFlow.StepPercent(1, 0))
+        CheckEq "Percent_PastDoneClamped", "100", CStr(InstallFlow.StepPercent(9, 4))
+    End Sub
+
+    ' == when a cancelled or failed job may offer to restore ==================
+    '
+    ' KEYED ON "INSTALL ATTEMPTED", NOT "INSTALL PROVEN". The installer deletes
+    ' the installed add-in before copying, so a failed install can leave nothing
+    ' at all -- which is when a restore is most needed. Before the install step
+    ' nothing installed has been touched, so there is nothing to restore.
+    Private Sub RestoreOfferTests()
+        CheckEq "Offer_BeforeInstall_None", InstallFlow.ENDING_NONE, _
+            InstallFlow.RestoreOffer(False, "")
+        CheckEq "Offer_AfterInstallStarted_Restore", InstallFlow.ENDING_OFFER_RESTORE, _
+            InstallFlow.RestoreOffer(True, "")
+        CheckEq "Offer_AfterInstallButNotRestorable_KeepOnly", InstallFlow.ENDING_KEEP_ONLY, _
+            InstallFlow.RestoreOffer(True, "the previous version was compiled")
+        CheckEq "Offer_BeforeInstallEvenIfNotRestorable_None", InstallFlow.ENDING_NONE, _
+            InstallFlow.RestoreOffer(False, "the previous version was compiled")
+
+        ' The three endings are distinct values, or the dialog cannot tell them
+        ' apart.
+        Check "Offer_EndingsDistinct", _
+            InstallFlow.ENDING_NONE <> InstallFlow.ENDING_OFFER_RESTORE And _
+            InstallFlow.ENDING_OFFER_RESTORE <> InstallFlow.ENDING_KEEP_ONLY And _
+            InstallFlow.ENDING_NONE <> InstallFlow.ENDING_KEEP_ONLY
+
+        ' A previous version that cannot install itself: 438 (no such method)
+        ' and 2517 (no such procedure) both mean "no InstallHeadless", which is
+        ' every version from before InstallHeadless existed. Anything else is a real failure.
+        Check "MissingInstaller_438", InstallFlow.IsMissingInstaller(438)
+        Check "MissingInstaller_2517", InstallFlow.IsMissingInstaller(2517)
+        Check "MissingInstaller_NotZero", Not InstallFlow.IsMissingInstaller(0)
+        Check "MissingInstaller_NotOther", Not InstallFlow.IsMissingInstaller(5)
+    End Sub
+
+    ' == where the backup goes, and when it can be restored ==================
+    Private Sub BackupTests()
+        ' The file keeps its name -- the installer refuses any other.
+        CheckEq "Backup_KeepsTheName", "C:\inst\backup\Version Control.accda", _
+            InstallFlow.BackupPathFor("C:\inst\backup", "C:\inst\Version Control.accda")
+        CheckEq "Backup_TrailingSeparatorTolerated", "C:\inst\backup\Version Control.accda", _
+            InstallFlow.BackupPathFor("C:\inst\backup\", "C:\inst\Version Control.accda")
+        ' Never the install folder itself: the installer refuses to install a
+        ' file over itself, so a backup there could never be restored.
+        CheckEq "Backup_RefusesTheInstallFolder", "", _
+            InstallFlow.BackupPathFor("C:\inst", "C:\inst\Version Control.accda")
+        CheckEq "Backup_RefusesEmptyFolder", "", _
+            InstallFlow.BackupPathFor("", "C:\inst\Version Control.accda")
+        CheckEq "Backup_RefusesEmptyInstalled", "", _
+            InstallFlow.BackupPathFor("C:\inst\backup", "")
+
+        ' Restorable: "" means yes, anything else is the reason why not.
+        CheckEq "Restorable_Accda", "", _
+            InstallFlow.RestoreBlockedReason("C:\inst\backup\Version Control.accda")
+        Check "Restorable_NoBackup", _
+            Len(InstallFlow.RestoreBlockedReason("")) > 0
+        Check "Restorable_CompiledSaysSo", _
+            InStr(1, InstallFlow.RestoreBlockedReason("C:\inst\backup\Version Control.accde"), _
+                "compiled", vbTextCompare) > 0
+        Check "Restorable_WrongName", _
+            Len(InstallFlow.RestoreBlockedReason("C:\inst\backup\Something Else.accda")) > 0
+    End Sub
+
+    ' == the Windows app theme ================================================
+    '
+    ' AppsUseLightTheme: 0 is dark, 1 is light. A missing value is LIGHT -- it is
+    ' what Windows itself assumes, and older builds have no such value.
+    Private Sub ThemeTests()
+        Check "Theme_ZeroIsDark", ProgressDialog.IsDarkTheme(True, 0)
+        Check "Theme_OneIsLight", Not ProgressDialog.IsDarkTheme(True, 1)
+        Check "Theme_MissingIsLight", Not ProgressDialog.IsDarkTheme(False, 0)
+    End Sub
+
+    ' == Cancel can be requested once =========================================
+    '
+    ' It writes the job's existing cancel marker. The button is
+    ' disabled after one click; this is the logic under it, so a second request
+    ' -- a double click, a message that arrives twice -- is a no-op.
+    Private Sub CancelTests()
+        Dim resultPath As String
+        resultPath = Environ("TEMP") & "\installflow-" & CStr(CLng(Timer * 1000)) & ".result"
+        Dim markerPath As String
+        markerPath = JobContract.CancelMarkerPath(resultPath)
+        JobHelpers.DeleteQuietly markerPath
+
+        Check "Cancel_FirstRequestTakes", ProgressDialog.RequestCancelOnce(resultPath)
+        Check "Cancel_WritesTheJobsMarker", JobHelpers.FileIsPresent(markerPath)
+        Check "Cancel_SecondRequestIsNoOp", Not ProgressDialog.RequestCancelOnce(resultPath)
+        Check "Cancel_RefusesEmptyPath", Not ProgressDialog.RequestCancelOnce("")
+
+        JobHelpers.DeleteQuietly markerPath
+    End Sub
+
+    ' == what an install request must carry ===================================
+    Private Sub RequestTests()
+        Const GOOD As String = _
+            "{""job_type"":""install_addin""," & _
+            """payload"":""C:\\src\\Version Control.accda""," & _
+            """verify_path"":""C:\\inst\\Version Control.accda""," & _
+            """open_after_install"":true}"
+        CheckEq "Request_Good", "", InstallAddinJob.ValidateRequest(GOOD)
+
+        Check "Request_NoPayload", Len(InstallAddinJob.ValidateRequest( _
+            "{""job_type"":""install_addin"",""verify_path"":""C:\\inst\\Version Control.accda""}")) > 0
+        Check "Request_NoVerifyPath", Len(InstallAddinJob.ValidateRequest( _
+            "{""job_type"":""install_addin"",""payload"":""C:\\src\\Version Control.accda""}")) > 0
+        ' Only an add-in installs itself; any other file is refused before the
+        ' caller's session is closed.
+        Check "Request_NotAnAddIn", Len(InstallAddinJob.ValidateRequest( _
+            "{""job_type"":""install_addin"",""payload"":""C:\\src\\notes.txt""," & _
+            """verify_path"":""C:\\inst\\Version Control.accda""}")) > 0
+
+        ' THE WIRING. A job type the dispatcher does not know is reported as
+        ' "unrecognised" -- so a refusal that names the request's problem instead
+        ' proves install_addin reached its own job.
+        Dim strDispatched As String
+        strDispatched = CommandDispatch.Dispatch("{""job_type"":""install_addin""}")
+        Check "Request_IsDispatched", _
+            InStr(1, strDispatched, "unrecognised job_type", vbTextCompare) = 0 And _
+            InStr(1, strDispatched, """success"":false", vbTextCompare) > 0
+    End Sub
+
+    ' == what an uninstall removes ============================================
+    '
+    ' The worker runs staged for an uninstall, so the INSTALLED worker is
+    ' an ordinary file it can delete -- both builds, since Office may have
+    ' changed bitness. The lock file comes before the add-in, as it always has.
+    Private Sub UninstallFileTests()
+        Dim strFiles As String
+        strFiles = "|" & UninstallJob.FilesToRemove("C:\inst\Version Control.accda") & "|"
+        Check "Uninstall_LockFile", InStr(1, strFiles, "|C:\inst\Version Control.laccdb|", vbTextCompare) > 0
+        Check "Uninstall_AddIn", InStr(1, strFiles, "|C:\inst\Version Control.accda|", vbTextCompare) > 0
+        Check "Uninstall_Worker32", InStr(1, strFiles, "|C:\inst\MSAccessVCSWorker_win32.exe|", vbTextCompare) > 0
+        Check "Uninstall_Worker64", InStr(1, strFiles, "|C:\inst\MSAccessVCSWorker_win64.exe|", vbTextCompare) > 0
+        Check "Uninstall_LockBeforeAddIn", _
+            InStr(1, strFiles, "Version Control.laccdb", vbTextCompare) > 0 And _
+            InStr(1, strFiles, "Version Control.laccdb", vbTextCompare) < _
+            InStr(1, strFiles, "Version Control.accda", vbTextCompare)
+        CheckEq "Uninstall_NotAnAddIn", "", UninstallJob.FilesToRemove("C:\inst\notes.txt")
+    End Sub
+
+End Module

@@ -1,0 +1,213 @@
+Module InstanceBindingTests
+
+    ' ===========================================================================
+    ' Tests for binding to a named Access instance.
+    '
+    ' Everything here runs WITHOUT Access. That is the point: the validation
+    ' logic and every failure path are exercised against fakes and against
+    ' windows this process already owns, so the live two-instance test stays a
+    ' separate, deliberate step rather than a prerequisite for any coverage at
+    ' all.
+    '
+    ' The failure paths matter more than the happy one. A binding that raises,
+    ' hangs, or quietly returns the wrong instance is worse than one that fails:
+    ' the wrong instance succeeds at every subsequent step, against the wrong
+    ' database, reporting nothing.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+
+    ' A window owned by this process is needed to test two things: that a valid
+    ' window with no Access behind it is refused, and that a handle yields the
+    ' pid of its owner.
+    '
+    ' It is created here rather than borrowed. The obvious candidate -- this
+    ' process's console window -- turned out to be absent when the worker runs
+    ' under a redirected or hidden host, and the tests that depended on it then
+    ' SKIPPED SILENTLY: the suite reported all-green while four assertions had
+    ' never executed. A test that quietly does not run is worse than one that
+    ' fails, because nothing distinguishes it from one that passed.
+    '
+    ' A message-only window has no environment dependence, needs no class
+    ' registration (the built-in "STATIC" class serves), and is invisible to
+    ' top-level window enumeration -- so it cannot disturb the window-count and
+    ' no-dialog assertions elsewhere in the suite.
+    Private Const HWND_MESSAGE As LongPtr = -3
+
+    Private Declare PtrSafe Function CreateWindowExW Lib "user32" _
+        (ByVal dwExStyle As Long, _
+         ByVal lpClassName As LongPtr, _
+         ByVal lpWindowName As LongPtr, _
+         ByVal dwStyle As Long, _
+         ByVal x As Long, ByVal y As Long, _
+         ByVal nWidth As Long, ByVal nHeight As Long, _
+         ByVal hWndParent As LongPtr, _
+         ByVal hMenu As LongPtr, _
+         ByVal hInstance As LongPtr, _
+         ByVal lpParam As LongPtr) As LongPtr
+
+    Private Declare PtrSafe Function DestroyWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
+
+    ' A handle value that is not a window. Large and arbitrary, so it is not
+    ' mistaken for a real one on any machine.
+    Private Const NOT_A_WINDOW As LongPtr = 987654321
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String   ' JSON-string array elements, comma-separated
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Public Function RunAll() As String
+        Reset()
+
+        Dim strError As String
+        Dim oApp     As Object
+
+        ' -- ValidateBoundInstance: the matching case ------------------------
+        Dim fakeGood As FakeAccessApp
+        Set fakeGood = New FakeAccessApp
+        fakeGood.HwndToReturn = 4242
+        Set oApp = fakeGood
+
+        strError = "unset"
+        Check "Validate_MatchingHandle_Succeeds", _
+            InstanceBinding.ValidateBoundInstance(oApp, 4242, strError)
+        CheckEq "Validate_MatchingHandle_NoError", "", strError
+
+        ' -- ValidateBoundInstance: the WRONG instance -----------------------
+        ' The important case. A bound object that responds normally but belongs
+        ' to a different instance must be rejected, not accepted for responding.
+        Dim fakeOther As FakeAccessApp
+        Set fakeOther = New FakeAccessApp
+        fakeOther.HwndToReturn = 9999
+        Set oApp = fakeOther
+
+        strError = ""
+        Check "Validate_WrongInstance_Rejected", _
+            Not InstanceBinding.ValidateBoundInstance(oApp, 4242, strError)
+        Check "Validate_WrongInstance_ReportsReason", Len(strError) > 0
+        ' Both handles must appear, or the reader cannot tell what was bound
+        ' versus what was asked for.
+        Check "Validate_WrongInstance_NamesExpected", InStr(strError, "4242") > 0
+        Check "Validate_WrongInstance_NamesActual", InStr(strError, "9999") > 0
+
+        ' -- ValidateBoundInstance: a DEAD proxy -----------------------------
+        ' Reading a property on a stale proxy raises. The error must not escape.
+        Dim fakeDead As FakeAccessApp
+        Set fakeDead = New FakeAccessApp
+        fakeDead.RaiseOnRead = True
+        Set oApp = fakeDead
+
+        strError = ""
+        Check "Validate_DeadProxy_Rejected", _
+            Not InstanceBinding.ValidateBoundInstance(oApp, 4242, strError)
+        Check "Validate_DeadProxy_ReportsReason", Len(strError) > 0
+        Check "Validate_DeadProxy_DidNotRaise", Err.Number = 0
+        Err.Clear
+
+        ' -- ValidateBoundInstance: nothing to validate ----------------------
+        Set oApp = Nothing
+        strError = ""
+        Check "Validate_Nothing_Rejected", _
+            Not InstanceBinding.ValidateBoundInstance(oApp, 4242, strError)
+        Check "Validate_Nothing_ReportsReason", Len(strError) > 0
+
+        ' -- TryBind: handles that cannot be Access --------------------------
+        ' Each must fail cleanly and promptly. None may raise, and none may hang.
+        Set oApp = Nothing
+        strError = ""
+        Check "Bind_ZeroHandle_Fails", Not InstanceBinding.TryBind(0, oApp, strError)
+        Check "Bind_ZeroHandle_ReportsReason", Len(strError) > 0
+        Check "Bind_ZeroHandle_LeavesNoObject", oApp Is Nothing
+        Check "Bind_ZeroHandle_DidNotRaise", Err.Number = 0
+        Err.Clear
+
+        Set oApp = Nothing
+        strError = ""
+        Check "Bind_InvalidHandle_Fails", Not InstanceBinding.TryBind(NOT_A_WINDOW, oApp, strError)
+        Check "Bind_InvalidHandle_ReportsReason", Len(strError) > 0
+        Check "Bind_InvalidHandle_LeavesNoObject", oApp Is Nothing
+        Check "Bind_InvalidHandle_DidNotRaise", Err.Number = 0
+        Err.Clear
+
+        ' A real window owned by this process, which is emphatically not Access.
+        ' Exercises the path where the handle IS valid but has no Access object
+        ' model behind it. Created rather than borrowed -- see the note on
+        ' HWND_MESSAGE above for why a borrowed console window was unreliable.
+        Dim hOwn As LongPtr
+        hOwn = CreateWindowExW(0, StrPtr("STATIC"), StrPtr(""), 0, _
+                               0, 0, 0, 0, HWND_MESSAGE, 0, 0, 0)
+
+        ' The window must exist, or the four assertions below would not run and
+        ' their absence would look exactly like success.
+        Check "OwnWindow_WasCreated", hOwn <> 0
+
+        Set oApp = Nothing
+        strError = ""
+        Check "Bind_NonAccessWindow_Fails", _
+            Not InstanceBinding.TryBind(hOwn, oApp, strError)
+        Check "Bind_NonAccessWindow_ReportsReason", Len(strError) > 0
+        Check "Bind_NonAccessWindow_DidNotRaise", Err.Number = 0
+        Err.Clear
+
+        ' -- ProcessIdForWindow ----------------------------------------------
+        CheckEq "Pid_ZeroHandle_IsZero", "0", CStr(InstanceBinding.ProcessIdForWindow(0))
+        CheckEq "Pid_InvalidHandle_IsZero", "0", CStr(InstanceBinding.ProcessIdForWindow(NOT_A_WINDOW))
+
+        ' The window belongs to this process, so the pid derived from its handle
+        ' must be this process. This is the property the whole token choice rests
+        ' on: one handle yields both the COM target and the process that window
+        ' enumeration must be scoped to, so the two channels cannot disagree.
+        CheckEq "Pid_OwnWindow_MatchesThisProcess", _
+            CStr(GetCurrentProcessId()), _
+            CStr(InstanceBinding.ProcessIdForWindow(hOwn))
+
+        If hOwn <> 0 Then DestroyWindow(hOwn)
+
+        ' -- Nothing here may create a window ---------------------------------
+        Check "NoDialogCreated", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

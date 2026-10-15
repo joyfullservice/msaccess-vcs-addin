@@ -1,0 +1,407 @@
+Module FakeVbe
+
+    ' ===========================================================================
+    ' Test doubles for the slice of the VBIDE object model the scratch-module
+    ' lifecycle touches: VBE -> VBProjects -> VBComponents -> CodeModule.
+    '
+    ' These exist because the lifecycle's most important guarantees are about
+    ' what it must NOT do, and absence cannot be observed against the real VBIDE
+    ' from a suite that runs with no Access present. Specifically:
+    '
+    '   - that finding the shipped module performs NO component creation, and
+    '   - that a rename failure leaves nothing behind.
+    '
+    ' Both are counted here rather than inferred. A double that merely returned
+    ' a plausible object would let those tests pass without exercising anything,
+    ' which is worse than not having them: it reports coverage that does not
+    ' exist.
+    '
+    ' The doubles are deliberately permissive about everything else. They model
+    ' the shapes this code reads and the two failures it must survive, not the
+    ' VBIDE at large.
+    ' ===========================================================================
+
+    ' What VBComponents.Add is asked to make. Real value from vbext_ComponentType;
+    ' repeated here because the suite does not reference the VBIDE type library.
+    Public Const VBEXT_CT_STDMODULE As Long = 1
+
+End Module
+
+
+' ---------------------------------------------------------------------------
+' A VBE. Owns the project collection and the ActiveVBProject the lifecycle must
+' set before it creates anything.
+' ---------------------------------------------------------------------------
+Class FakeVbeRoot
+
+    Public VBProjects As FakeVbProjects
+    ' How many times ActiveVBProject was assigned, and what it held at the
+    ' moment Add was called. Creation against an unset or wrong active project
+    ' raises a bare 440 in the real VBIDE, so the order is the thing under test,
+    ' not merely the fact of the assignment.
+    '
+    ' Modelled as a property rather than a Set method so the code under test
+    ' assigns it exactly as it assigns the real VBE's -- a fake that required a
+    ' method call would force the production code into a shape the real object
+    ' does not have, and the test would stop testing the real usage.
+    Private m_activeVBProject As Object
+
+    Public ActiveSetCount As Long
+
+    Private Sub Class_Initialize()
+        Set VBProjects = New FakeVbProjects
+    End Sub
+
+    Public Property Get ActiveVBProject() As Object
+        Return m_activeVBProject
+    End Property
+
+    Public Property Set ActiveVBProject(ByVal RHS As Object)
+        Set m_activeVBProject = RHS
+        ActiveSetCount = ActiveSetCount + 1
+    End Property
+
+End Class
+
+
+' ---------------------------------------------------------------------------
+' The project collection. Enumerable, and able to hold two projects sharing a
+' Name -- the self-hosting topology, where matching on Name silently picks the
+' wrong one and only FileName distinguishes them.
+' ---------------------------------------------------------------------------
+Class FakeVbProjects
+
+    Private m_items As Collection
+
+    Private Sub Class_Initialize()
+        Set m_items = New Collection
+    End Sub
+
+    Public Sub AddProject(ByVal proj As Object)
+        m_items.Add proj
+    End Sub
+
+    Public Property Get Count() As Long
+        Return m_items.Count
+    End Property
+
+    Public Property Get Item(ByVal index As Long) As Object
+        Return m_items(index)
+    End Property
+
+    [Enumerator]
+    Public Function NewEnum() As stdole.IUnknown
+        Return m_items.[_NewEnum]
+    End Function
+
+End Class
+
+
+' ---------------------------------------------------------------------------
+' A project. FileName is the identifying field; Name is deliberately allowed to
+' collide with another project's.
+'
+' FileNameRaises models a real behaviour worth keeping: some entries in the live
+' collection raise on FileName access rather than returning a value, so a lookup
+' that does not guard each access individually dies on an unrelated project
+' before it reaches the one it wants.
+' ---------------------------------------------------------------------------
+Class FakeVbProject
+
+    Public Name As String
+    Public FileNameValue As String
+    Public FileNameRaises As Boolean
+    Public VBComponents As FakeVbComponents
+
+    Private Sub Class_Initialize()
+        Set VBComponents = New FakeVbComponents
+    End Sub
+
+    ' Counts reads, including the ones that raise. Without this, "the search
+    ' found no match" and "no search happened" produce identical observations:
+    ' both return Nothing, and an assertion on the return value alone cannot
+    ' tell a completed search from an absent one.
+    Public FileNameReadCount As Long
+
+    Public Property Get FileName() As String
+        FileNameReadCount = FileNameReadCount + 1
+        If FileNameRaises Then Err.Raise 76, "FakeVbProject", "Path not found"
+        Return FileNameValue
+    End Property
+
+End Class
+
+
+' ---------------------------------------------------------------------------
+' The component collection. Counts Add calls, because "no component was created"
+' is the assertion the shipped-module path exists to make.
+'
+' RenameFails makes the newly-added component reject its Name assignment, which
+' is the failure that leaves an orphan behind in the real VBIDE: the component
+' is created, the rename throws, and the orphan keeps the payload procedure
+' name -- so every later invocation of that name fails with a misleading
+' "cannot find the procedure".
+' ---------------------------------------------------------------------------
+Class FakeVbComponents
+
+    Private m_items As Collection
+
+    Public AddCount    As Long
+    Public RemoveCount As Long
+    Public RenameFails As Boolean
+
+    Private Sub Class_Initialize()
+        Set m_items = New Collection
+    End Sub
+
+    Public Sub Seed(ByVal comp As Object)
+        ' Puts a component in place without counting it as a creation -- this is
+        ' how the shipped module gets there, since it arrives with the add-in
+        ' rather than being made at run time.
+        m_items.Add comp
+    End Sub
+
+    Public Property Get Count() As Long
+        Return m_items.Count
+    End Property
+
+    Public Function Add(ByVal componentType As Long) As Object
+        AddCount = AddCount + 1
+        Dim comp As FakeVbComponent
+        Set comp = New FakeVbComponent
+        comp.Name = "Module" & CStr(m_items.Count + 1)
+        comp.RejectRename = RenameFails
+        Set comp.Owner = Me
+        m_items.Add comp
+        Return comp
+    End Function
+
+    Public Sub Remove(ByVal comp As Object)
+        RemoveCount = RemoveCount + 1
+        Dim i As Long
+        For i = m_items.Count To 1 Step -1
+            If m_items(i) Is comp Then
+                m_items.Remove i
+                Exit Sub
+            End If
+        Next
+    End Sub
+
+    Public Function Exists(ByVal componentName As String) As Boolean
+        Dim c As Object
+        For Each c In m_items
+            If StrComp(c.Name, componentName, vbTextCompare) = 0 Then Return True
+        Next
+        Return False
+    End Function
+
+    [Enumerator]
+    Public Function NewEnum() As stdole.IUnknown
+        Return m_items.[_NewEnum]
+    End Function
+
+End Class
+
+
+' ---------------------------------------------------------------------------
+' A component and its code module.
+' ---------------------------------------------------------------------------
+Class FakeVbComponent
+
+    Private m_name As String
+
+    Public RejectRename As Boolean
+    Public Owner        As Object
+    Public CodeModule   As FakeCodeModule
+
+    Private Sub Class_Initialize()
+        Set CodeModule = New FakeCodeModule
+    End Sub
+
+    Public Property Get Name() As String
+        Return m_name
+    End Property
+
+    Public Property Let Name(ByVal RHS As String)
+        ' The real failure is an automation error on assignment, with the
+        ' component left in place under its generated name.
+        If RejectRename Then Err.Raise &H800A802D, "FakeVbComponent", "Automation error"
+        m_name = RHS
+    End Property
+
+End Class
+
+
+Class FakeCodeModule
+
+    Private m_lines As String
+
+    Public Property Get CountOfLines() As Long
+        If Len(m_lines) = 0 Then Return 0
+        Return UBound(Split(m_lines, vbCrLf)) + 1
+    End Property
+
+    Public Sub AddFromString(ByVal text As String)
+        If Len(m_lines) = 0 Then
+            m_lines = text
+        Else
+            m_lines = m_lines & vbCrLf & text
+        End If
+    End Sub
+
+    Public Function Lines(ByVal startLine As Long, ByVal count As Long) As String
+        Dim parts() As String
+        parts = Split(m_lines, vbCrLf)
+        Dim result As String
+        Dim i As Long
+        For i = startLine - 1 To startLine + count - 2
+            If i >= 0 AndAlso i <= UBound(parts) Then
+                If Len(result) > 0 Then result = result & vbCrLf
+                result = result & parts(i)
+            End If
+        Next
+        Return result
+    End Function
+
+    Public Function AllText() As String
+        Return m_lines
+    End Function
+
+    ' -----------------------------------------------------------------------
+    ' The write surface.
+    '
+    ' Counted, like the component operations above, because "the body was
+    ' replaced and nothing else was disturbed" is another guarantee shaped as
+    ' an absence -- and an absence is free for an implementation that does
+    ' nothing at all.
+    ' -----------------------------------------------------------------------
+    Public ReplaceLineCount As Long
+    Public DeleteLinesCount As Long
+    Public InsertLinesCount As Long
+
+    ' ProcStartLine and ProcBodyLine DIFFER HERE THE WAY THEY DIFFER IN THE
+    ' VBIDE, and that difference is the whole point of modelling both.
+    '
+    ' ProcStartLine returns the first line of the procedure's BLOCK, which
+    ' includes any blank or comment lines sitting above the signature.
+    ' ProcBodyLine returns the line of the Sub/Function statement itself.
+    '
+    ' Code that uses ProcStartLine + 1 to reach the first body line therefore
+    ' lands ON THE SIGNATURE and destroys the procedure. A fake that returned
+    ' the same value for both would let that bug pass, so these must not be
+    ' collapsed into one implementation for convenience.
+    Public Function ProcStartLine(ByVal procName As String, ByVal procKind As Long) As Long
+        Dim sig As Long
+        sig = SignatureLine(procName)
+        If sig = 0 Then Err.Raise 35, "FakeCodeModule", "Sub or Function not defined"
+
+        ' Walk back over the blank and comment lines that belong to the block.
+        Dim parts() As String
+        parts = Split(m_lines, vbCrLf)
+        Dim i As Long
+        i = sig - 1                       ' 0-based index of the signature
+        Do While i > 0
+            Dim prior As String
+            prior = Trim(parts(i - 1))
+            If Len(prior) = 0 OrElse Left(prior, 1) = "'" Then
+                i = i - 1
+            Else
+                Exit Do
+            End If
+        Loop
+        Return i + 1
+    End Function
+
+    Public Function ProcBodyLine(ByVal procName As String, ByVal procKind As Long) As Long
+        Dim sig As Long
+        sig = SignatureLine(procName)
+        If sig = 0 Then Err.Raise 35, "FakeCodeModule", "Sub or Function not defined"
+        Return sig
+    End Function
+
+    Public Function ProcCountLines(ByVal procName As String, ByVal procKind As Long) As Long
+        Dim startAt As Long
+        startAt = ProcStartLine(procName, procKind)
+        Dim parts() As String
+        parts = Split(m_lines, vbCrLf)
+        Dim i As Long
+        For i = startAt - 1 To UBound(parts)
+            If Trim(parts(i)) Like "End Sub*" OrElse Trim(parts(i)) Like "End Function*" Then
+                Return (i + 1) - startAt + 1
+            End If
+        Next
+        Return UBound(parts) + 1 - startAt + 1
+    End Function
+
+    Public Sub ReplaceLine(ByVal lineNumber As Long, ByVal text As String)
+        ReplaceLineCount = ReplaceLineCount + 1
+        Dim parts() As String
+        parts = Split(m_lines, vbCrLf)
+        If lineNumber < 1 OrElse lineNumber > UBound(parts) + 1 Then
+            Err.Raise 5, "FakeCodeModule", "Invalid procedure call or argument"
+        End If
+        parts(lineNumber - 1) = text
+        m_lines = Join(parts, vbCrLf)
+    End Sub
+
+    Public Sub DeleteLines(ByVal startLine As Long, Optional ByVal count As Long = 1)
+        DeleteLinesCount = DeleteLinesCount + 1
+        Dim parts() As String
+        parts = Split(m_lines, vbCrLf)
+        If startLine < 1 OrElse startLine > UBound(parts) + 1 Then
+            Err.Raise 5, "FakeCodeModule", "Invalid procedure call or argument"
+        End If
+        Dim kept As String
+        Dim i As Long
+        For i = 0 To UBound(parts)
+            If i < startLine - 1 OrElse i > startLine + count - 2 Then
+                If Len(kept) > 0 Then kept = kept & vbCrLf
+                kept = kept & parts(i)
+            End If
+        Next
+        m_lines = kept
+    End Sub
+
+    Public Sub InsertLines(ByVal lineNumber As Long, ByVal text As String)
+        InsertLinesCount = InsertLinesCount + 1
+        Dim parts() As String
+        parts = Split(m_lines, vbCrLf)
+        Dim rebuilt As String
+        Dim i As Long
+        For i = 0 To UBound(parts)
+            If i = lineNumber - 1 Then
+                If Len(rebuilt) > 0 Then rebuilt = rebuilt & vbCrLf
+                rebuilt = rebuilt & text
+            End If
+            If Len(rebuilt) > 0 Then rebuilt = rebuilt & vbCrLf
+            rebuilt = rebuilt & parts(i)
+        Next
+        If lineNumber > UBound(parts) + 1 Then
+            If Len(rebuilt) > 0 Then rebuilt = rebuilt & vbCrLf
+            rebuilt = rebuilt & text
+        End If
+        m_lines = rebuilt
+    End Sub
+
+    ' Seeds content without counting it as a write, so a test can establish a
+    ' starting module and still assert that the code under test wrote exactly
+    ' once.
+    Public Sub Seed(ByVal text As String)
+        m_lines = text
+    End Sub
+
+    Private Function SignatureLine(ByVal procName As String) As Long
+        Dim parts() As String
+        parts = Split(m_lines, vbCrLf)
+        Dim i As Long
+        For i = 0 To UBound(parts)
+            Dim t As String
+            t = Trim(parts(i))
+            If t Like "*Sub " & procName & "*" OrElse t Like "*Function " & procName & "*" Then
+                Return i + 1
+            End If
+        Next
+        Return 0
+    End Function
+
+End Class

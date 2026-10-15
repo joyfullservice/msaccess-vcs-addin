@@ -1,0 +1,70 @@
+Class FakeControlActivator
+
+    ' ===========================================================================
+    ' Test double for IControlActivator.
+    '
+    ' Scripts the two outcomes separately -- delivered, and closed -- because the
+    ' interesting cases for a caller are the ones where they disagree: a message
+    ' that never arrived (a wrong control ID) versus one that arrived and left
+    ' the dialog standing. A double that only offered "worked / did not work"
+    ' could not express either.
+    '
+    ' It is NOT a second implementation of the mechanism and must never be used
+    ' to conclude anything about the real one.
+    ' ===========================================================================
+
+    Implements IControlActivator
+
+    ' Scripted answer, set by the test before use.
+    Private m_delivered As Boolean
+    Private m_closed    As Boolean
+
+    ' Observations, read by the test afterwards.
+    Private m_activateCount  As Long
+    Private m_lastDialogHwnd As LongPtr
+    Private m_lastControlId  As Long
+    Private m_lastTimeoutMs  As Long
+
+    Public Sub Init(ByVal delivered As Boolean, ByVal closed As Boolean)
+        m_delivered = delivered
+        m_closed = closed
+        m_activateCount = 0
+        m_lastDialogHwnd = 0
+        m_lastControlId = 0
+        m_lastTimeoutMs = 0
+    End Sub
+
+    Public Function ActivateCount() As Long
+        Return m_activateCount
+    End Function
+
+    ' The control the double was last asked to activate. This is the assertion
+    ' that catches a caller reaching for the wrong button -- notably Debug, which
+    ' leaves the session suspended, and the affirmative button on the reset
+    ' confirmation, which destroys project state.
+    Public Function LastControlId() As Long
+        Return m_lastControlId
+    End Function
+
+    Public Function LastDialogHwnd() As LongPtr
+        Return m_lastDialogHwnd
+    End Function
+
+    Public Function LastTimeoutMs() As Long
+        Return m_lastTimeoutMs
+    End Function
+
+    Public Function Activate(ByVal dialogHwnd As LongPtr, _
+                             ByVal controlId As Long, _
+                             ByVal timeoutMs As Long) As String Implements IControlActivator.Activate
+        m_activateCount = m_activateCount + 1
+        m_lastDialogHwnd = dialogHwnd
+        m_lastControlId = controlId
+        m_lastTimeoutMs = timeoutMs
+
+        Return ErrorBoundary.Success("activate_control", _
+            JsonHelpers.JsonPair("delivered", JsonHelpers.JsonBool(m_delivered)) & "," & _
+            JsonHelpers.JsonPair("closed", JsonHelpers.JsonBool(m_closed)))
+    End Function
+
+End Class

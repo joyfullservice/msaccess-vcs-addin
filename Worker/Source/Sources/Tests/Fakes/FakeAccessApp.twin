@@ -1,0 +1,35 @@
+Class FakeAccessApp
+
+    ' ===========================================================================
+    ' Stands in for an Access Application object during tests.
+    '
+    ' It exposes only hWndAccessApp, because that is the single member instance
+    ' validation reads. That is deliberate: the validation must work against
+    ' anything presenting that property, so a fake presenting it is a faithful
+    ' stand-in rather than a convenient shortcut.
+    '
+    ' Set RaiseOnRead to simulate a DEAD PROXY. A stale COM proxy does not return
+    ' a wrong value -- it raises when touched, and the error below is the one
+    ' Windows produces when the server is gone. Validation has to survive that
+    ' without letting the error escape.
+    ' ===========================================================================
+
+    ' The handle this fake claims as its own.
+    Public HwndToReturn As LongPtr
+
+    ' When True, reading the property raises instead of returning.
+    Public RaiseOnRead As Boolean
+
+    ' RPC_E_DISCONNECTED -- "The object invoked has disconnected from its
+    ' clients." This is what reading a property on a dead proxy actually does.
+    Private Const RPC_E_DISCONNECTED As Long = -2147417848
+
+    Public Property Get hWndAccessApp() As LongPtr
+        If RaiseOnRead Then
+            Err.Raise RPC_E_DISCONNECTED, "FakeAccessApp", _
+                "The object invoked has disconnected from its clients."
+        End If
+        Return HwndToReturn
+    End Property
+
+End Class

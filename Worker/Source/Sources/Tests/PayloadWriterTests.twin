@@ -1,0 +1,289 @@
+Module PayloadWriterTests
+
+    ' ===========================================================================
+    ' Tests for building the companion's payload and writing it into
+    ' MCP_TempFunction.
+    '
+    ' Most of these need no doubles at all: generation is string-to-string, so
+    ' the rules that matter most -- the state reset before the caller's code,
+    ' the capture and clear after it, line numbering that maps back to what the
+    ' caller sent, continuations left alone -- are checked directly against the
+    ' text produced. The exact wrapper text and the numbering cases shared with
+    ' the add-in are pinned in CompanionScratchTests.
+    '
+    ' The write tests use a fake CodeModule that models ProcStartLine and
+    ' ProcBodyLine as DIFFERENT values, because that difference is the bug being
+    ' guarded against: addressing from ProcStartLine overwrites the signature.
+    ' ===========================================================================
+
+    Private Const PROC As String = "MCP_TempFunction"
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+
+    Private Sub Reset()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Private Sub CheckEqLong(ByVal testName As String, ByVal expected As Long, ByVal actual As Long)
+        TestLog.Named testName
+        CheckEq testName, CStr(expected), CStr(actual)
+    End Sub
+
+    ' Returns the 1-based index of the first line containing needle, or 0.
+    Private Function LineIndexOf(ByVal text As String, ByVal needle As String) As Long
+        Dim parts() As String
+        parts = Split(text, vbCrLf)
+        Dim i As Long
+        For i = 0 To UBound(parts)
+            If InStr(parts(i), needle) > 0 Then Return i + 1
+        Next
+        Return 0
+    End Function
+
+    ' Counts non-overlapping occurrences of a substring. Used instead of a
+    ' presence check because the defect this suite guards against produces
+    ' DUPLICATES -- and InStr is satisfied by the first one.
+    Private Function OccurrencesOf(ByVal haystack As String, ByVal needle As String) As Long
+        If Len(needle) = 0 Then Return 0
+        Dim count As Long
+        Dim pos As Long
+        pos = InStr(1, haystack, needle, vbTextCompare)
+        Do While pos > 0
+            count = count + 1
+            pos = InStr(pos + Len(needle), haystack, needle, vbTextCompare)
+        Loop
+        Return count
+    End Function
+    ' True when every line of generated VBA has an even number of quote
+    ' characters -- i.e. every string literal on it is closed.
+    '
+    ' This exists because the generated code is VBA string literals built out of
+    ' tB string literals, so the escaping is two layers deep: eight quote
+    ' characters in the source produce four in the output. Miscounting by one
+    ' produces an unterminated string, which is a compile error in the generated
+    ' module -- and a compile error there surfaces as a modal dialog at
+    ' invocation, not as a value this code can report.
+    '
+    ' Counting is mechanical and the reasoning is not, which is precisely why
+    ' this is a test rather than a careful reading.
+    Private Function QuotesBalanced(ByVal generated As String) As Boolean
+        Dim parts() As String
+        parts = Split(generated, vbCrLf)
+        Dim i As Long
+        For i = 0 To UBound(parts)
+            Dim line As String
+            line = parts(i)
+
+            ' A comment line is not compiled, so its quotes are irrelevant.
+            If Len(Trim(line)) > 0 AndAlso Left(Trim(line), 1) <> "'" Then
+                Dim count As Long
+                count = 0
+                Dim c As Long
+                For c = 1 To Len(line)
+                    If Mid(line, c, 1) = """" Then count = count + 1
+                Next
+                If (count Mod 2) <> 0 Then Return False
+            End If
+        Next
+        Return True
+    End Function
+
+    ' The companion's module as it ships: Option lines, the error state, a
+    ' comment block above the payload procedure, its shipped Empty body, and the two
+    ' procedures the write must never touch.
+    Private Function SeededModule() As FakeCodeModule
+        Dim cm As FakeCodeModule
+        Set cm = New FakeCodeModule
+        cm.Seed "Option Compare Database" & vbCrLf & _
+                "Option Explicit" & vbCrLf & _
+                "" & vbCrLf & _
+                "Private m_lngErrNumber As Long" & vbCrLf & _
+                "Private m_strErrDescription As String" & vbCrLf & _
+                "Private m_lngErrLine As Long" & vbCrLf & _
+                "" & vbCrLf & _
+                "Public Function VcsScratchPing() As String" & vbCrLf & _
+                "    VcsScratchPing = ""pong""" & vbCrLf & _
+                "End Function" & vbCrLf & _
+                "" & vbCrLf & _
+                "' A comment above the signature." & vbCrLf & _
+                "' A second one." & vbCrLf & _
+                "Public Function " & PROC & "() As Variant" & vbCrLf & _
+                "    " & PROC & " = Empty" & vbCrLf & _
+                "End Function" & vbCrLf & _
+                "" & vbCrLf & _
+                "Public Function VcsScratchError() As Variant" & vbCrLf & _
+                "    VcsScratchError = Array(m_lngErrNumber, m_strErrDescription, m_lngErrLine)" & vbCrLf & _
+                "End Function"
+        Return cm
+    End Function
+
+    Public Function RunAll() As String
+        On Error GoTo Raised
+
+        Reset()
+
+        ' == generation: the wrapper's shape ==================================
+        Dim payload As String
+        payload = PayloadWriter.BuildCompanionPayload("x = 1")
+
+        Check "Build_EmitsSignature", InStr(payload, "Public Function " & PROC & "() As Variant") = 1
+        Check "Build_EmitsErrorTrap", InStr(payload, "On Error Resume Next") > 0
+        Check "Build_CapturesErrNumber", InStr(payload, "m_lngErrNumber = Err.Number") > 0
+        Check "Build_CapturesErrDescription", InStr(payload, "m_strErrDescription = Err.Description") > 0
+        Check "Build_CapturesErl", InStr(payload, "m_lngErrLine = Erl") > 0
+        Check "Build_CarriesUserCode", InStr(payload, "1 x = 1") > 0
+        Check "Build_Closes", Right(payload, Len("End Function")) = "End Function"
+
+        ' The companion's state outlives a call: it is reset BEFORE the caller's
+        ' code, so a payload that leaves early cannot report the last error.
+        Check "Build_ResetsTheStateFirst", _
+            LineIndexOf(payload, "m_lngErrNumber = 0") > 0 And _
+            LineIndexOf(payload, "m_lngErrNumber = 0") < LineIndexOf(payload, "1 x = 1")
+
+        ' Captured AFTER the caller's code, then cleared. Without the clear the
+        ' error escapes through Application.Run and a failed dispatch looks like
+        ' a failed payload.
+        Check "Build_CapturesAfterTheCode", _
+            LineIndexOf(payload, "m_lngErrNumber = Err.Number") > LineIndexOf(payload, "1 x = 1")
+        Check "Build_ClearsErrBeforeReturning", _
+            LineIndexOf(payload, "Err.Clear") > LineIndexOf(payload, "m_lngErrLine = Erl") And _
+            LineIndexOf(payload, "Err.Clear") < LineIndexOf(payload, "End Function")
+
+        ' ONE procedure, no declarations: the companion holds the state already.
+        CheckEqLong "Build_IsOneProcedure", 1, OccurrencesOf(payload, "End Function")
+        Check "Build_DeclaresNothing", InStr(payload, "Private m_") = 0
+
+        ' A quote miscounted in the generator produces VBA that does not
+        ' compile, and the failure surfaces far from the cause.
+        Check "Build_GeneratedLinesHaveBalancedQuotes", QuotesBalanced(payload)
+
+        ' == generation: line numbering ======================================
+        Dim numbered As String
+        numbered = PayloadWriter.AddVbaLineNumbers("a = 1" & vbCrLf & "b = 2", "    ")
+        Check "Numbers_FirstLineIsOne", InStr(numbered, "1 a = 1") > 0
+        Check "Numbers_SecondLineIsTwo", InStr(numbered, "2 b = 2") > 0
+
+        Dim withGaps As String
+        withGaps = PayloadWriter.AddVbaLineNumbers("a = 1" & vbCrLf & "" & vbCrLf & "' note" & vbCrLf & "d = 4", "    ")
+        Check "Numbers_OrdinalCountsSkippedLines", InStr(withGaps, "4 d = 4") > 0
+        Check "Numbers_BlankLineNotNumbered", InStr(withGaps, "2 ") = 0
+        Check "Numbers_CommentNotNumbered", InStr(withGaps, "3 ' note") = 0
+
+        Dim continued As String
+        continued = PayloadWriter.AddVbaLineNumbers("x = 1 + _" & vbCrLf & "    2", "    ")
+        Check "Numbers_ContinuationNotNumbered", InStr(continued, "2     2") = 0
+
+        Dim preNumbered As String
+        preNumbered = PayloadWriter.AddVbaLineNumbers("100 a = 1", "    ")
+        Check "Numbers_CallerNumbersWin", InStr(preNumbered, "100 a = 1") > 0
+        Check "Numbers_CallerNumbersNotDoubled", InStr(preNumbered, "1 100") = 0
+
+        ' == the write: addressing ===========================================
+        Dim cm As FakeCodeModule
+        Set cm = SeededModule()
+
+        ' The fake models the real distinction. If these were equal the test
+        ' below could not catch the bug it exists for.
+        Check "Fake_ProcStartLineIsAboveProcBodyLine", _
+            cm.ProcStartLine(PROC, PayloadWriter.VBEXT_PK_PROC) < cm.ProcBodyLine(PROC, PayloadWriter.VBEXT_PK_PROC)
+
+        Dim comp As FakeVbComponent
+        Set comp = New FakeVbComponent
+        Set comp.CodeModule = cm
+
+        ' Nothing for the Access application: no live instance, no mode to read.
+        ' Break-mode clearing is exercised against a real instance by the live
+        ' probe, the only place the modal prompt can actually be raised.
+        Dim envelope As String
+        envelope = PayloadWriter.WritePayload(Nothing, comp, "x = 1")
+        Check "Write_ReportsSuccess", InStr(envelope, """success"":true") > 0
+
+        Check "Write_SignatureSurvives", InStr(cm.AllText(), "Public Function " & PROC & "() As Variant") > 0
+        Check "Write_BodyWasReplaced", InStr(cm.AllText(), "1 x = 1") > 0
+        Check "Write_PlaceholderIsGone", InStr(cm.AllText(), PROC & " = Empty") = 0
+        Check "Write_CommentAboveTheSignatureSurvives", InStr(cm.AllText(), "' A second one.") > 0
+        Check "Write_OptionLinesUntouched", InStr(cm.AllText(), "Option Explicit") > 0
+        Check "Write_StateUntouched", InStr(cm.AllText(), "Private m_lngErrLine As Long") > 0
+
+        ' Everything else in the companion is shipped and stays exactly once.
+        CheckEqLong "Write_PingUntouched", 1, OccurrencesOf(cm.AllText(), "Public Function VcsScratchPing()")
+        CheckEqLong "Write_ErrorAccessorUntouched", 1, OccurrencesOf(cm.AllText(), "Public Function VcsScratchError()")
+        CheckEqLong "Write_DeclaresNothingNew", 3, OccurrencesOf(cm.AllText(), "Private m_")
+
+        ' == the write is IDEMPOTENT: writing twice must not accumulate =======
+        Dim cm2 As FakeCodeModule
+        Set cm2 = SeededModule()
+        Dim comp2 As FakeVbComponent
+        Set comp2 = New FakeVbComponent
+        Set comp2.CodeModule = cm2
+        Call PayloadWriter.WritePayload(Nothing, comp2, "x = 1")
+        Dim linesAfterFirst As Long
+        linesAfterFirst = cm2.CountOfLines
+        Call PayloadWriter.WritePayload(Nothing, comp2, "x = 2")
+        CheckEqLong "Write_TwiceDoesNotGrowTheModule", linesAfterFirst, cm2.CountOfLines
+        CheckEqLong "Write_TwiceLeavesOnePayload", 1, OccurrencesOf(cm2.AllText(), "Public Function " & PROC & "()")
+        Check "Write_TwiceKeepsTheLatestBody", InStr(cm2.AllText(), "1 x = 2") > 0
+        Check "Write_TwiceDropsThePreviousBody", InStr(cm2.AllText(), "1 x = 1") = 0
+        CheckEqLong "Write_TwiceStillOnePing", 1, OccurrencesOf(cm2.AllText(), "Public Function VcsScratchPing()")
+        CheckEqLong "Write_TwiceStillOneErrorAccessor", 1, OccurrencesOf(cm2.AllText(), "Public Function VcsScratchError()")
+
+        ' == what cannot be written is reported, not raised ==================
+        Check "Write_NoComponentReported", _
+            InStr(PayloadWriter.WritePayload(Nothing, Nothing, "x = 1"), """success"":false") > 0
+        Dim cm3 As FakeCodeModule
+        Set cm3 = New FakeCodeModule
+        cm3.Seed "Option Compare Database" & vbCrLf & "Option Explicit"
+        Dim comp3 As FakeVbComponent
+        Set comp3 = New FakeVbComponent
+        Set comp3.CodeModule = cm3
+        Dim missing As String
+        missing = PayloadWriter.WritePayload(Nothing, comp3, "x = 1")
+        Check "Write_MissingProcedureReported", InStr(missing, """success"":false") > 0
+        Check "Write_MissingProcedureNamesIt", InStr(missing, PROC) > 0
+
+        Return Report()
+
+Raised:
+        Fail "RunAll raised after " & CStr(totalRun) & " test(s): " & _
+             CStr(Err.Number) & " " & Err.Description
+        Return Report()
+    End Function
+
+    Private Function Report() As String
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

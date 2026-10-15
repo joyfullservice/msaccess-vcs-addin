@@ -1,0 +1,272 @@
+Module WatchdogSeamTests
+
+    ' ===========================================================================
+    ' The watchdog's four seams -- dialog detection, control activation, mode
+    ' observation and break-mode clearing -- exercised entirely through their
+    ' test doubles.
+    '
+    ' THE POINT OF THIS SUITE IS THAT IT NEEDS NO ACCESS. Every condition the
+    ' watchdog exists to handle is expensive or destructive to produce for real:
+    ' a compile-error dialog needs a broken payload, break mode needs a session
+    ' suspended and held suspended, and a wedged instance cannot be produced on
+    ' demand at all. If those were the only way to test the logic built on these
+    ' seams, that logic would go untested. So the doubles carry the cases and
+    ' the real mechanisms are tested separately, against the real thing.
+    '
+    ' What this suite can and cannot prove: it proves the seams compose into a
+    ' detect -> activate -> confirm cycle and that the envelope each speaks is
+    ' the one the next step reads. It proves NOTHING about the Win32 or COM
+    ' mechanisms -- those do not exist yet, and WatchdogSeams reports as much.
+    ' ===========================================================================
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Private Sub CheckEqLong(ByVal testName As String, ByVal expected As Long, ByVal actual As Long)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & CStr(expected) & "] actual=[" & CStr(actual) & "]")
+        End If
+    End Sub
+
+    ' Separate from CheckEqLong so a handle is compared at its own width. Funnel
+    ' a LongPtr through a Long parameter and a handle above the 32-bit range is
+    ' truncated on the way IN to the comparison -- so two different handles can
+    ' compare equal and the assertion passes on a value it never saw.
+    Private Sub CheckEqLongPtr(ByVal testName As String, ByVal expected As LongPtr, ByVal actual As LongPtr)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & CStr(expected) & "] actual=[" & CStr(actual) & "]")
+        End If
+    End Sub
+
+    Public Function RunAll() As String
+        Reset()
+
+        ' ===================================================================
+        ' SELECTION: which implementation answers each seam is something the
+        ' running binary can be asked, not something baked into the build.
+        '
+        ' These read "Fake" today because no real mechanism exists yet. When
+        ' one lands, its expected value here changes with it -- and a seam
+        ' whose implementation shipped while this still says "Fake" fails
+        ' here, which is the whole reason the expectation is written out
+        ' longhand rather than compared against the function itself.
+        ' ===================================================================
+        CheckEq "Selection_DialogDetectorIsInspectable", "Fake", WatchdogSeams.DialogDetectorImplementation()
+        CheckEq "Selection_ControlActivatorIsInspectable", "Fake", WatchdogSeams.ControlActivatorImplementation()
+        CheckEq "Selection_ModeObserverIsInspectable", "Fake", WatchdogSeams.ModeObserverImplementation()
+        CheckEq "Selection_BreakModeClearerIsInspectable", "Fake", WatchdogSeams.BreakModeClearerImplementation()
+
+        ' ===================================================================
+        ' HAPPY PATH: the full cycle, with every step reading what the
+        ' previous step wrote.
+        ' ===================================================================
+        Dim detector As FakeDialogDetector
+        Set detector = New FakeDialogDetector
+        ' A compile-error dialog's real shape: the affirmative control is 2,
+        ' there is no control 1, and the message lives in a static.
+        detector.Init(True, "77001", "[2,9,65535]", "[""OK"",""Help"",""Compile error: Sub or Function not defined""]")
+
+        Dim strFound As String
+        strFound = detector.FindDialog(4242)
+
+        Check "Detect_Succeeded", JsonHelpers.ParseBool(strFound, "success")
+        Check "Detect_FoundTheDialog", JsonHelpers.ParseBool(strFound, "dialog_found")
+        CheckEq "Detect_ReportedTheHandle", "77001", JsonHelpers.ParseString(strFound, "hwnd")
+        CheckEq "Detect_ReportedControlIds", "[2,9,65535]", JsonHelpers.ParseRawValue(strFound, "control_ids")
+        Check "Detect_ReportedControlText", InStr(1, JsonHelpers.ParseRawValue(strFound, "control_text"), "Compile error") > 0
+
+        ' Scoping is the assertion, not a detail: with two instances running, an
+        ' enumeration that ignores the process id finds the other session's
+        ' dialogs and dismisses windows it was never asked to touch.
+        CheckEqLong "Detect_SearchedTheRequestedProcess", 4242, detector.LastProcessId()
+
+        Dim activator As FakeControlActivator
+
+        Set activator = New FakeControlActivator
+        activator.Init(True, True)
+
+        Dim strActivated As String
+        ' The handle comes from the detector's own answer, converted back from
+        ' the envelope's text to a real handle -- which is the one conversion
+        ' this design accepts, and it happens here, at the JSON boundary, rather
+        ' than being spread across every caller. If the two seams disagreed
+        ' about how a handle travels, this is the line where it would show.
+        Dim hwndFound As LongPtr
+        hwndFound = CLngPtr(JsonHelpers.ParseString(strFound, "hwnd"))
+        strActivated = activator.Activate(hwndFound, 2, 2000)
+
+        Check "Activate_Succeeded", JsonHelpers.ParseBool(strActivated, "success")
+        Check "Activate_ReportedDelivery", JsonHelpers.ParseBool(strActivated, "delivered")
+        Check "Activate_ReportedTheDialogClosed", JsonHelpers.ParseBool(strActivated, "closed")
+        CheckEqLongPtr "Activate_UsedTheDetectedHandle", 77001, activator.LastDialogHwnd()
+        CheckEqLong "Activate_UsedTheGivenControlId", 2, activator.LastControlId()
+
+        ' Clearing, then reading the mode back. The double answers break first
+        ' and running afterwards, so a caller that assumes instead of confirming
+        ' cannot pass both of the next two assertions.
+        Dim observer As FakeModeObserver
+        Set observer = New FakeModeObserver
+        observer.Init(1, "Microsoft Visual Basic for Applications - Version Control [break]")
+        observer.SetModeAfterFirstCall(0)
+
+        Dim clearer As FakeBreakModeClearer
+
+        Set clearer = New FakeBreakModeClearer
+        clearer.Init(True)
+
+        Dim strMode As String
+        strMode = observer.CurrentMode(Nothing)
+        CheckEqLong "Confirm_ObservedBreakBeforeClearing", 1, JsonHelpers.ParseLong(strMode, "mode")
+
+        Dim strCleared As String
+        strCleared = clearer.Clear(Nothing)
+        Check "Clear_Succeeded", JsonHelpers.ParseBool(strCleared, "success")
+        CheckEqLong "Clear_WasIssuedExactlyOnce", 1, clearer.ClearCount()
+
+        strMode = observer.CurrentMode(Nothing)
+        CheckEqLong "Confirm_ReadTheModeBackAfterClearing", 0, JsonHelpers.ParseLong(strMode, "mode")
+        CheckEqLong "Confirm_ModeWasObservedTwiceNotAssumed", 2, observer.CallCount()
+
+        ' ===================================================================
+        ' BOUNDARY: a detector reports window facts, never a VBA conclusion.
+        '
+        ' Asserted negatively, on the envelope itself, because the pressure to
+        ' cross this line comes later -- the moment a caller finds it awkward
+        ' to classify a dialog and it would be so convenient for the detector
+        ' to just say which one it is. The control-ID table belongs with the
+        ' consumer; a detector holding it would be judging VBA state from the
+        ' window layer, and could no longer be swapped for a different window
+        ' mechanism without carrying that judgement along.
+        ' ===================================================================
+        Check "Boundary_DetectorNamesNoDialogKind", InStr(1, strFound, "dialog_type") = 0
+        Check "Boundary_DetectorClaimsNoCompileError", InStr(1, strFound, "compile_error") = 0
+        Check "Boundary_DetectorClaimsNoBreakMode", InStr(1, strFound, "break_mode") = 0
+
+        ' ===================================================================
+        ' EDGE CASES AND FAILURES
+        ' ===================================================================
+
+        ' Nothing there is a successful observation, not an error. A watchdog
+        ' polls a healthy session far more often than a wedged one, and a
+        ' failure envelope on every quiet poll would bury the real one.
+        Dim quiet As FakeDialogDetector
+        Set quiet = New FakeDialogDetector
+        quiet.Init(False, "", "[]", "[]")
+
+        Dim strQuiet As String
+        strQuiet = quiet.FindDialog(4242)
+        Check "NoDialog_IsStillASuccessfulObservation", JsonHelpers.ParseBool(strQuiet, "success")
+        Check "NoDialog_ReportsNotFound", Not JsonHelpers.ParseBool(strQuiet, "dialog_found")
+        CheckEqLong "NoDialog_ProbeActuallyRan", 1, quiet.FindCount()
+
+        ' Undelivered and unclosed are different failures, and the seam must
+        ' keep them apart. Undelivered almost always means the control ID was
+        ' wrong for this dialog -- which retrying cannot fix, because a wrong
+        ' ID resolves to a null handle and every retry posts to the same
+        ' nothing, silently.
+        Dim undelivered As FakeControlActivator
+        Set undelivered = New FakeControlActivator
+        undelivered.Init(False, False)
+
+        Dim strUndelivered As String
+        strUndelivered = undelivered.Activate(77001, 4801, 2000)
+        Check "Undelivered_IsReportedAsNotDelivered", Not JsonHelpers.ParseBool(strUndelivered, "delivered")
+        Check "Undelivered_IsReportedAsNotClosed", Not JsonHelpers.ParseBool(strUndelivered, "closed")
+
+        Dim stuck As FakeControlActivator
+
+        Set stuck = New FakeControlActivator
+        stuck.Init(True, False)
+
+        Dim strStuck As String
+        strStuck = stuck.Activate(77001, 2, 2000)
+        Check "DeliveredButOpen_IsDistinguishableFromUndelivered", JsonHelpers.ParseBool(strStuck, "delivered")
+        Check "DeliveredButOpen_ReportsTheDialogStillOpen", Not JsonHelpers.ParseBool(strStuck, "closed")
+
+        ' A clear that fails comes back as data. Every seam here runs while
+        ' something is already wrong with the session, so a seam that raised
+        ' would replace a recoverable condition with an unrecoverable one.
+        Dim brokenClearer As FakeBreakModeClearer
+        Set brokenClearer = New FakeBreakModeClearer
+        brokenClearer.Init(False)
+
+        Dim strClearFailed As String
+        strClearFailed = brokenClearer.Clear(Nothing)
+        Check "ClearFailure_IsReportedAsData", Not JsonHelpers.ParseBool(strClearFailed, "success")
+        Check "ClearFailure_CarriesAReason", Len(JsonHelpers.ParseString(strClearFailed, "error_message")) > 0
+
+        ' The editor caption is carried for a failure dump and must never be
+        ' read for a decision: it names whichever project owns the active code
+        ' pane, so with two projects loaded a "[break]" in it cannot be
+        ' attributed to either, and its format is not stable.
+        Dim captioned As FakeModeObserver
+        Set captioned = New FakeModeObserver
+        captioned.Init(1, "Microsoft Visual Basic for Applications")
+        Dim strCaptioned As String
+        strCaptioned = captioned.CurrentMode(Nothing)
+        Check "Caption_IsCarriedForDiagnostics", Len(JsonHelpers.ParseString(strCaptioned, "vbe_caption")) > 0
+        CheckEqLong "Caption_DoesNotChangeTheModeAnswer", 1, JsonHelpers.ParseLong(strCaptioned, "mode")
+
+        ' ===================================================================
+        ' Nothing above may have raised UI. A returned failure and a failure
+        ' that popped a modal dialog both end with the caller holding an error
+        ' string; the only check that separates them is whether a window
+        ' appeared. The second assertion is what makes the first mean
+        ' anything -- a flag that starts False reports "no dialog" just as
+        ' confidently when the enumeration never ran at all.
+        ' ===================================================================
+        Check "NoDialogCreated", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+        Check "DialogProbe_ActuallyEnumerated", WindowProbe.LastEnumerationVisited() > 0
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

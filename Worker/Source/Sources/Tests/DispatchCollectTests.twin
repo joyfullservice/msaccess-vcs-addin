@@ -1,0 +1,377 @@
+Module DispatchCollectTests
+
+    ' ===========================================================================
+    ' Tests for the run_vba job's request and result (RunVbaJob) and for reading
+    ' and answering a job from its files (JobStatus).
+    '
+    ' No Access is needed for any of these, by design: the contract they pin is
+    ' the one a consumer relies on WHILE Access cannot answer. What does need a
+    ' live instance -- the payload running in the add-in, the observer writing
+    ' the status while the worker's own call is blocked, the remedy pressing a
+    ' named control -- is covered by the add-in's clsTestDispatchCollect live
+    ' tests and Worker\Tests\Invoke-DispatchCollectProbe.ps1.
+    '
+    ' Collect is tested against FIXTURE FILES written into a folder of their own:
+    ' a marker naming THIS process stands for a live worker, and one naming a
+    ' process id no process can have (not a multiple of four) for a dead one.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+
+    ' Windows process ids are multiples of four, so this one never names a process.
+    Private Const DEAD_PID As String = "999999"
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+
+    Private Sub Reset()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' Fixtures
+    ' ---------------------------------------------------------------------------
+
+    Private m_strFolder As String
+
+    Private Function FixtureFolder() As String
+        If Len(m_strFolder) = 0 Then
+            m_strFolder = Environ("TEMP") & "\vcs-dispatch-collect-" & CStr(GetCurrentProcessId()) & "-" & CStr(CLng(Timer * 1000))
+            MkDir m_strFolder
+        End If
+        Return m_strFolder
+    End Function
+
+    Private Sub WriteText(ByVal path As String, ByVal text As String)
+        Dim f As Integer
+        f = FreeFile
+        Open path For Output As #f
+        Print #f, text;
+        Close #f
+    End Sub
+
+    ' A file's text, or "" when it is not there. JobHelpers.ReadAllText raises 3002 on a
+    ' missing file, and one missing file must fail one check, not end the suite.
+    Private Function ReadIfPresent(ByVal path As String) As String
+        If Not JobHelpers.FileIsPresent(path) Then Return ""
+        Return JobHelpers.ReadAllText(path)
+    End Function
+
+    Private Sub RemoveFixtures()
+        On Error Resume Next
+        If Len(m_strFolder) = 0 Then Exit Sub
+        Kill m_strFolder & "\*.*"
+        RmDir m_strFolder
+        m_strFolder = ""
+        Err.Clear
+    End Sub
+
+    ' A job's files in the fixture folder. Empty strings leave a file out.
+    Private Function FixtureJob(ByVal jobId As String, ByVal markerPid As String, _
+                                ByVal statusJson As String, ByVal doneJson As String) As String
+        Dim strResult As String
+        strResult = FixtureFolder() & "\" & jobId & ".result"
+        WriteText strResult, ""
+        If Len(markerPid) > 0 Then WriteText strResult & ".started", markerPid
+        If Len(statusJson) > 0 Then WriteText strResult & ".status", statusJson
+        If Len(doneJson) > 0 Then WriteText strResult & ".done", doneJson
+        Return strResult
+    End Function
+
+    Private Const FOUND_MSGBOX As String = _
+        "{""dialog_found"":true,""hwnd"":""123"",""control_ids"":[65535,2],""control_text"":[""Hello there"",""OK""]}"
+
+    Private Function WedgedStatus() As String
+        Return JobStatus.StatusJson("job-w", JobStatus.STATE_WEDGED, _
+            JobStatus.DialogReport(FOUND_MSGBOX, "2026-10-12T20:00:00"))
+    End Function
+
+    Private Function FullRequest() As String
+        Return "{""job_type"":""run_vba"",""payload"":""MCP_TempFunction = 1""," & _
+               """hwnd"":""4242"",""host_path"":""C:\\db\\Host.accdb""," & _
+               """addin_path"":""C:\\Add\\Version Control.accda""," & _
+               """result_file"":""C:\\Jobs\\run_vba-1-ab.result""}"
+    End Function
+
+    Public Function RunAll() As String
+        On Error GoTo Raised
+
+        Reset()
+
+        ' == the request =====================================================
+        Dim reason As String
+        Check "Request_CompleteIsValid", RunVbaJob.ValidateRequest(FullRequest(), reason)
+        CheckEq "Request_CompleteHasNoReason", "", reason
+
+        Check "Request_NoPayloadRefused", _
+            Not RunVbaJob.ValidateRequest(Replace(FullRequest(), """MCP_TempFunction = 1""", """"""), reason)
+        Check "Request_NoPayloadNamed", InStr(reason, "payload") > 0
+        Check "Request_NoHandleRefused", _
+            Not RunVbaJob.ValidateRequest(Replace(FullRequest(), """4242""", """"""), reason)
+        Check "Request_NoHandleNamed", InStr(reason, "hwnd") > 0
+        Check "Request_NoHostRefused", _
+            Not RunVbaJob.ValidateRequest(Replace(FullRequest(), """C:\\db\\Host.accdb""", """"""), reason)
+        Check "Request_NoHostNamed", InStr(reason, "host_path") > 0
+        Check "Request_NoAddinRefused", _
+            Not RunVbaJob.ValidateRequest(Replace(FullRequest(), """C:\\Add\\Version Control.accda""", """"""), reason)
+        Check "Request_NoAddinNamed", InStr(reason, "addin_path") > 0
+        Check "Request_NoResultFileRefused", _
+            Not RunVbaJob.ValidateRequest(Replace(FullRequest(), """C:\\Jobs\\run_vba-1-ab.result""", """"""), reason)
+        Check "Request_NoResultFileNamed", InStr(reason, "result_file") > 0
+
+        ' The handle arrives as a string (the add-in writes it so) or a number.
+        Check "Handle_FromString", RunVbaJob.RequestHandle(FullRequest()) = 4242
+        Check "Handle_FromNumber", RunVbaJob.RequestHandle("{""hwnd"":5150}") = 5150
+        Check "Handle_AbsentIsZero", RunVbaJob.RequestHandle("{}") = 0
+
+        ' == the host check ===================================================
+        Check "Host_SameFileMatches", RunVbaJob.HostMatches("C:\db\Host.accdb", "C:\db\Host.accdb")
+        Check "Host_CaseIgnored", RunVbaJob.HostMatches("C:\DB\HOST.ACCDB", "c:\db\host.accdb")
+        Check "Host_DifferentFileRefused", Not RunVbaJob.HostMatches("C:\db\Other.accdb", "C:\db\Host.accdb")
+        Check "Host_NoCurrentDatabaseRefused", Not RunVbaJob.HostMatches("", "C:\db\Host.accdb")
+
+        ' == the add-in's entry point, by file ================================
+        CheckEq "Api_QualifiedByTheAddinsFile", "C:\Add\Version Control.API", _
+            RunVbaJob.ApiRunPath("C:\Add\Version Control.accda")
+        CheckEq "Api_NoFileNoPath", "", RunVbaJob.ApiRunPath("")
+
+        CheckEq "JobId_IsTheResultsName", "run_vba-1-ab", RunVbaJob.JobIdFor("C:\Jobs\run_vba-1-ab.result")
+
+        ' == the result: RunVBA's, plus the job's fields ======================
+        Dim wrapped As String
+        wrapped = RunVbaJob.WrapResult("job-1", "{""success"":true,""result"":""42"",""executedIn"":""companion"",""hostStateReset"":false}")
+        CheckEq "Wrap_AddsJobId", "job-1", JsonHelpers.ParseString(wrapped, "job_id")
+        CheckEq "Wrap_AddsJobType", "run_vba", JsonHelpers.ParseString(wrapped, "job_type")
+        Check "Wrap_KeepsSuccess", JsonHelpers.ParseBool(wrapped, "success")
+        CheckEq "Wrap_KeepsTheValue", "42", JsonHelpers.ParseString(wrapped, "result")
+        CheckEq "Wrap_KeepsWhereItRan", "companion", JsonHelpers.ParseString(wrapped, "executedIn")
+
+        ' The add-in's re-entrancy refusal is text, not JSON: another API call was
+        ' in progress. It must arrive as a refusal a consumer can read, not as a
+        ' string that fails to parse.
+        Dim refused As String
+        refused = RunVbaJob.WrapResult("job-2", "VCS_API_REFUSED: RunVBA -- another call is in progress")
+        Check "Wrap_ApiRefusalIsAFailure", Not JsonHelpers.ParseBool(refused, "success")
+        CheckEq "Wrap_ApiRefusalPattern", "api_refused", JsonHelpers.ParseString(refused, "error_pattern")
+        Check "Wrap_ApiRefusalKeepsTheText", InStr(JsonHelpers.ParseString(refused, "error"), "another call") > 0
+        CheckEq "Wrap_ApiRefusalRanNowhere", "none", JsonHelpers.ParseString(refused, "executedIn")
+        CheckEq "Wrap_ApiRefusalKeepsJobId", "job-2", JsonHelpers.ParseString(refused, "job_id")
+
+        Dim result As String
+        result = RunVbaJob.WrapResult("job-3", "")
+        CheckEq "Wrap_EmptyIsInvokeFailed", "invoke_failed", JsonHelpers.ParseString(result, "error_pattern")
+
+        ' A refusal has RunVBA's shape, so a consumer reads one contract.
+        Dim refusal As String
+        refusal = RunVbaJob.Refusal("job-4", RunVbaJob.PATTERN_HOST_CHANGED, "the host changed")
+        Check "Refusal_IsAFailure", Not JsonHelpers.ParseBool(refusal, "success")
+        CheckEq "Refusal_Pattern", "host_changed", JsonHelpers.ParseString(refusal, "error_pattern")
+        CheckEq "Refusal_Error", "the host changed", JsonHelpers.ParseString(refusal, "error")
+        CheckEq "Refusal_RanNowhere", "none", JsonHelpers.ParseString(refusal, "executedIn")
+        Check "Refusal_HostStateNotReset", InStr(refusal, """hostStateReset"":false") > 0
+        Check "Refusal_HasRoutingReason", InStr(refusal, """routingReason"":") > 0
+        CheckEq "Refusal_JobType", "run_vba", JsonHelpers.ParseString(refusal, "job_type")
+
+        ' == the job, where no Access is involved =============================
+        Dim invalid As String
+        invalid = RunVbaJob.Run("{""job_type"":""run_vba""}")
+        Check "Run_InvalidRequestRefused", Not JsonHelpers.ParseBool(invalid, "success")
+        CheckEq "Run_InvalidRequestPattern", "invalid_request", JsonHelpers.ParseString(invalid, "error_pattern")
+
+        ' A handle that names no window: nothing to bind, and nothing claims to run.
+        Dim deadResult As String
+        deadResult = FixtureFolder() & "\run_vba-dead-1.result"
+        Dim deadRequest As String
+        deadRequest = Replace(Replace(FullRequest(), """4242""", """1"""), _
+            """C:\\Jobs\\run_vba-1-ab.result""", JsonHelpers.JsonString(deadResult))
+        Dim dead As String
+        dead = RunVbaJob.Run(deadRequest)
+        Check "Run_NoWindowRefused", Not JsonHelpers.ParseBool(dead, "success")
+        CheckEq "Run_NoWindowPattern", "bind_failed", JsonHelpers.ParseString(dead, "error_pattern")
+        CheckEq "Run_NoWindowJobId", "run_vba-dead-1", JsonHelpers.ParseString(dead, "job_id")
+
+        ' The dispatcher knows the job type now.
+        Dim routed As String
+        routed = CommandDispatch.Dispatch("{""job_type"":""run_vba""}")
+        Check "Dispatch_KnowsRunVba", InStr(routed, "unrecognised job_type") = 0
+        CheckEq "Dispatch_RoutesToTheJob", "invalid_request", JsonHelpers.ParseString(routed, "error_pattern")
+
+        ' == the job's files ==================================================
+        CheckEq "Paths_Status", "C:\Jobs\a.result.status", JobStatus.StatusPathFor("C:\Jobs\a.result")
+        CheckEq "Paths_StatusOfNothing", "", JobStatus.StatusPathFor("")
+        CheckEq "Paths_Request", "C:\Jobs\a.request.json", JobStatus.RequestPathFor("C:\Jobs\a.result")
+
+        CheckEq "Resolve_ResultPathAsGiven", "C:\Jobs\a.result", JobStatus.ResolveResultPath("C:\Jobs\a.result", "C:\Other")
+        CheckEq "Resolve_BareIdInTheFolder", "C:\Jobs\run_vba-1-ab.result", JobStatus.ResolveResultPath("run_vba-1-ab", "C:\Jobs")
+        CheckEq "Resolve_EscapeRefused", "", JobStatus.ResolveResultPath("..\a", "C:\Jobs")
+        CheckEq "Resolve_DriveRefused", "", JobStatus.ResolveResultPath("C:a", "C:\Jobs")
+        CheckEq "Resolve_PathWithoutResultRefused", "", JobStatus.ResolveResultPath("C:\Jobs\a.txt", "C:\Jobs")
+        CheckEq "Resolve_NothingRefused", "", JobStatus.ResolveResultPath("", "C:\Jobs")
+
+        ' == the dialog's report ==============================================
+        ' The SAME fingerprint the remedy computes: ids sorted, so a fingerprint read
+        ' from the report is one the remedy accepts.
+        CheckEq "Fingerprint_MatchesTheRemedys", "message_box|123|2,65535", JobStatus.FingerprintOf(FOUND_MSGBOX)
+        CheckEq "Fingerprint_NoDialogIsEmpty", "", JobStatus.FingerprintOf("{""dialog_found"":false}")
+
+        CheckEq "Message_MessageBox", "Hello there", JobStatus.MessageOf("[65535,2]", "[""Hello there"",""OK""]")
+        CheckEq "Message_RuntimeError", "Division by zero", _
+            JobStatus.MessageOf("[4800,4801,4802,4902,4803]", "[""&End"",""&Debug"",""&Help"",""Run-time error '11':"",""Division by zero""]")
+        CheckEq "Message_EscapedQuotes", "say ""hi""", JobStatus.MessageOf("[2,65535]", "[""OK"",""say \""hi\""""]")
+        CheckEq "Message_NoneIsEmpty", "", JobStatus.MessageOf("[1,2]", "[""OK"",""Cancel""]")
+
+        Dim report As String
+        report = JobStatus.DialogReport(FOUND_MSGBOX, "2026-10-12T20:00:00")
+        CheckEq "Report_Kind", "message_box", JsonHelpers.ParseString(report, "kind")
+        CheckEq "Report_Fingerprint", "message_box|123|2,65535", JsonHelpers.ParseString(report, "fingerprint")
+        CheckEq "Report_Message", "Hello there", JsonHelpers.ParseString(report, "message")
+        CheckEq "Report_FirstSeen", "2026-10-12T20:00:00", JsonHelpers.ParseString(report, "first_seen_at")
+        Check "Report_HasTheControlIds", InStr(report, """control_ids"":[") > 0
+        Check "Report_HasTheControlText", InStr(report, """control_text"":[") > 0
+
+        Dim running As String
+        running = JobStatus.StatusJson("job-r", JobStatus.STATE_RUNNING, "")
+        CheckEq "Status_RunningState", "running", JsonHelpers.ParseString(running, "state")
+        Check "Status_RunningHasNoDialog", JsonHelpers.IsFieldNull(running, "dialog")
+        CheckEq "Status_JobId", "job-r", JsonHelpers.ParseString(running, "job_id")
+        Check "Status_Stamped", Len(JsonHelpers.ParseString(running, "updated_at")) > 0
+        CheckEq "Status_WedgedState", "wedged", JsonHelpers.ParseString(WedgedStatus(), "state")
+        Check "Status_WedgedCarriesTheReport", InStr(WedgedStatus(), "message_box|123|2,65535") > 0
+
+        ' Written whole or not at all: staged and renamed, nothing left behind.
+        Dim statusPath As String
+        statusPath = FixtureFolder() & "\written.result.status"
+        Check "Write_Succeeds", JobStatus.WriteStatus(statusPath, running)
+        CheckEq "Write_ContentRoundTrips", running, ReadIfPresent(statusPath)
+        Check "Write_ReplacesTheLast", JobStatus.WriteStatus(statusPath, WedgedStatus())
+        CheckEq "Write_ReplacedContent", WedgedStatus(), ReadIfPresent(statusPath)
+        Check "Write_NoStagingLeft", Len(Dir(statusPath & ".tmp")) = 0
+
+        ' == the state, from what is on disk ==================================
+        CheckEq "State_Done", "done", JobStatus.ClassifyState("{""success"":true}", True, "4", False, "")
+        CheckEq "State_NeverLaunched", "never_launched", JobStatus.ClassifyState("", False, "", False, "")
+        CheckEq "State_UnreadableMarkerIsUnknown", "unknown", JobStatus.ClassifyState("", True, "x", False, "")
+        CheckEq "State_EmptyMarkerIsUnknown", "unknown", JobStatus.ClassifyState("", True, "", False, "")
+        CheckEq "State_Died", "died", JobStatus.ClassifyState("", True, "4", False, "")
+        CheckEq "State_Wedged", "wedged", JobStatus.ClassifyState("", True, "4", True, WedgedStatus())
+        CheckEq "State_RunningByStatus", "running", JobStatus.ClassifyState("", True, "4", True, running)
+        CheckEq "State_RunningWithoutStatus", "running", JobStatus.ClassifyState("", True, "4", True, "")
+        ' A wedge reported by a worker that has since died is not a wedge.
+        CheckEq "State_DiedOverridesAStaleWedge", "died", JobStatus.ClassifyState("", True, "4", False, WedgedStatus())
+
+        Dim envDone As String
+        envDone = JobStatus.CollectEnvelope("job-d", "done", "{""success"":true,""result"":""42""}", "")
+        Check "Envelope_Succeeds", JsonHelpers.ParseBool(envDone, "success")
+        CheckEq "Envelope_State", "done", JsonHelpers.ParseString(envDone, "state")
+        CheckEq "Envelope_JobId", "job-d", JsonHelpers.ParseString(envDone, "job_id")
+        Check "Envelope_ResultNestedNotEscaped", InStr(envDone, """result"":{""success"":true") > 0
+        Dim envWedged As String
+        envWedged = JobStatus.CollectEnvelope("job-w", "wedged", "", WedgedStatus())
+        Check "Envelope_WedgedCarriesTheDialog", InStr(envWedged, """dialog"":{") > 0
+        Check "Envelope_WedgedHasNoResult", JsonHelpers.IsFieldNull(envWedged, "result")
+        Dim envRunning As String
+        envRunning = JobStatus.CollectEnvelope("job-r", "running", "", running)
+        Check "Envelope_RunningHasNoDialog", JsonHelpers.IsFieldNull(envRunning, "dialog")
+
+        ' == collect, from fixture files ======================================
+        Dim myPid As String
+        myPid = CStr(GetCurrentProcessId())
+        Dim pDone As String, pWedged As String, pDied As String, pNever As String
+        pDone = FixtureJob("run_vba-c-done", myPid, "", "{""success"":true,""result"":""7""}")
+        pWedged = FixtureJob("run_vba-c-wedged", myPid, WedgedStatus(), "")
+        pDied = FixtureJob("run_vba-c-died", DEAD_PID, WedgedStatus(), "")
+        pNever = FixtureJob("run_vba-c-never", "", "", "")
+
+        CheckEq "Collect_Done", "done", JsonHelpers.ParseString(JobStatus.Collect(pDone), "state")
+        Check "Collect_DoneCarriesTheResult", InStr(JobStatus.Collect(pDone), """result"":""7""") > 0
+        CheckEq "Collect_Wedged", "wedged", JsonHelpers.ParseString(JobStatus.Collect(pWedged), "state")
+        Check "Collect_WedgedCarriesTheFingerprint", InStr(JobStatus.Collect(pWedged), "message_box|123|2,65535") > 0
+        CheckEq "Collect_Died", "died", JsonHelpers.ParseString(JobStatus.Collect(pDied), "state")
+        CheckEq "Collect_NeverLaunched", "never_launched", JsonHelpers.ParseString(JobStatus.Collect(pNever), "state")
+        CheckEq "Collect_ByIdInTheFolder", "done", _
+            JsonHelpers.ParseString(JobStatus.Collect(FixtureFolder() & "\run_vba-c-done.result"), "state")
+        Check "Collect_ReadsWithoutConsuming", JobHelpers.FileIsPresent(pDone & ".done")
+        Check "Collect_BadArgumentFails", Not JsonHelpers.ParseBool(JobStatus.Collect("..\x"), "success")
+
+        ' == the answer =======================================================
+        Dim why As String
+        CheckEq "Choose_DefaultForAMessageBox", "2", CStr(JobStatus.ChooseControl("message_box", 0, "2,65535", why))
+        CheckEq "Choose_NamedControlOnTheDialog", "7", CStr(JobStatus.ChooseControl("unrecognised", 7, "6,7,65535", why))
+        CheckEq "Choose_NamedOverridesTheDefault", "6", CStr(JobStatus.ChooseControl("message_box", 6, "2,6,65535", why))
+        CheckEq "Choose_NamedNotOnTheDialogRefused", "0", CStr(JobStatus.ChooseControl("message_box", 6, "2,65535", why))
+        Check "Choose_NamedNotOnTheDialogSaysSo", InStr(why, "6") > 0
+        CheckEq "Choose_DebugNeverPressed", "0", CStr(JobStatus.ChooseControl("runtime_error", 4801, "4800,4801,4802,4902,4803", why))
+        Check "Choose_DebugRefusalSaysWhy", InStr(LCase$(why), "debug") > 0
+        CheckEq "Choose_UnknownDialogNeedsAName", "0", CStr(JobStatus.ChooseControl("unrecognised", 0, "6,7,65535", why))
+        Check "Choose_UnknownDialogSaysNameOne", InStr(LCase$(why), "name") > 0
+
+        Dim answerReq As String
+        answerReq = JobStatus.BuildAnswerRequest("4242", "message_box|123|2,65535", 6)
+        CheckEq "AnswerRequest_IsARemedy", "remedy", JsonHelpers.ParseString(answerReq, "job_type")
+        CheckEq "AnswerRequest_Handle", "4242", JsonHelpers.ParseString(answerReq, "hwnd")
+        CheckEq "AnswerRequest_Fingerprint", "message_box|123|2,65535", JsonHelpers.ParseString(answerReq, "fingerprint")
+        CheckEq "AnswerRequest_NamedControl", "6", CStr(JsonHelpers.ParseLong(answerReq, "control"))
+        Check "AnswerRequest_NoControlWhenNoneNamed", _
+            InStr(JobStatus.BuildAnswerRequest("4242", "fp", 0), """control""") = 0
+
+        Check "Answer_NoFingerprintRefused", _
+            Not JsonHelpers.ParseBool(JobStatus.Answer(pWedged, "", 0), "success")
+        Check "Answer_NoRequestFileRefused", _
+            Not JsonHelpers.ParseBool(JobStatus.Answer(pWedged, "message_box|123|2,65535", 0), "success")
+        ' A request whose window is gone: the remedy reports the session gone.
+        WriteText JobStatus.RequestPathFor(pWedged), Replace(FullRequest(), """4242""", """1""")
+        CheckEq "Answer_GoneSessionReported", "session_gone", _
+            JsonHelpers.ParseString(JobStatus.Answer(pWedged, "message_box|123|2,65535", 0), "outcome")
+
+        ' == the observer's live report, without a live instance ===============
+        Check "Live_RefusedWhenNotArmed", Not WatchdogGuard.SetLiveReport(FixtureFolder() & "\x.status", "job-x")
+        Check "Live_CycleDoesNothingWhenNotArmed", Not WatchdogGuard.LiveCycle()
+        Check "Live_NoFileWhenNotArmed", Not JobHelpers.FileIsPresent(FixtureFolder() & "\x.status")
+
+        RemoveFixtures()
+        Return Report()
+
+Raised:
+        Fail "RunAll raised after " & CStr(totalRun) & " test(s): " & _
+             CStr(Err.Number) & " " & Err.Description
+        RemoveFixtures()
+        Return Report()
+    End Function
+
+    Private Function Report() As String
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

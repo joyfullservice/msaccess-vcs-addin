@@ -1,0 +1,498 @@
+Module UninstallJobTests
+
+    ' ===========================================================================
+    ' Tests for removing the add-in files after the caller has been closed.
+    '
+    ' WHAT MAKES THIS JOB DIFFERENT FROM EVERY OTHER ONE, and what the tests have
+    ' to be arranged around: the job's FIRST act is to quit the session that
+    ' asked for it. From that moment there is nobody waiting on the result, so
+    ' the usual arrangement -- the caller reads the envelope and decides what to
+    ' do -- is unavailable by construction. The job is its own collector: it
+    ' polls the filesystem until the files are gone, and the filesystem is the
+    ' answer.
+    '
+    ' WHY THE FILE DELETION IS TESTED THROUGH A SEAM RATHER THAN A REAL LOCK.
+    ' The interesting case is the one where deletion keeps failing -- a second
+    ' Access instance holding the add-in open -- and producing that honestly
+    ' inside a test suite would mean launching Access and holding a file open
+    ' for the duration. The polling loop is therefore driven through an injected
+    ' attempt count, so "it eventually succeeded on attempt 4" and "it never
+    ' succeeded" are both reachable without a real lock, deterministically and
+    ' in milliseconds.
+    '
+    ' THE ASSERTION MOST EASILY FAKED GREEN, and the reason it is called out
+    ' here: "the file is gone afterwards" passes trivially when the file was
+    ' never there to begin with. A job that did nothing at all would satisfy it.
+    ' So the removal tests assert against a file that IS created first, and a
+    ' separate test pins the absent-file case to its own distinct answer.
+    ' ===========================================================================
+
+    ' Opening a file with sharing DENIED is the only way to ask whether anything
+    ' else is holding it, and CreateFile is the only call here that takes a
+    ' share mode -- which is why the API is declared rather than reaching for
+    ' the file-system object the rest of this module uses.
+    Private Declare PtrSafe Function CreateFileW Lib "kernel32" ( _
+        ByVal lpFileName As LongPtr, _
+        ByVal dwDesiredAccess As Long, _
+        ByVal dwShareMode As Long, _
+        ByVal lpSecurityAttributes As LongPtr, _
+        ByVal dwCreationDisposition As Long, _
+        ByVal dwFlagsAndAttributes As Long, _
+        ByVal hTemplateFile As LongPtr) As LongPtr
+
+    Private Declare PtrSafe Function CloseHandle Lib "kernel32" (ByVal hObject As LongPtr) As Long
+
+    Private Const GENERIC_READ As Long = &H80000000
+    Private Const OPEN_EXISTING As Long = 3
+    Private Const FILE_ATTRIBUTE_NORMAL As Long = &H80
+    Private Const INVALID_HANDLE_VALUE As LongPtr = -1
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String   ' JSON-string array elements, comma-separated
+
+    Private Sub Reset()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Public Function RunAll() As String
+        Reset()
+
+        ' == the lock file name is DERIVED, and the derivation is not obvious ===
+        '
+        ' An add-in is .accda or .accde, but its lock file is .laccdb -- NOT
+        ' .laccda. Access names the lock after the database ENGINE rather than
+        ' after the file it locks, so the extension changes shape rather than
+        ' just gaining an l. Deriving it wrong means the job deletes the add-in
+        ' and leaves the lock file behind forever, which is the half-removed
+        ' install this work exists to prevent.
+        CheckEq "Lock_FromAccda", "C:\x\Version Control.laccdb", _
+            UninstallJob.LockFileFor("C:\x\Version Control.accda")
+        CheckEq "Lock_FromAccde", "C:\x\Version Control.laccdb", _
+            UninstallJob.LockFileFor("C:\x\Version Control.accde")
+
+        ' Case must not matter: the path arrives from a registry value written
+        ' by an installer, not from a literal in this codebase.
+        CheckEq "Lock_IsCaseInsensitive", "C:\x\Thing.laccdb", _
+            UninstallJob.LockFileFor("C:\x\Thing.ACCDA")
+
+        ' ONLY THE EXTENSION, AND ONLY AT THE END. A folder named after the
+        ' extension is ordinary -- an add-in under C:\accda\ is a perfectly
+        ' normal install -- and a naive replace would rewrite the directory and
+        ' name a lock file in a folder that does not exist.
+        CheckEq "Lock_RewritesOnlyTheExtension", "C:\accda\Version Control.laccdb", _
+            UninstallJob.LockFileFor("C:\accda\Version Control.accda")
+
+        ' An unrecognised extension has no derivable lock file. Guessing one
+        ' would name an arbitrary file and then delete it.
+        CheckEq "Lock_RefusesUnknownExtension", "", _
+            UninstallJob.LockFileFor("C:\x\notanaddin.txt")
+        CheckEq "Lock_RefusesEmpty", "", UninstallJob.LockFileFor("")
+
+        ' == who is told, and this is the whole point of the flag ==============
+        '
+        ' The caller of an uninstall is ALSO ITS SUBJECT: "uninstall me". By
+        ' construction it cannot receive the result, because the result is only
+        ' known after it has been closed. That is not true of a caller asking to
+        ' uninstall some OTHER installation -- that one survives and collects
+        ' the envelope like any other job.
+        '
+        ' So the request carries the answer rather than the job assuming it, and
+        ' the DEFAULT IS SILENT: a request that says nothing gets no UI. A job
+        ' that guessed the other way would put a modal dialog on a headless
+        ' machine, where nothing can dismiss it and it hangs whatever waits.
+        Check "Notify_DefaultsToSilent", _
+            Not UninstallJob.ShouldNotify("{""job_type"":""uninstall""}")
+        Check "Notify_HonoursExplicitFalse", _
+            Not UninstallJob.ShouldNotify("{""notify"":false}")
+        Check "Notify_HonoursExplicitTrue", _
+            UninstallJob.ShouldNotify("{""notify"":true}")
+
+        ' == the polling loop ==================================================
+        '
+        ' Driven through an injected attempt count so both outcomes are
+        ' reachable without a real lock. The loop's contract is: keep trying
+        ' while the file is still there, stop as soon as it is gone, and give up
+        ' after a bounded number of attempts rather than never.
+        Dim scratch As String
+        scratch = ScratchPath("uninstall-target", ".accda")
+
+        ' SUCCEEDS ON THE FIRST ATTEMPT -- the ordinary case, where nothing else
+        ' holds the file.
+        WriteScratchFile scratch, "not really a database"
+        Check "Remove_FileExistsBeforehand", JobHelpers.FileIsPresent(scratch)
+
+        Dim outcome As String
+        outcome = UninstallJob.RemoveWithRetry(scratch, 10, 0)
+        Check "Remove_ReportsRemoved", JsonHelpers.ParseBool(outcome, "removed")
+        Check "Remove_FileIsActuallyGone", Not JobHelpers.FileIsPresent(scratch)
+        CheckEq "Remove_FirstAttemptCostsOne", "1", _
+            CStr(JsonHelpers.ParseLong(outcome, "attempts"))
+
+        ' AN ABSENT FILE IS ITS OWN ANSWER, distinct from having removed one.
+        ' Both leave nothing on disk, so "the file is gone" cannot tell them
+        ' apart -- and they are not the same event. Nothing was removed here,
+        ' and a job reporting otherwise would claim work it did not do.
+        Dim absent As String
+        absent = UninstallJob.RemoveWithRetry(ScratchPath("uninstall-absent", ".accda"), 10, 0)
+        Check "Remove_AbsentIsSuccess", JsonHelpers.ParseBool(absent, "removed")
+        CheckEq "Remove_AbsentCostsNoAttempts", "0", _
+            CStr(JsonHelpers.ParseLong(absent, "attempts"))
+
+        ' GIVES UP RATHER THAN SPINNING FOREVER. A file that cannot be deleted
+        ' is the failure this job reports; a loop without a bound would instead
+        ' hang, and a hung uninstall is worse than a reported one because
+        ' nothing is left to say what happened.
+        '
+        ' THE OBSTACLE HAS TO BE A REAL FILE THAT IS REALLY LOCKED. A directory
+        ' was tried first and is the wrong fixture: FileExists reports False for
+        ' one, so the loop correctly treated it as nothing to remove and
+        ' returned without a single attempt -- proving the early-exit path
+        ' rather than the bounded-retry path it was written for.
+        '
+        ' So the file is created and then HELD OPEN by this process for the
+        ' duration of the call. That is the production condition exactly: a
+        ' second Access instance holding the add-in is what makes an uninstall
+        ' fail, and an open handle is what makes it undeletable either way.
+        Dim undeletable As String
+        undeletable = ScratchPath("uninstall-locked", ".accda")
+        WriteScratchFile undeletable, "held open by the test"
+
+        Dim oHold As Object
+        Set oHold = OpenAndHold(undeletable)
+        Check "Remove_ObstacleExists", JobHelpers.FileIsPresent(undeletable)
+        Check "Remove_ObstacleIsHeld", Not (oHold Is Nothing)
+
+        Dim refused As String
+        refused = UninstallJob.RemoveWithRetry(undeletable, 3, 0)
+        Check "Remove_ReportsNotRemoved", Not JsonHelpers.ParseBool(refused, "removed")
+        CheckEq "Remove_StopsAtTheBound", "3", _
+            CStr(JsonHelpers.ParseLong(refused, "attempts"))
+        Check "Remove_ExplainsWhy", Len(JsonHelpers.ParseString(refused, "reason")) > 0
+
+        ' Release the handle and clean up, so a failing run does not leave a
+        ' locked file behind for the next one to trip over.
+        CloseAndDelete oHold, undeletable
+
+        ' == THE FOUR STATES AN ADD-IN CAN BE IN WHEN THIS JOB ARRIVES =========
+        '
+        ' The pair of files is not one situation but four, and the job reaches
+        ' the same line in all of them:
+        '
+        '   1. not loaded          no lock file; add-in free
+        '   2. loaded exclusively  no lock file; add-in HELD
+        '   3. loaded shared       lock file present; BOTH held
+        '   4. Access crashed      lock file ORPHANED; nothing held
+        '
+        ' Observed on a live installation for state 3: a 64-byte .laccdb sits
+        ' beside a loaded add-in -- one connected-user record. It appears
+        ' because the add-in is loaded through the add-in mechanism, which
+        ' connects as a user. Opening the same file as an ordinary database
+        ' produces no lock file, which is why this cannot be staged with one.
+        '
+        ' HELD-NESS IS ESTABLISHED BY AN EXCLUSIVE OPEN, NOT BY DELETING. If an
+        ' exclusive open succeeds, nothing holds the file; if it is refused,
+        ' something does. That is the same question a delete answers, without
+        ' the destruction: the fixture survives the assertion, so the state can
+        ' be re-read afterwards and a failure midway leaves something to look
+        ' at rather than a half-deleted directory.
+        '
+        ' IT MUST BE A REAL EXCLUSIVE OPEN. A plain FSO open SUCCEEDS against a
+        ' file another handle is holding -- measured -- so using one as the
+        ' probe would report every state as free and pass all four assertions
+        ' while proving nothing.
+        '
+        ' STATE 4 IS THE ONE MOST EASILY GOT WRONG. An orphaned lock file is a
+        ' stale file nobody owns, so it deletes on the first attempt -- and a
+        ' job that treated a surviving lock file as failure would report a
+        ' healthy uninstall as broken. Its removal is never the verdict; the
+        ' add-in's is.
+        Dim addIn As String
+        Dim lockOf As String
+        Dim addInOutcome As String
+        Dim lockOutcome As String
+        Dim oAddInHold As Object
+        Dim oLockHold As Object
+
+        ' --- state 1: nothing loaded. Neither file is held. ------------------
+        addIn = ScratchPath("state1", ".accda")
+        lockOf = UninstallJob.LockFileFor(addIn)
+        WriteScratchFile addIn, "not loaded"
+
+        Check "State1_AddInIsNotHeld", Not IsHeld(addIn)
+        Check "State1_NoLockFileExists", Not JobHelpers.FileIsPresent(lockOf)
+
+        addInOutcome = UninstallJob.RemoveWithRetry(addIn, 3, 0)
+        lockOutcome = UninstallJob.RemoveWithRetry(lockOf, 3, 0)
+        Check "State1_AddInRemoved", JsonHelpers.ParseBool(addInOutcome, "removed")
+        Check "State1_NoLockFileToRemove", JsonHelpers.ParseBool(lockOutcome, "removed")
+        CheckEq "State1_AbsentLockCostsNothing", "0", _
+            CStr(JsonHelpers.ParseLong(lockOutcome, "attempts"))
+
+        ' --- state 2: loaded exclusively. No lock file, add-in held. ---------
+        addIn = ScratchPath("state2", ".accda")
+        lockOf = UninstallJob.LockFileFor(addIn)
+        WriteScratchFile addIn, "loaded exclusively"
+        Set oAddInHold = OpenAndHold(addIn)
+
+        Check "State2_AddInIsHeld", IsHeld(addIn)
+        Check "State2_NoLockFileExists", Not JobHelpers.FileIsPresent(lockOf)
+
+        addInOutcome = UninstallJob.RemoveWithRetry(addIn, 3, 0)
+        Check "State2_AddInRefuses", Not JsonHelpers.ParseBool(addInOutcome, "removed")
+        CheckEq "State2_AddInStopsAtTheBound", "3", _
+            CStr(JsonHelpers.ParseLong(addInOutcome, "attempts"))
+        CloseAndDelete oAddInHold, addIn
+
+        ' --- state 3: loaded shared. Both files present, both held. ----------
+        addIn = ScratchPath("state3", ".accda")
+        lockOf = UninstallJob.LockFileFor(addIn)
+        WriteScratchFile addIn, "loaded shared"
+        WriteScratchFile lockOf, "connected user record"
+        Set oAddInHold = OpenAndHold(addIn)
+        Set oLockHold = OpenAndHold(lockOf)
+
+        Check "State3_AddInIsHeld", IsHeld(addIn)
+        Check "State3_LockIsHeld", IsHeld(lockOf)
+
+        lockOutcome = UninstallJob.RemoveWithRetry(lockOf, 3, 0)
+        addInOutcome = UninstallJob.RemoveWithRetry(addIn, 3, 0)
+        Check "State3_LockRefuses", Not JsonHelpers.ParseBool(lockOutcome, "removed")
+        Check "State3_AddInRefuses", Not JsonHelpers.ParseBool(addInOutcome, "removed")
+        Check "State3_ExplainsWhy", _
+            Len(JsonHelpers.ParseString(addInOutcome, "reason")) > 0
+        CloseAndDelete oLockHold, lockOf
+        CloseAndDelete oAddInHold, addIn
+
+        ' --- state 4: crashed. The lock file survives, owned by nobody. ------
+        '
+        ' Both files are present exactly as in state 3, and NEITHER is held --
+        ' which is the whole difference. A job deciding by PRESENCE would read
+        ' this as state 3 and report a healthy uninstall as blocked; deciding
+        ' by held-ness separates them, and the two states are asserted here
+        ' with identical fixtures differing only in whether a handle is open.
+        addIn = ScratchPath("state4", ".accda")
+        lockOf = UninstallJob.LockFileFor(addIn)
+        WriteScratchFile addIn, "the session that owned this is gone"
+        WriteScratchFile lockOf, "orphaned record"
+
+        Check "State4_LookslikeState3OnDisk", _
+            JobHelpers.FileIsPresent(addIn) AndAlso JobHelpers.FileIsPresent(lockOf)
+        Check "State4_ButNothingIsHeld", _
+            Not IsHeld(addIn) AndAlso Not IsHeld(lockOf)
+
+        lockOutcome = UninstallJob.RemoveWithRetry(lockOf, 3, 0)
+        addInOutcome = UninstallJob.RemoveWithRetry(addIn, 3, 0)
+        Check "State4_OrphanedLockIsRemoved", JsonHelpers.ParseBool(lockOutcome, "removed")
+        CheckEq "State4_OrphanCostsOneAttempt", "1", _
+            CStr(JsonHelpers.ParseLong(lockOutcome, "attempts"))
+        Check "State4_AddInIsRemoved", JsonHelpers.ParseBool(addInOutcome, "removed")
+        Check "State4_NothingLeftBehind", _
+            Not JobHelpers.FileIsPresent(addIn) AndAlso Not JobHelpers.FileIsPresent(lockOf)
+
+        ' == the envelope ======================================================
+        '
+        ' The envelope is written whether or not anyone will read it, and
+        ' whether or not a dialog was also shown. The dialog is ADDITIONAL to
+        ' the record, never instead of it: a failure that only ever appeared on
+        ' screen leaves nothing for a later session -- or a support request --
+        ' to find.
+        Dim env As String
+        env = UninstallJob.UninstalledEnvelope(False, "the file is in use", 7)
+        Check "Envelope_FailedRemovalIsStillASuccessfulJob", _
+            JsonHelpers.ParseBool(env, "success")
+        Check "Envelope_CarriesTheVerdict", Not JsonHelpers.ParseBool(env, "removed")
+        CheckEq "Envelope_CarriesTheReason", "the file is in use", _
+            JsonHelpers.ParseString(env, "reason")
+        CheckEq "Envelope_CarriesTheAttemptCount", "7", _
+            CStr(JsonHelpers.ParseLong(env, "attempts"))
+
+        ' A job that ran and could not remove the file is NOT a transport
+        ' failure: the request was delivered and understood perfectly, and
+        ' reporting otherwise would have a caller retry a request that arrived
+        ' exactly as intended.
+        Dim envOk As String
+        envOk = UninstallJob.UninstalledEnvelope(True, "", 1)
+        Check "Envelope_SuccessIsSuccess", JsonHelpers.ParseBool(envOk, "success")
+        Check "Envelope_SuccessCarriesRemoved", JsonHelpers.ParseBool(envOk, "removed")
+
+        ' == refusals ==========================================================
+        '
+        ' A request naming no add-in file cannot be acted on, and the one thing
+        ' it must not do is proceed to quit the caller's Access. Closing a user's
+        ' session and then discovering there was nothing to uninstall is the
+        ' worst available order.
+        Dim noPath As String
+        noPath = UninstallJob.Run("{""job_type"":""uninstall"",""hwnd"":0}")
+        Check "Run_RefusesWithoutAnAddInPath", Not JsonHelpers.ParseBool(noPath, "success")
+
+        ' == THE WIRING: the dispatcher must actually route this job type ======
+        '
+        ' A job has passed its entire isolated suite while
+        ' nothing called it, because the file holding the call site had not been
+        ' imported. Isolation tests cannot see that: a module can be perfect and
+        ' unreachable at once.
+        '
+        ' So this drives the REAL entry point -- the same function the command
+        ' line calls -- rather than a routing table written for the test, which
+        ' could agree with itself while disagreeing with the dispatcher.
+        '
+        ' THE REQUEST IS DELIBERATELY ONE THE JOB WILL REFUSE: it names no
+        ' add-in file. That reaches the Case arm and stops there, so the wiring
+        ' is proven without running an uninstall inside the test suite -- which
+        ' would delete the add-in this binary is being tested for.
+        '
+        ' The assertion is therefore about WHICH refusal comes back. An
+        ' unrouted job type is refused by the dispatcher naming the type; a
+        ' routed one is refused by the job naming its missing path. Both fail;
+        ' only one of them means the wiring is absent.
+        Dim wiringRequest As String
+        wiringRequest = ScratchPath("uninstall-wiring", ".json")
+        WriteScratchFile wiringRequest, "{""job_type"":""uninstall""}"
+
+        Dim wiringEnvelope As String
+        wiringEnvelope = CommandDispatch.DispatchJobFile(wiringRequest)
+        JobHelpers.DeleteQuietly wiringRequest
+
+        Check "Wiring_JobTypeIsRecognised", _
+            InStr(wiringEnvelope, "unrecognised job_type") = 0
+
+        Return Report()
+    End Function
+
+    ' A path in TEMP that no other test is using. Includes the run counter so
+    ' two calls in the same millisecond cannot collide.
+    Private Function ScratchPath(ByVal stem As String, ByVal extension As String) As String
+        Return Environ("TEMP") & "\" & stem & "-" & _
+               CStr(CLng(Timer * 1000)) & "-" & CStr(totalRun) & extension
+    End Function
+
+    ' Opens a file and keeps it open, returning the live stream. While that
+    ' stream is alive the file cannot be deleted, which is the condition the
+    ' retry loop is being tested against.
+    '
+    ' Returns Nothing if the open failed -- asserted by the caller rather than
+    ' assumed, because an unheld file would make the whole retry test pass on
+    ' the first attempt and look like a success.
+    Private Function OpenAndHold(ByVal path As String) As Object
+        On Error Resume Next
+        Dim oFso As Object
+        Set oFso = CreateObject("Scripting.FileSystemObject")
+        Dim oStream As Object
+        Set oStream = oFso.OpenTextFile(path, 1)   ' 1 = ForReading
+        If Err.Number <> 0 Then
+            Err.Clear
+            Return Nothing
+        End If
+        Return oStream
+    End Function
+
+    ' Is anything else holding this file?
+    '
+    ' Asked by OPENING IT EXCLUSIVELY and closing again immediately. If the open
+    ' succeeds nothing held it; if it is refused, something does. This is the
+    ' same question a delete answers, without destroying the thing being asked
+    ' about -- so the fixture survives the assertion and can be read again.
+    '
+    ' IT MUST BE A REAL EXCLUSIVE OPEN, WITH SHARING DENIED. A plain FSO open
+    ' succeeds against a file another handle is already holding -- measured, not
+    ' assumed -- so an FSO-based probe would report every file as free and make
+    ' every held-ness assertion pass for the wrong reason.
+    '
+    ' CreateFile is used directly for that reason: it is the only call here that
+    ' takes a share mode. dwShareMode 0 means "deny everything", which is what
+    ' makes the refusal meaningful.
+    '
+    ' A file that is not there is reported as NOT held. It cannot be, and the
+    ' caller asking about a missing file learns that from the presence check it
+    ' should be making separately.
+    Private Function IsHeld(ByVal path As String) As Boolean
+        On Error Resume Next
+
+        If Not JobHelpers.FileIsPresent(path) Then
+            Err.Clear
+            Return False
+        End If
+
+        Dim hFile As LongPtr
+        hFile = CreateFileW(StrPtr(path), GENERIC_READ, 0&, 0, _
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0)
+
+        If Err.Number <> 0 Then
+            ' The call itself could not be made. Reporting "not held" here would
+            ' be a guess; reporting "held" at least fails the assertion loudly
+            ' rather than passing it quietly.
+            Err.Clear
+            Return True
+        End If
+
+        If hFile = INVALID_HANDLE_VALUE Then
+            Err.Clear
+            Return True
+        End If
+
+        CloseHandle hFile
+        Err.Clear
+        Return False
+    End Function
+
+    ' Releases the held handle and removes the file. Never raises: cleanup that
+    ' failed must not abort the suite after the assertions have already run.
+    Private Sub CloseAndDelete(ByVal held As Object, ByVal path As String)
+        On Error Resume Next
+        If Not (held Is Nothing) Then held.Close
+        Err.Clear
+        JobHelpers.DeleteQuietly path
+        Err.Clear
+    End Sub
+
+    ' Writes a scratch file. Never raises: an error escaping RunAll aborts the
+    ' whole suite, and the run then reports nothing rather than reporting which
+    ' assertion failed.
+    Private Sub WriteScratchFile(ByVal path As String, ByVal content As String)
+        On Error Resume Next
+        Dim oFso As Object
+        Set oFso = CreateObject("Scripting.FileSystemObject")
+        Dim oStream As Object
+        Set oStream = oFso.CreateTextFile(path, True)
+        oStream.Write content
+        oStream.Close
+        Err.Clear
+    End Sub
+
+    Private Function Report() As String
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

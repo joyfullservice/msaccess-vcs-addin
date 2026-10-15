@@ -1,0 +1,244 @@
+Module DbAccessProbeTests
+
+    ' ===========================================================================
+    ' Tests for the database-accessibility probe.
+    '
+    ' WHAT THE PROBE IS FOR, because it decides what these tests must protect.
+    ' The JET/ACE engine does not expose its engine-level lock state (error 3734)
+    ' to same-process callers, so the only reliable test is to open the file from
+    ' OUTSIDE the instance that holds it. Running this check inside the Access
+    ' process that has the database open cannot answer its own question -- that
+    ' process is the lock. That is why the probe lives in the worker and is a
+    ' measurement primitive rather than action logic.
+    '
+    ' THREE OUTCOMES, NOT TWO, AND THAT IS THE POINT OF THIS SUITE.
+    ' accessible / not accessible / UNKNOWN. The caller in modBuild collapses
+    ' unknown to "not accessible" at its own policy boundary and logs a warning
+    ' there -- but it can only do that if the probe reports unknown AS unknown.
+    ' A probe that answered False for "I could not find out" would turn a
+    ' non-answer into a definite verdict, and the caller would skip a reopen it
+    ' actually needs. Several tests below exist only to hold that line.
+    '
+    ' WHAT IS NOT TESTED HERE, deliberately: taking a real engine-level lock.
+    ' That needs a second process holding the database in the exclusive state
+    ' that produces 3734, which no unit test can arrange. It belongs to a live
+    ' test against a real file, and asserting it against a double here would be a
+    ' test agreeing with whatever it was told.
+    ' ===========================================================================
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String   ' JSON-string array elements, comma-separated
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    ' Reports both values on failure. "Condition was False" tells you a
+    ' comparison failed; it does not tell you what came back instead, which is
+    ' the only thing that shortens the diagnosis.
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    ' A path that cannot exist. Built rather than hard-coded so it cannot
+    ' collide with something a developer happens to have on disk.
+    Private Function MissingPath() As String
+        Return "C:\does-not-exist-" & CStr(Timer) & "\nothing.accdb"
+    End Function
+
+    ' A real file that is certainly not a database. Written to TEMP, the same
+    ' way CancellationTests and ResultTransportTests obtain scratch paths.
+    ' Returns an empty string if it could not be created, so the caller can
+    ' report that rather than assert against a file that is not there.
+    Private Function WriteJunkFile() As String
+        On Error Resume Next
+        Dim strPath As String
+        strPath = Environ("TEMP") & "\dbprobe-" & CStr(CLng(Timer * 1000)) & ".notadb"
+
+        Dim oFso As Object
+        Set oFso = CreateObject("Scripting.FileSystemObject")
+        Dim ts As Object
+        Set ts = oFso.CreateTextFile(strPath, True)
+        If Err.Number <> 0 Then
+            Err.Clear
+            Return ""
+        End If
+        ts.WriteLine "this is not a database"
+        ts.Close
+        Return strPath
+    End Function
+
+    Private Sub DeleteQuietly(ByVal path As String)
+        On Error Resume Next
+        CreateObject("Scripting.FileSystemObject").DeleteFile path, True
+        Err.Clear
+    End Sub
+
+    Public Function RunAll() As String
+        Reset()
+
+        ' NOTE ON WHAT IS *NOT* COUNTED HERE. Other suites take a window count
+        ' before and after and assert it is unchanged. That guard does not work
+        ' for this one: DAO creates hidden windows of its own -- measured, 2 when
+        ' the engine is created and 5 more on a failed open -- so the count always
+        ' rises and the assertion would fail for something that is not the hazard.
+        ' The hazard is a modal dialog, and it is asserted at the end of this
+        ' suite with ProcessHasDialog, which looks for that window class alone.
+
+        ' == the request must be well formed before anything is opened ========
+        '
+        ' These come first because they are the cheapest failures and because a
+        ' probe that tried to open an empty path would report "not accessible"
+        ' for a caller error -- a wrong answer that looks like a real one.
+        Dim strNoPath As String
+        strNoPath = DbAccessProbe.Probe("")
+        Check "Probe_EmptyPath_IsNotSuccess", _
+            InStr(strNoPath, """success"":true") = 0
+        Check "Probe_EmptyPath_SaysWhy", _
+            InStr(strNoPath, "path") > 0
+
+        ' == a missing file is UNKNOWN, not "not accessible" ==================
+        '
+        ' THE CASE THAT MATTERS MOST, and the one a naive implementation gets
+        ' wrong. During a build the database is renamed aside for a moment. A
+        ' path that resolves to nothing is not an answer, and reporting False
+        ' would tell the caller the file is locked when it is merely absent --
+        ' costing it a reopen it does not need. The shipped VBScript guards
+        ' this; the replacement must too.
+        Dim strMissing As String
+        strMissing = DbAccessProbe.Probe(MissingPath())
+        Check "Probe_MissingFile_IsUnknown", _
+            InStr(strMissing, """accessible"":null") > 0
+        Check "Probe_MissingFile_IsNotFalse", _
+            InStr(strMissing, """accessible"":false") = 0
+        Check "Probe_MissingFile_SaysWhyUnknown", _
+            InStr(strMissing, """reason"":") > 0
+
+        ' == an accessible database reports accessible ========================
+        '
+        ' There is no real database to open in a unit test, so what is asserted
+        ' here is the SHAPE of a verdict rather than a verdict itself -- a real
+        ' accessible/locked reading needs a live file. These
+        ' still earn their place: they pin the envelope's field names and the
+        ' true/false/null encoding that the caller reads, which is the part a
+        ' rewrite can silently change while every live test still passes.
+        Dim strShape As String
+        strShape = DbAccessProbe.VerdictEnvelope(True, "")
+        Check "Verdict_True_IsSuccess", InStr(strShape, """success"":true") > 0
+        Check "Verdict_True_CarriesAccessible", InStr(strShape, """accessible"":true") > 0
+
+        Dim strFalse As String
+        strFalse = DbAccessProbe.VerdictEnvelope(False, "locked by another process")
+        Check "Verdict_False_IsSuccess", InStr(strFalse, """success"":true") > 0
+        Check "Verdict_False_CarriesAccessible", InStr(strFalse, """accessible"":false") > 0
+        Check "Verdict_False_CarriesReason", InStr(strFalse, "locked by another process") > 0
+
+        ' A REFUSAL IS NOT A VERDICT. Both are "success" at the transport level
+        ' -- the job ran and produced an envelope -- so the caller tells them
+        ' apart by the accessible field being null rather than by the envelope
+        ' failing. If these two ever produce the same JSON, unknown has
+        ' collapsed into a verdict and the caller cannot see the difference.
+        Check "Unknown_IsDistinctFromFalse", _
+            DbAccessProbe.UnknownEnvelope("whatever") <> _
+            DbAccessProbe.VerdictEnvelope(False, "whatever")
+
+        ' == a file that is not a database is NOT accessible ==================
+        '
+        ' A real, present, readable file the engine cannot open as a database.
+        ' This is a genuine NEGATIVE verdict, not an unknown: "can a client open
+        ' this as a database" has a definite answer here, and it is no. The
+        ' distinction from the missing-file case above is the whole reason both
+        ' tests exist -- absent and unopenable must not collapse together, and
+        ' an implementation that treated every failure as unknown would pass the
+        ' missing-file tests above while being wrong here.
+        Dim strJunk As String
+        strJunk = WriteJunkFile()
+        If Len(strJunk) > 0 Then
+            Dim strNotDb As String
+            strNotDb = DbAccessProbe.Probe(strJunk)
+            Check "Probe_NotADatabase_IsNotAccessible", _
+                InStr(strNotDb, """accessible"":false") > 0
+            Check "Probe_NotADatabase_IsNotUnknown", _
+                InStr(strNotDb, """accessible"":null") = 0
+            DeleteQuietly strJunk
+        Else
+            ' Reported rather than skipped silently. A test that cannot set up
+            ' its own precondition has not passed, and a suite that quietly runs
+            ' fewer assertions than it contains is the failure mode this project
+            ' checks the assertion count to catch.
+            Fail "Probe_NotADatabase: could not create the temp file this test needs"
+        End If
+
+        ' == the job type is routable =========================================
+        '
+        ' Dispatch owns the routing; this asserts the arm exists and reaches the
+        ' probe rather than falling through to "unrecognised job_type", which is
+        ' what a missing Case produces and which would otherwise look like a
+        ' probe failure.
+        Dim strRouted As String
+        strRouted = CommandDispatch.Dispatch( _
+            "{""job_type"":""check_db_accessible""," & _
+            JsonHelpers.JsonPair("payload", JsonHelpers.JsonString(MissingPath())) & "}")
+        Check "Dispatch_RoutesTheJobType", _
+            InStr(strRouted, "unrecognised job_type") = 0
+        Check "Dispatch_ReachesTheProbe", _
+            InStr(strRouted, """accessible"":null") > 0
+
+        ' NO DIALOG on any path above, including every refusal.
+        '
+        ' ProcessHasDialog, not ProcessWindowCount, and the difference is a
+        ' measured fact rather than a preference: `CreateObject("DAO.DBEngine.120")`
+        ' creates 2 windows of its own and a failed OpenDatabase creates 5 more.
+        ' They are hidden infrastructure windows, not UI, and counting them made
+        ' this assertion fail for something that is not the hazard. The hazard is
+        ' a MODAL DIALOG (#32770) in a process with no interactive user: that does
+        ' not fail the job, it hangs the job and whatever waits on its result.
+        ' Looking for exactly that class is the honest check -- and only for one
+        ' that appeared since the suite started, so a host's own dialogs do not
+        ' count against it.
+        Check "Probe_ShowsNoDialog", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+
+        Return Report()
+    End Function
+
+    ' The run's totals now come from the TestRecorder, which every check reports
+    ' to as it happens; this summary is the suite's own independent tally, kept
+    ' in the same field names so the two can be compared when they disagree.
+    Private Function Report() As String
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+End Module

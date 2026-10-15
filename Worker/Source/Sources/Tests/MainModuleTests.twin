@@ -1,0 +1,121 @@
+Module MainModuleTests
+
+    ' ===========================================================================
+    ' Tests for command-line handling.
+    '
+    ' These matter more than their simplicity suggests. Getting argument parsing
+    ' wrong does not produce a clean error: the worker either runs its test suite
+    ' when the caller wanted work done, or looks for a job file at a truncated
+    ' path and reports a missing file the caller never named.
+    ' ===========================================================================
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String   ' JSON-string array elements, comma-separated
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Public Function RunAll() As String
+        Reset()
+
+        Dim q As String: q = Chr(34)   ' double-quote character
+
+        ' -- IsTestCommand ----------------------------------------------------
+        Check "IsTest_Exact", MainModule.IsTestCommand("--test")
+        Check "IsTest_LeadingAndTrailingSpace", MainModule.IsTestCommand("   --test   ")
+        Check "IsTest_RejectsEmpty", Not MainModule.IsTestCommand("")
+        Check "IsTest_RejectsJobCommand", Not MainModule.IsTestCommand("--job C:\a.json")
+        ' A prefix match would run the suite when the caller asked for something
+        ' else entirely, so it must be rejected.
+        Check "IsTest_RejectsPrefixMatch", Not MainModule.IsTestCommand("--testfoo")
+        ' What follows --test is now a suite filter, so it is accepted -- but the
+        ' switch itself must still match whole, arguments or not.
+        Check "IsTest_AcceptsSuiteFilter", MainModule.IsTestCommand("--test DialogPolicyTests,VbeModeTests")
+        Check "IsTest_RejectsPrefixWithArgs", Not MainModule.IsTestCommand("--testfoo DialogPolicyTests")
+
+        ' -- ParseTestFilter --------------------------------------------------
+        CheckEq "TestFilter_NoneGiven", "", MainModule.ParseTestFilter("--test")
+        CheckEq "TestFilter_Named", "DialogPolicyTests,VbeModeTests", _
+            MainModule.ParseTestFilter("--test DialogPolicyTests,VbeModeTests")
+        CheckEq "TestFilter_Trimmed", "ContractTests", MainModule.ParseTestFilter("   --test    ContractTests   ")
+
+        ' -- TestExitCode -----------------------------------------------------
+        ' The exit code is what a script checks first, and until now it was 0
+        ' whatever the suite found. Each case is a result a caller can receive.
+        CheckEq "ExitCode_AllPassed", "0", CStr(MainModule.TestExitCode( _
+            "{" & q & "tests_run" & q & ":3," & q & "tests_passed" & q & ":3," & q & "failures" & q & ":[]}"))
+        CheckEq "ExitCode_AnyFailed", "1", CStr(MainModule.TestExitCode( _
+            "{" & q & "tests_run" & q & ":3," & q & "tests_passed" & q & ":2," & q & "failures" & q & ":[" & q & "x" & q & "]}"))
+        ' Nothing ran, nothing failed: that is not a pass.
+        CheckEq "ExitCode_NothingRan", "1", CStr(MainModule.TestExitCode( _
+            "{" & q & "tests_run" & q & ":0," & q & "tests_passed" & q & ":0," & q & "failures" & q & ":[]}"))
+        CheckEq "ExitCode_BadRequest", "2", CStr(MainModule.TestExitCode( _
+            "{" & q & "error" & q & ":" & q & "unknown suite: Zed" & q & "," & q & "tests_run" & q & ":0," & _
+            q & "tests_passed" & q & ":0," & q & "failures" & q & ":[]}"))
+        ' A result that is not JSON at all cannot be a pass either.
+        CheckEq "ExitCode_Unreadable", "1", CStr(MainModule.TestExitCode(""))
+
+        ' -- ParseJobPath -----------------------------------------------------
+        CheckEq "ParseJob_Simple", "C:\a\b.json", MainModule.ParseJobPath("--job C:\a\b.json")
+
+        ' A quoted path with spaces is the normal case, not an edge case: the
+        ' install location sits under the user's roaming profile.
+        CheckEq "ParseJob_QuotedWithSpaces", "C:\Program Files\job one.json", _
+            MainModule.ParseJobPath("--job " & q & "C:\Program Files\job one.json" & q)
+
+        CheckEq "ParseJob_StopsAtNextSwitch", "C:\a.json", _
+            MainModule.ParseJobPath("--job C:\a.json --verbose")
+        CheckEq "ParseJob_QuotedThenSwitch", "C:\a b.json", _
+            MainModule.ParseJobPath("--job " & q & "C:\a b.json" & q & " --verbose")
+
+        CheckEq "ParseJob_AbsentReturnsEmpty", "", MainModule.ParseJobPath("--test")
+        CheckEq "ParseJob_NoValueReturnsEmpty", "", MainModule.ParseJobPath("--job")
+        CheckEq "ParseJob_NoValueBeforeSwitch", "", MainModule.ParseJobPath("--job --verbose")
+        CheckEq "ParseJob_EmptyCommandLine", "", MainModule.ParseJobPath("")
+
+        ' -- Nothing here may create a window ---------------------------------
+        Check "NoDialogCreated", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

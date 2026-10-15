@@ -1,0 +1,43 @@
+Module RunTestsJob
+
+    ' ===========================================================================
+    ' The run_tests job: run this worker's own unit suites and return the
+    ' recorder's JSON as the job's result.
+    '
+    ' WHY A JOB AND NOT --test. The add-in's test runner shows these suites as
+    ' tests of its own, and the honest place to run them from is where the
+    ' worker is used in production: launched hidden by Access and collected
+    ' through a result file. --test from a shell stays for scripts and CI.
+    '
+    ' The payload is a suite filter, the same string --test accepts. The
+    ' heartbeat is written beside the result file (<result>.beat), so the
+    ' add-in, waiting, can tell a slow suite from a stuck one.
+    ' ===========================================================================
+
+    ' Appended to the job's result file to name its heartbeat. The add-in derives
+    ' the same path from the same result file.
+    Public Const HEARTBEAT_SUFFIX As String = ".beat"
+
+    Private Const OPERATION_RUN_TESTS As String = "run_tests"
+
+    ' The heartbeat path for a job's result file, or "" when the request named
+    ' none (a job dispatched in memory, as the suites do, has no file to beat
+    ' beside).
+    Public Function HeartbeatPathFor(ByVal resultFile As String) As String
+        If Len(Trim$(resultFile)) = 0 Then Return ""
+        Return resultFile & HEARTBEAT_SUFFIX
+    End Function
+
+    Public Function Run(ByVal requestJson As String) As String
+        On Error GoTo Failed
+
+        ' The same function --test calls, so the job and the command line cannot
+        ' drift apart in what they run or how they report it.
+        Return MainModule.RunAllTests(JsonHelpers.ParseString(requestJson, "payload"), _
+            HeartbeatPathFor(JsonHelpers.ParseString(requestJson, "result_file")))
+
+    Failed:
+        Return ErrorBoundary.Failure(OPERATION_RUN_TESTS, Err.Number, Err.Description)
+    End Function
+
+End Module

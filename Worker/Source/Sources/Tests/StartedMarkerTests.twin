@@ -1,0 +1,222 @@
+Module StartedMarkerTests
+
+    ' ===========================================================================
+    ' Tests for writing the .started marker.
+    '
+    ' WHAT IS TESTED HERE AND WHAT IS NOT. This module writes the marker; it does
+    ' not read it back. The four-state reading -- never launched / running / died
+    ' / done -- belongs to the collector, which is VBA in a later turn, and is
+    ' asserted there. Testing a reader here would mean testing one against the
+    ' other with nothing independent in between, and the "died" case could not be
+    ' produced honestly at all: the worker's own process is alive throughout its
+    ' own suite.
+    '
+    ' So these tests assert the three things the writer is responsible for: that
+    ' the path is derived predictably from the result path, that the file appears,
+    ' and that it carries THIS process's id -- because a marker with the wrong pid
+    ' is worse than none. It would report a live job as dead the moment the
+    ' recorded process exited, turning a working job into a reported crash.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String   ' JSON-string array elements, comma-separated
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Private Function ScratchResultPath() As String
+        Return Environ("TEMP") & "\startedmarker-" & _
+               CStr(CLng(Timer * 1000)) & "-" & CStr(totalRun) & ".result"
+    End Function
+
+    Public Function RunAll() As String
+        Reset()
+
+        Dim resultPath As String
+        resultPath = ScratchResultPath()
+
+        ' == the path is derived, and derived the same way every time ==========
+        '
+        ' The collector holds only the job id and computes this path itself. If
+        ' the two ever disagreed, every job would read as "never launched" -- a
+        ' silent failure that looks exactly like the condition being detected.
+        Dim markerPath As String
+        markerPath = StartedMarker.PathFor(resultPath)
+
+        Check "Path_IsProduced", Len(markerPath) > 0
+        Check "Path_IsNotTheResultItself", markerPath <> resultPath
+        CheckEq "Path_IsStable", markerPath, StartedMarker.PathFor(resultPath)
+        Check "Path_SitsBesideTheResult", _
+            InStr(markerPath, StartedMarker.MARKER_SUFFIX) > 0
+
+        ' An empty result path has no marker path. Returning something would name
+        ' a file in whatever directory the process happened to be in.
+        CheckEq "Path_RefusesEmpty", "", StartedMarker.PathFor("")
+
+        ' == the write ========================================================
+        JobHelpers.DeleteQuietly markerPath
+
+        Check "Write_ReportsSuccess", StartedMarker.Write(resultPath)
+        Check "Write_CreatesTheFile", JobHelpers.FileIsPresent(markerPath)
+
+        ' THE PID MUST BE THIS PROCESS'S, and a marker carrying the wrong one is
+        ' worse than no marker at all: the collector would read a live job as
+        ' died the moment the recorded process exited.
+        '
+        ' Read through a local helper rather than JobHelpers.ReadAllText, which
+        ' RAISES on a file that is not there. If the writer fails, no file
+        ' exists, so calling it here would abort RunAll and take down the entire
+        ' --test run -- a red build that reports nothing at all instead of
+        ' reporting which assertions failed.
+        Dim written As String
+        written = ReadIfPresent(markerPath)
+        CheckEq "Write_RecordsThisProcessId", CStr(GetCurrentProcessId()), written
+
+        ' Writing again must not append or duplicate -- a job may be retried, and
+        ' a marker holding two pids is unreadable.
+        Check "Write_IsIdempotent", StartedMarker.Write(resultPath)
+        written = ReadIfPresent(markerPath)
+        CheckEq "Write_SecondWriteReplaces", CStr(GetCurrentProcessId()), written
+
+        ' == refusals =========================================================
+        Check "Write_RefusesEmptyPath", Not StartedMarker.Write("")
+
+        ' == THE WIRING: dispatching a job must actually produce a marker ======
+        '
+        ' EVERY ASSERTION ABOVE TESTS StartedMarker IN ISOLATION, AND ALL OF THEM
+        ' PASSED WHILE NO JOB WROTE A MARKER AT ALL. The call site in
+        ' DispatchJobFile had not been built into the binary, and nothing in this
+        ' suite could see that: a module can be perfect and unreachable at once.
+        ' It was caught by running a real job by hand, which is not a thing a
+        ' suite should depend on.
+        '
+        ' So this drives the actual entry point -- the same function the command
+        ' line calls -- and asserts the marker exists afterwards. An echo job is
+        ' used because it needs no Access, no scratch module and no payload, so a
+        ' failure here is about the wiring and nothing else.
+        Dim wiringResult As String
+        wiringResult = ScratchResultPath()
+        Dim wiringRequest As String
+        wiringRequest = wiringResult & ".request.json"
+        Dim wiringMarker As String
+        wiringMarker = StartedMarker.PathFor(wiringResult)
+
+        JobHelpers.DeleteQuietly wiringMarker
+        JobHelpers.DeleteQuietly wiringResult
+
+        WriteScratchFile wiringRequest, _
+            "{""job_type"":""echo"",""payload"":""wiring"",""result_file"":""" & _
+            JsonEscapePath(wiringResult) & """}"
+
+        Dim wiringEnvelope As String
+        wiringEnvelope = CommandDispatch.DispatchJobFile(wiringRequest)
+
+        ' The job itself must have worked, or a missing marker would be
+        ' explained by the dispatch never happening.
+        Check "Wiring_JobDispatched", InStr(wiringEnvelope, """success"":true") > 0
+        Check "Wiring_DispatchWritesTheMarker", JobHelpers.FileIsPresent(wiringMarker)
+
+        ' And it carries a usable pid -- a marker written with nothing in it
+        ' would pass the presence check while telling a collector nothing.
+        Check "Wiring_MarkerCarriesAPid", Val(ReadIfPresent(wiringMarker)) > 0
+
+        JobHelpers.DeleteQuietly wiringMarker
+        JobHelpers.DeleteQuietly wiringResult
+        JobHelpers.DeleteQuietly wiringRequest
+
+        JobHelpers.DeleteQuietly markerPath
+        JobHelpers.DeleteQuietly resultPath
+
+        ' A job that shows a window in a process with no interactive user does
+        ' not fail -- it hangs, and hangs whatever waits on its result.
+        Check "ShowsNoDialog", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+
+        Return Report()
+    End Function
+
+    ' Writes a file directly, without going through the code under test. A
+    ' fixture built by the thing being tested agrees with it by construction.
+    Private Sub WriteScratchFile(ByVal path As String, ByVal content As String)
+        On Error Resume Next
+        Dim oFso As Object
+        Set oFso = CreateObject("Scripting.FileSystemObject")
+        Dim ts As Object
+        Set ts = oFso.CreateTextFile(path, True)
+        ts.Write content
+        ts.Close
+        Err.Clear
+    End Sub
+
+    ' A Windows path as it must appear inside JSON, where every backslash is
+    ' doubled. Embedding a raw path would produce a request the worker cannot
+    ' parse, and the test would fail for a reason unrelated to what it asserts.
+    Private Function JsonEscapePath(ByVal path As String) As String
+        Return Replace(path, "\", "\\")
+    End Function
+
+    ' The marker's contents, or an empty string if there is no file to read.
+    '
+    ' A test helper must never raise: an error escaping RunAll aborts the whole
+    ' suite and the run reports nothing rather than reporting a failure.
+    Private Function ReadIfPresent(ByVal path As String) As String
+        On Error Resume Next
+        If Not JobHelpers.FileIsPresent(path) Then
+            Err.Clear
+            Return ""
+        End If
+        Dim strContent As String
+        strContent = JobHelpers.ReadAllText(path)
+        If Err.Number <> 0 Then
+            Err.Clear
+            Return ""
+        End If
+        Return Trim(strContent)
+    End Function
+
+
+    Private Function Report() As String
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

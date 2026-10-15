@@ -1,0 +1,133 @@
+Class FakeRunnerApp
+
+    ' ===========================================================================
+    ' Stands in for an Access Application for the one member invocation uses:
+    ' Run.
+    '
+    ' It RECORDS EVERY NAME IT IS CALLED WITH, because the rule under test is
+    ' about the shape of that name. "Was this call project-qualified" cannot be
+    ' answered by looking at what came back -- a correct answer and an answer
+    ' obtained the wrong way are identical at the return value. The name itself
+    ' is the evidence, so the fake keeps it.
+    '
+    ' Kept separate from FakeAccessApp, which exposes only hWndAccessApp and
+    ' says so on purpose. Adding Run there would blur what that fake is for.
+    ' ===========================================================================
+
+    ' Every name passed to Run, in order, joined by vbLf.
+    Public CallLog As String
+    Public CallCount As Long
+
+    ' What Run returns, per name. Set via SetReturn; anything unset returns
+    ' Empty, which is what Access gives for a Sub or an unset value.
+    Private m_names As Collection
+    Private m_values As Collection
+
+    ' When set, Run raises this error number for any name containing the
+    ' fragment in RaiseForFragment. Models the real failures: 2517 for a
+    ' procedure that cannot be found, 424 for the wrong active project.
+    Public RaiseNumber As Long
+    Public RaiseForFragment As String
+    Public RaiseDescription As String
+
+    ' -----------------------------------------------------------------------
+    ' NAME AMBIGUITY.
+    '
+    ' When two loaded projects share a name, a name-qualified call resolves
+    ' against whichever one Access picks -- and if that is the wrong one, the
+    ' procedure is genuinely absent there and the call reports 2517. Only a
+    ' file-path qualifier is unambiguous.
+    '
+    ' This has to be modelled explicitly because a fake has no namespace: left
+    ' to itself it resolves whatever name it is handed, so the one failure this
+    ' fallback exists for cannot occur. That blind spot is why the real
+    ' behaviour was found by a person at an Immediate window rather than by
+    ' this suite.
+    '
+    ' Set AmbiguousProjectName to the name that must FAIL. Any call whose
+    ' qualifier is that bare project name raises 2517; a call qualified by
+    ' path resolves normally.
+    ' -----------------------------------------------------------------------
+    Public AmbiguousProjectName As String
+
+    Private Sub Class_Initialize()
+        Set m_names = New Collection
+        Set m_values = New Collection
+    End Sub
+
+    Public Sub SetReturn(ByVal name As String, ByVal value As Variant)
+        m_names.Add name
+        m_values.Add value
+    End Sub
+
+    Public Function Run(ByVal name As String) As Variant
+        CallCount = CallCount + 1
+        If Len(CallLog) > 0 Then CallLog = CallLog & vbLf
+        CallLog = CallLog & name
+
+        ' The ambiguity check comes first: it is the condition the caller is
+        ' expected to recover from, and it must not be masked by a general
+        ' failure the test also configured.
+        If Len(AmbiguousProjectName) > 0 Then
+            If QualifierOf(name) = AmbiguousProjectName Then
+                Err.Raise 2517, "FakeRunnerApp", _
+                    "Version Control System cannot find the procedure '" & name & "'."
+            End If
+        End If
+
+        If RaiseNumber <> 0 Then
+            If Len(RaiseForFragment) = 0 OrElse InStr(name, RaiseForFragment) > 0 Then
+                Dim desc As String
+                desc = RaiseDescription
+                If Len(desc) = 0 Then desc = "fake failure"
+                Err.Raise RaiseNumber, "FakeRunnerApp", desc
+            End If
+        End If
+
+        Dim i As Long
+        For i = 1 To m_names.Count
+            If m_names(i) = name Then Return m_values(i)
+        Next
+        Return Empty
+    End Function
+
+    ' The qualifier part of a call name -- everything before the LAST dot.
+    '
+    ' Split on the last dot, not the first: a path qualifier contains dots of
+    ' its own (drive letters, folder names, the file's own base name), and
+    ' splitting on the first would report "C:\Users\Someone" as the qualifier
+    ' for every path-qualified call, which would then never match a project
+    ' name and the ambiguity would silently never fire.
+    Private Function QualifierOf(ByVal name As String) As String
+        Dim pos As Long
+        pos = InStrRev(name, ".")
+        If pos <= 1 Then Return ""
+        Return Left(name, pos - 1)
+    End Function
+
+    ' True when Run was called with exactly this name.
+    Public Function WasCalledWith(ByVal name As String) As Boolean
+        Dim parts() As String
+        parts = Split(CallLog, vbLf)
+        Dim i As Long
+        For i = 0 To UBound(parts)
+            If parts(i) = name Then Return True
+        Next
+        Return False
+    End Function
+
+    ' True when every recorded call carried a dot, i.e. none was unqualified.
+    ' Expressed as "none unqualified" rather than "all contain a dot" because
+    ' the property that matters is the absence of the failing shape.
+    Public Function AllCallsQualified() As Boolean
+        If CallCount = 0 Then Return False
+        Dim parts() As String
+        parts = Split(CallLog, vbLf)
+        Dim i As Long
+        For i = 0 To UBound(parts)
+            If Len(parts(i)) > 0 AndAlso InStr(parts(i), ".") = 0 Then Return False
+        Next
+        Return True
+    End Function
+
+End Class

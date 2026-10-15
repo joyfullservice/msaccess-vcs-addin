@@ -1,0 +1,269 @@
+Module ScratchInvokerTests
+
+    ' ===========================================================================
+    ' Tests for calling the scratch companion.
+    '
+    ' The rule under test is about the SHAPE OF THE NAME passed to Run, and that
+    ' cannot be observed from what comes back: a correctly qualified call and an
+    ' unqualified one that happened to work return the same thing. So the fake
+    ' records every name it is called with, and the assertions read the log.
+    '
+    ' The failure modes modelled here are the real ones, with their real error
+    ' numbers: 2517 when the procedure cannot be found. What the payload returns
+    ' and the error it recorded -- the envelope's values -- are pinned in
+    ' CompanionScratchTests; this suite is about how the calls are made.
+    ' ===========================================================================
+
+    Private Const PROJ  As String = "MSAccessVCSScratch"
+    Private Const PROC  As String = "MCP_TempFunction"
+    Private Const ERRP  As String = "VcsScratchError"
+    Private Const PING  As String = "VcsScratchPing"
+
+    ' The companion's own file, which every call is qualified by.
+    Private Const FILE As String = "C:\Users\Test\AppData\Roaming\MSAccessVCS\MSAccessVCSScratch.accda"
+
+    ' What a path qualifier looks like once the extension is stripped.
+    Private Const BASE As String = "C:\Users\Test\AppData\Roaming\MSAccessVCS\MSAccessVCSScratch"
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+
+    Private Sub Reset()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Private Sub CheckEqLong(ByVal testName As String, ByVal expected As Long, ByVal actual As Long)
+        TestLog.Named testName
+        CheckEq testName, CStr(expected), CStr(actual)
+    End Sub
+
+    Public Function RunAll() As String
+        On Error GoTo Raised
+
+        Reset()
+
+        ' The module the companion ships and the procedures inside it must not
+        ' share a name. A module named the same as its own procedure breaks
+        ' resolution with a misleading error 9, and the names are constants in
+        ' separate files -- so nothing but a test stops a later rename
+        ' reintroducing it.
+        Check "Contract_ModuleAndPayloadNamesDiffer", _
+            StrComp("modVcsScratch", PayloadWriter.COMPANION_PROC_NAME, vbTextCompare) <> 0
+        Check "Contract_ModuleAndAccessorNamesDiffer", _
+            StrComp("modVcsScratch", PayloadWriter.COMPANION_ERROR_PROC, vbTextCompare) <> 0
+        Check "Contract_ModuleAndCanaryNamesDiffer", _
+            StrComp("modVcsScratch", PayloadWriter.COMPANION_PING_PROC, vbTextCompare) <> 0
+
+        ' == the path qualifier =============================================
+        ' The extension is dropped: Access expects the base name.
+        CheckEq "PathQualifier_DropsTheExtension", BASE & "." & PROC, _
+            ScratchInvoker.PathQualifiedName(FILE, PROC)
+
+        ' A folder containing a dot must not be mistaken for the file's own
+        ' extension -- cutting there would produce a qualifier naming a
+        ' directory rather than a database.
+        CheckEq "PathQualifier_IgnoresDotsInFolders", _
+            "C:\v1.2\MSAccessVCSScratch." & PROC, _
+            ScratchInvoker.PathQualifiedName("C:\v1.2\MSAccessVCSScratch.accda", PROC)
+
+        ' A file with no extension is left alone rather than truncated.
+        CheckEq "PathQualifier_HandlesNoExtension", _
+            "C:\data\MSAccessVCSScratch." & PROC, _
+            ScratchInvoker.PathQualifiedName("C:\data\MSAccessVCSScratch", PROC)
+
+        CheckEq "PathQualifier_EmptyFileIsEmpty", "", ScratchInvoker.PathQualifiedName("", PROC)
+
+        ' == the canary ======================================================
+        Dim app As FakeRunnerApp
+        Set app = New FakeRunnerApp
+        app.SetReturn BASE & "." & PING, "pong"
+
+        Dim reason As String
+        Check "Canary_ReportsReachable", ScratchInvoker.CanReachCompanion(app, FILE, reason)
+        Check "Canary_CalledThePingProcedure", app.WasCalledWith(BASE & "." & PING)
+        Check "Canary_CallWasQualified", app.AllCallsQualified()
+
+        ' The canary must not run the payload -- that is its entire purpose.
+        Check "Canary_DidNotCallThePayload", Not app.WasCalledWith(BASE & "." & PROC)
+        CheckEqLong "Canary_MadeExactlyOneCall", 1, app.CallCount
+
+        ' An unreachable procedure is reported, not raised.
+        Dim dead As FakeRunnerApp
+        Set dead = New FakeRunnerApp
+        dead.RaiseNumber = 2517
+        dead.RaiseDescription = "Microsoft Access cannot find the procedure"
+
+        Dim deadReason As String
+        Check "Canary_UnreachableReportsFalse", _
+            Not ScratchInvoker.CanReachCompanion(dead, FILE, deadReason)
+        Check "Canary_UnreachableGivesAReason", Len(deadReason) > 0
+        Check "Canary_ReasonNamesTheQualifier", InStr(deadReason, BASE & "." & PING) > 0
+
+        Dim noAppReason As String
+        Check "Canary_NothingAppReportsFalse", _
+            Not ScratchInvoker.CanReachCompanion(Nothing, FILE, noAppReason)
+        Check "Canary_NothingAppGivesAReason", Len(noAppReason) > 0
+
+        ' == invocation: qualified, payload then accessor ===================
+        Dim runner As FakeRunnerApp
+        Set runner = New FakeRunnerApp
+        runner.SetReturn BASE & "." & PROC, "42"
+        runner.SetReturn BASE & "." & ERRP, Array(0&, "", 0&)
+
+        Dim envelope As String
+        envelope = ScratchInvoker.InvokeCompanion(runner, FILE)
+
+        Check "Invoke_CalledThePayload", runner.WasCalledWith(BASE & "." & PROC)
+        Check "Invoke_CalledTheAccessor", runner.WasCalledWith(BASE & "." & ERRP)
+        Check "Invoke_EveryCallWasQualified", runner.AllCallsQualified()
+        CheckEqLong "Invoke_MadeExactlyTwoCalls", 2, runner.CallCount
+        Check "Invoke_DidNotCallTheCanary", Not runner.WasCalledWith(BASE & "." & PING)
+
+        ' The two layers stay distinguishable: the outer success reports whether
+        ' the CALL worked, err_num whether the PAYLOAD did.
+        Check "Invoke_OuterSuccessIsTrue", InStr(envelope, """success"":true") > 0
+        Check "Invoke_ReportsFilePath", InStr(envelope, """resolved_by"":""file_path""") > 0
+
+        ' == a genuinely missing procedure ===================================
+        ' 2517 also arises for the honest reason: the procedure really is not
+        ' there. That has to come back as data, rather than escaping as a COM
+        ' failure the caller cannot attribute.
+        Dim wrongProj As FakeRunnerApp
+        Set wrongProj = New FakeRunnerApp
+        wrongProj.RaiseNumber = 2517
+        wrongProj.RaiseForFragment = PROC
+        wrongProj.RaiseDescription = "Microsoft Access cannot find the procedure"
+
+        Dim failed As String
+        failed = ScratchInvoker.InvokeCompanion(wrongProj, FILE)
+
+        Check "Invoke_ReportsFailureAsData", InStr(failed, """success"":false") > 0
+
+        ' A failure names the qualifier that was actually used, so a reader is
+        ' not left guessing which form produced the error. Compared against the
+        ' JSON-ESCAPED path, because the reason travels inside a JSON string and
+        ' every backslash in it is doubled on the way out.
+        Check "Invoke_FailureNamesThePathQualifier", _
+            InStr(failed, Replace(BASE, "\", "\\")) > 0
+        Check "Invoke_FailureNamesTheError", InStr(failed, "2517") > 0
+
+        ' Even when failing, the call it attempted was qualified, and the
+        ' accessor was not read for a payload that never ran.
+        Check "Invoke_FailedCallWasStillQualified", wrongProj.AllCallsQualified()
+        CheckEqLong "Invoke_FailedPayloadStopsThere", 1, wrongProj.CallCount
+
+        ' == the name form is NEVER used =====================================
+        ' THE CASE THIS EXISTS FOR, and it is a negative.
+        '
+        ' Two loaded companions share a name. A name-qualified call would resolve
+        ' against whichever Access picks -- and the wrong copy ships the SAME
+        ' procedures, so the call would SUCCEED with the wrong answer. No error,
+        ' no warning.
+        '
+        ' The fake is set to raise on any call qualified by the bare project
+        ' name. If the invoker ever used that form, these would fail; because it
+        ' never does, the ambiguity cannot arise at all.
+        Dim ambiguous As FakeRunnerApp
+        Set ambiguous = New FakeRunnerApp
+        ambiguous.AmbiguousProjectName = PROJ
+        ambiguous.SetReturn BASE & "." & PROC, "ok"
+        ambiguous.SetReturn BASE & "." & ERRP, Array(0&, "", 0&)
+
+        Dim underAmbiguity As String
+        underAmbiguity = ScratchInvoker.InvokeCompanion(ambiguous, FILE)
+
+        Check "Ambiguity_SucceedsAnyway", InStr(underAmbiguity, """success"":true") > 0
+        Check "Ambiguity_ReturnedThePayload", InStr(underAmbiguity, """value"":""ok""") > 0
+
+        ' The name form is never attempted -- not tried-and-recovered, never
+        ' tried. A fallback would still have made this call, and under this
+        ' topology that call can succeed against the wrong project.
+        Check "Ambiguity_NeverCalledPayloadByName", Not ambiguous.WasCalledWith(PROJ & "." & PROC)
+        Check "Ambiguity_NeverCalledAccessorByName", Not ambiguous.WasCalledWith(PROJ & "." & ERRP)
+        CheckEqLong "Ambiguity_MadeExactlyTwoCalls", 2, ambiguous.CallCount
+
+        Dim ambiguousPing As FakeRunnerApp
+        Set ambiguousPing = New FakeRunnerApp
+        ambiguousPing.AmbiguousProjectName = PROJ
+        Dim pingReason As String
+        Check "Ambiguity_CanaryReachesByPath", _
+            ScratchInvoker.CanReachCompanion(ambiguousPing, FILE, pingReason)
+        Check "Ambiguity_CanaryNeverCalledByName", Not ambiguousPing.WasCalledWith(PROJ & "." & PING)
+
+        ' == no project file: reported, no call made =========================
+        ' The target cannot be named unambiguously, and that is reported rather
+        ' than quietly falling back to the name.
+        Dim noFile As FakeRunnerApp
+        Set noFile = New FakeRunnerApp
+        Dim noFileResult As String
+        noFileResult = ScratchInvoker.InvokeCompanion(noFile, "")
+        Check "NoProjectFile_ReportsFailure", InStr(noFileResult, """success"":false") > 0
+        Dim noFileReason As String
+        Check "NoProjectFile_CanaryReportsFalse", _
+            Not ScratchInvoker.CanReachCompanion(noFile, "", noFileReason)
+        CheckEqLong "NoProjectFile_MadeNoCallAtAll", 0, noFile.CallCount
+
+        ' == an empty return is not malformed JSON ===========================
+        ' Nothing assigned comes back as Empty, which must surface as a null
+        ' value flagged returned_nothing -- never as an empty slot that leaves
+        ' the envelope unparseable.
+        Dim emptyRet As FakeRunnerApp
+        Set emptyRet = New FakeRunnerApp
+        emptyRet.SetReturn BASE & "." & ERRP, Array(0&, "", 0&)
+        Dim emptyResult As String
+        emptyResult = ScratchInvoker.InvokeCompanion(emptyRet, FILE)
+        Check "EmptyReturn_IsNotMalformed", InStr(emptyResult, """value"":,") = 0
+        Check "EmptyReturn_ValueIsNull", InStr(emptyResult, """value"":null") > 0
+        Check "EmptyReturn_ReportsReturnedNothing", _
+            InStr(emptyResult, """returned_nothing"":true") > 0
+
+        ' == a Nothing application is reported, not dereferenced =============
+        Dim nothingResult As String
+        nothingResult = ScratchInvoker.InvokeCompanion(Nothing, FILE)
+        Check "Invoke_NothingAppReportsFailure", InStr(nothingResult, """success"":false") > 0
+
+        Return Report()
+
+Raised:
+        Fail "RunAll raised after " & CStr(totalRun) & " test(s): " & _
+             CStr(Err.Number) & " " & Err.Description
+        Return Report()
+    End Function
+
+    Private Function Report() As String
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

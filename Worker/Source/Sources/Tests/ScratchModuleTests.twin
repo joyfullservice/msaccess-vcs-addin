@@ -1,0 +1,245 @@
+Module ScratchModuleTests
+
+    ' ===========================================================================
+    ' Tests for finding the scratch companion's module: the project is matched
+    ' by its FILE, the module by name, and nothing is ever created.
+    '
+    ' These run against test doubles rather than a live VBIDE, because the
+    ' guarantees that matter most here are NEGATIVE -- that no component is
+    ' created, that a name decoy is not taken, that a project that raises does
+    ' not end the search. None can be observed from a suite with no Access
+    ' present, so the doubles count the operations instead of the code
+    ' inferring them.
+    '
+    ' What is NOT tested here, and is covered by the live probe instead: that the
+    ' VBE reports the loaded companion under the file it was loaded from. That
+    ' is a claim about Access, and a double cannot witness it.
+    ' ===========================================================================
+
+    Private Const COMPANION_PATH As String = "C:\Users\Test\AppData\Roaming\MSAccessVCS\MSAccessVCSScratch.accda"
+    Private Const OTHER_PATH     As String = "C:\Users\Test\Documents\HostDatabase.accdb"
+    Private Const SCRATCH_NAME   As String = "modVcsScratch"
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+
+    Private Sub Reset()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Private Sub CheckEqLong(ByVal testName As String, ByVal expected As Long, ByVal actual As Long)
+        TestLog.Named testName
+        CheckEq testName, CStr(expected), CStr(actual)
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' Builders. Each returns a VBE holding the topology one test needs, and
+    ' keeps the components it seeded so a test can ask WHICH one came back.
+    ' ---------------------------------------------------------------------------
+
+    Private m_companionComp As FakeVbComponent
+    Private m_decoyComp     As FakeVbComponent
+
+    ' The companion's project, with its shipped module -- the normal case.
+    Private Function CompanionProject() As FakeVbProject
+        Dim proj As FakeVbProject
+        Set proj = New FakeVbProject
+        proj.Name = "MSAccessVCSScratch"
+        proj.FileNameValue = COMPANION_PATH
+
+        Set m_companionComp = New FakeVbComponent
+        m_companionComp.Name = SCRATCH_NAME
+        proj.VBComponents.Seed m_companionComp
+        Return proj
+    End Function
+
+    Private Function VbeWithCompanion() As FakeVbeRoot
+        Dim vbe As FakeVbeRoot
+        Set vbe = New FakeVbeRoot
+        vbe.VBProjects.AddProject CompanionProject()
+        Return vbe
+    End Function
+
+    ' Two projects sharing a Name: another copy of the companion, loaded from
+    ' elsewhere. Only FileName tells them apart. The decoy is listed FIRST and
+    ' carries the module too, so a lookup matching on Name returns the wrong
+    ' component -- and every assertion on "a module came back" still passes.
+    Private Function VbeWithNameDecoy() As FakeVbeRoot
+        Dim vbe As FakeVbeRoot
+        Set vbe = New FakeVbeRoot
+
+        Dim decoy As FakeVbProject
+        Set decoy = New FakeVbProject
+        decoy.Name = "MSAccessVCSScratch"
+        decoy.FileNameValue = OTHER_PATH
+        Set m_decoyComp = New FakeVbComponent
+        m_decoyComp.Name = SCRATCH_NAME
+        decoy.VBComponents.Seed m_decoyComp
+        vbe.VBProjects.AddProject decoy
+
+        vbe.VBProjects.AddProject CompanionProject()
+        Return vbe
+    End Function
+
+    Public Function RunAll() As String
+        ' An unexpected raise anywhere below would otherwise abandon the run and
+        ' report zero tests, which is indistinguishable from a suite that never
+        ' executed. Reporting what completed, plus the raise, keeps a crash
+        ' diagnosable and keeps the tests that DID run visible.
+        On Error GoTo Raised
+
+        Reset()
+
+        Dim finder As ScratchModule
+        Dim vbe    As FakeVbeRoot
+        Dim comp   As Object
+
+        ' -- the shipped module is found, and NOTHING is created ----------------
+        Set vbe = VbeWithCompanion()
+        Set finder = New ScratchModule
+        Set comp = finder.FindScratch(vbe, COMPANION_PATH, SCRATCH_NAME)
+
+        Check "Found_ReturnsTheComponent", Not (comp Is Nothing)
+        Check "Found_IsTheShippedOne", comp Is m_companionComp
+        CheckEqLong "Found_CreatesNothing", 0, vbe.VBProjects.Item(1).VBComponents.AddCount
+        CheckEq "Found_NoErrorReported", "", finder.LastError
+
+        ' -- a second call finds the same one, still creating nothing ----------
+        Set comp = finder.FindScratch(vbe, COMPANION_PATH, SCRATCH_NAME)
+        Check "Again_ReturnsTheComponent", comp Is m_companionComp
+        CheckEqLong "Again_StillCreatesNothing", 0, vbe.VBProjects.Item(1).VBComponents.AddCount
+        CheckEqLong "Again_ComponentCountUnchanged", 1, vbe.VBProjects.Item(1).VBComponents.Count
+
+        ' -- the path is matched without regard to case ------------------------
+        ' The VBE reports a library's FileName in upper case.
+        Set finder = New ScratchModule
+        Set comp = finder.FindScratch(vbe, UCase(COMPANION_PATH), SCRATCH_NAME)
+        Check "Path_CaseInsensitive", comp Is m_companionComp
+
+        ' -- the module is missing: reported, NEVER created --------------------
+        ' The companion is shipped whole; a missing module is an install problem,
+        ' and creating one would paper over it with a module that has none of the
+        ' error state, the accessor or the canary.
+        Set vbe = New FakeVbeRoot
+        Dim bare As FakeVbProject
+        Set bare = New FakeVbProject
+        bare.Name = "MSAccessVCSScratch"
+        bare.FileNameValue = COMPANION_PATH
+        vbe.VBProjects.AddProject bare
+
+        Set finder = New ScratchModule
+        Set comp = finder.FindScratch(vbe, COMPANION_PATH, SCRATCH_NAME)
+        Check "MissingModule_ReturnsNothing", comp Is Nothing
+        CheckEqLong "MissingModule_CreatesNothing", 0, vbe.VBProjects.Item(1).VBComponents.AddCount
+        Check "MissingModule_ErrorReported", Len(finder.LastError) > 0
+        Check "MissingModule_ErrorNamesTheModule", InStr(finder.LastError, SCRATCH_NAME) > 0
+
+        ' -- a name decoy: FileName decides, never Name ------------------------
+        Set vbe = VbeWithNameDecoy()
+        Set finder = New ScratchModule
+        Set comp = finder.FindScratch(vbe, COMPANION_PATH, SCRATCH_NAME)
+        Check "Decoy_NotTheDecoysComponent", Not (comp Is m_decoyComp)
+        Check "Decoy_TheCompanionsComponent", comp Is m_companionComp
+        Check "Decoy_ProjectByFileIsTheCompanion", _
+            finder.FindProjectByFile(vbe, COMPANION_PATH) Is vbe.VBProjects.Item(2)
+
+        ' -- a project that raises on FileName is skipped, not fatal -----------
+        ' Some entries in the live collection raise rather than return a path.
+        ' Guarding the enumeration as a whole would abandon the search at the
+        ' first such project and never reach the companion.
+        Dim hostile As FakeVbProject
+        Set hostile = New FakeVbProject
+        hostile.Name = "Broken"
+        hostile.FileNameRaises = True
+        Set vbe = New FakeVbeRoot
+        vbe.VBProjects.AddProject hostile
+        vbe.VBProjects.AddProject CompanionProject()
+
+        Set finder = New ScratchModule
+        Set comp = finder.FindScratch(vbe, COMPANION_PATH, SCRATCH_NAME)
+        Check "RaisingProject_Skipped", comp Is m_companionComp
+
+        ' The raising project must have been TRIED, and the search must have
+        ' carried on PAST it. Without both, "skipped it" is indistinguishable
+        ' from "never got there" -- and the second read is the one that proves
+        ' the guard is per-access rather than wrapped around the whole loop.
+        Check "RaisingProject_WasActuallyTried", _
+            vbe.VBProjects.Item(1).FileNameReadCount > 0
+        Check "RaisingProject_SearchContinuedPastIt", _
+            vbe.VBProjects.Item(2).FileNameReadCount > 0
+
+        ' -- the companion's project is absent entirely ------------------------
+        ' Not loaded, or loaded from elsewhere: report it, do not raise.
+        Set vbe = New FakeVbeRoot
+        Dim stranger As FakeVbProject
+        Set stranger = New FakeVbProject
+        stranger.Name = "SomethingElse"
+        stranger.FileNameValue = OTHER_PATH
+        vbe.VBProjects.AddProject stranger
+
+        Set finder = New ScratchModule
+        Set comp = finder.FindScratch(vbe, COMPANION_PATH, SCRATCH_NAME)
+        Check "NoCompanion_ReturnsNothing", comp Is Nothing
+        Check "NoCompanion_ErrorReported", Len(finder.LastError) > 0
+        CheckEqLong "NoCompanion_CreatedNothing", 0, _
+            vbe.VBProjects.Item(1).VBComponents.AddCount
+
+        ' The search must actually have HAPPENED. Returning Nothing without
+        ' looking produces exactly the same result as looking and finding
+        ' nothing, so every assertion above this one is satisfied by an
+        ' implementation that never enumerates. This is the only assertion in
+        ' the block that can tell those two apart.
+        Check "NoCompanion_ProjectsWereExamined", _
+            vbe.VBProjects.Item(1).FileNameReadCount > 0
+
+        ' -- nothing to search: Nothing, reported ------------------------------
+        Set finder = New ScratchModule
+        Set comp = finder.FindScratch(Nothing, COMPANION_PATH, SCRATCH_NAME)
+        Check "NoVbe_ReturnsNothing", comp Is Nothing
+        Check "NoVbe_ErrorReported", Len(finder.LastError) > 0
+
+        Return Report()
+
+Raised:
+        Fail "RunAll raised after " & CStr(totalRun) & " test(s): " & _
+             CStr(Err.Number) & " " & Err.Description
+        Return Report()
+    End Function
+
+    Private Function Report() As String
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

@@ -1,0 +1,295 @@
+Module CancellationTests
+
+    ' ===========================================================================
+    ' Tests for stopping a job.
+    '
+    ' The thing being pinned down is not the mechanism -- a multi-object wait is
+    ' unremarkable -- but the HONESTY of the result. Cancelling stops waiting and
+    ' asks the worker to stop; it cannot undo work already done. Every assertion
+    ' here exists to stop the code claiming more than that:
+    '
+    '   - a cancel request reports that the REQUEST was made, never that the work
+    '     stopped;
+    '   - a cancelled wait is distinguishable from a timeout and from success,
+    '     because the caller's correct response differs for each;
+    '   - a cancel arriving after completion does NOT retroactively turn a
+    '     finished job into a cancelled one;
+    '   - a worker that will not die is reported as still running rather than as
+    '     successfully terminated.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function GetTickCount64 Lib "kernel32" () As LongLong
+    Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+
+    Private Const TIMEOUT_SHORT_MS As Long = 300
+
+    ' A pid that is not a live process. Chosen high and odd; the tests also
+    ' assert it is genuinely absent rather than trusting that.
+    Private Const PID_NOT_RUNNING As Long = 999999
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+    Private seq         As Long
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+        seq = 0
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Private Function UniqueTag() As String
+        seq = seq + 1
+        Return "MSAccessVCSCancel_" & CStr(GetTickCount64()) & "_" & CStr(seq)
+    End Function
+
+    Private Function UniqueEventName() As String
+        Return "Local\" & UniqueTag()
+    End Function
+
+    Private Function UniqueResultPath() As String
+        Return Environ("TEMP") & "\" & UniqueTag() & ".json"
+    End Function
+
+    ' How many files this suite created still exist in the temp directory.
+    Private Function CountOwnTempFiles() As Long
+        On Error Resume Next
+        Dim oFso As Object
+        Set oFso = CreateObject("Scripting.FileSystemObject")
+        Dim oFolder As Object
+        Set oFolder = oFso.GetFolder(Environ("TEMP"))
+        Dim lngCount As Long
+        Dim oFile As Object
+        For Each oFile In oFolder.Files
+            If Left(oFile.Name, 18) = "MSAccessVCSCancel_" Then lngCount = lngCount + 1
+        Next
+        If Err.Number <> 0 Then Err.Clear
+        Return lngCount
+    End Function
+
+    Private Function FileExists(ByVal path As String) As Boolean
+        On Error Resume Next
+        Dim oFso As Object
+        Set oFso = CreateObject("Scripting.FileSystemObject")
+        Dim blnFound As Boolean
+        blnFound = oFso.FileExists(path)
+        If Err.Number <> 0 Then Err.Clear: Return False
+        Return blnFound
+    End Function
+
+    ' Removes a path AND the published result beside it.
+    '
+    ' A publish no longer writes to the path it is given: it lands on the ready path,
+    ' so a caller that deletes only what it named leaves the answer behind. Every
+    ' cleanup in this suite passes the reservation, and each one was leaking a .done
+    ' file per job -- caught by NoStaleMarkersLeftBehind, which is exactly the leak
+    ' that assertion exists to refuse.
+    '
+    ' Handled HERE rather than at each call site so a future cleanup cannot forget:
+    ' the sites name a job, and this knows what a job owns.
+    Private Sub DeleteIfPresent(ByVal path As String)
+        On Error Resume Next
+        Dim oFso As Object
+        Set oFso = CreateObject("Scripting.FileSystemObject")
+        If oFso.FileExists(path) Then oFso.DeleteFile(path)
+        Dim strReady As String
+        strReady = JobContract.ResultReadyPath(path)
+        If Len(strReady) > 0 Then
+            If oFso.FileExists(strReady) Then oFso.DeleteFile(strReady)
+        End If
+        Err.Clear
+    End Sub
+
+    Public Function RunAll() As String
+        Reset()
+
+        Dim transport As IResultTransport
+        Set transport = New NamedEventTransport
+
+        Dim strEnvelope As String
+        Dim strPath     As String
+        Dim strEvent    As String
+        Dim strCancel   As String
+
+        ' ===================================================================
+        ' The double reports the new statuses in the same shape
+        ' ===================================================================
+        Dim fake As FakeResultTransport
+        Set fake = New FakeResultTransport
+        fake.Init(True, False, "", 7)
+        fake.SetWaitStatus("cancelled")
+
+        strEnvelope = fake.WaitForResult("p", "e", "c", 0, 1000)
+        CheckEq "Fake_ReportsCancelled", "cancelled", JsonHelpers.ParseString(strEnvelope, "wait_status")
+        ' Cancellation is an outcome, not an error. If the double called it a
+        ' failure, every consumer test would take the wrong branch.
+        Check "Fake_CancelledIsNotAnError", JsonHelpers.ParseBool(strEnvelope, "success")
+
+        fake.SetWaitStatus("worker_died")
+        strEnvelope = fake.WaitForResult("p", "e", "c", 0, 1000)
+        CheckEq "Fake_ReportsWorkerDied", "worker_died", JsonHelpers.ParseString(strEnvelope, "wait_status")
+
+        Check "Fake_CancelWasRecorded", fake.CancelCount() = 0
+        fake.RequestCancel("p", "some-event")
+        Check "Fake_CancelCounted", fake.CancelCount() = 1
+
+        ' ===================================================================
+        ' Requesting cancellation
+        ' ===================================================================
+        strPath = UniqueResultPath()
+        strCancel = UniqueEventName()
+        strEnvelope = transport.RequestCancel(strPath, strCancel)
+        Check "Cancel_RequestSucceeds", JsonHelpers.ParseBool(strEnvelope, "success")
+        ' The marker must actually exist, or a cancellation requested before
+        ' anyone waits would be lost the moment the event handle closes.
+        Check "Cancel_LeavesDurableMarker", FileExists(strPath & ".cancel")
+        DeleteIfPresent strPath & ".cancel"
+
+        ' An empty name is a caller error, not something to signal silently.
+        strEnvelope = transport.RequestCancel(UniqueResultPath(), "")
+        Check "Cancel_EmptyNameFails", Not JsonHelpers.ParseBool(strEnvelope, "success")
+        Check "Cancel_EmptyNameGivesReason", _
+            Len(JsonHelpers.ParseString(strEnvelope, "error_message")) > 0
+
+        ' ===================================================================
+        ' A wait observes cancellation
+        ' ===================================================================
+        ' Cancel first, then wait. Manual-reset means the already-set cancel is
+        ' still visible, exactly as it is for completion -- so this needs no
+        ' second thread to be a real test of the wake path.
+        strPath = UniqueResultPath()
+        strEvent = UniqueEventName()
+        strCancel = UniqueEventName()
+        transport.RequestCancel(strPath, strCancel)
+
+        Dim llStart As LongLong
+        llStart = GetTickCount64()
+        strEnvelope = transport.WaitForResult(strPath, strEvent, strCancel, 0, 5000)
+        Dim lngElapsed As Long
+        lngElapsed = CLng(GetTickCount64() - llStart)
+
+        CheckEq "Wait_ObservesCancel", "cancelled", JsonHelpers.ParseString(strEnvelope, "wait_status")
+        ' It must wake on the cancel, not sit out the timeout and report it late.
+        Check "Wait_CancelWakesPromptly", lngElapsed < 2000
+        DeleteIfPresent strPath & ".cancel"
+
+        ' -- a completed job is NOT retroactively cancelled ------------------
+        ' Both events are set. Completion must win: the work finished, and
+        ' reporting it as cancelled would discard a result that exists.
+        strPath = UniqueResultPath()
+        strEvent = UniqueEventName()
+        strCancel = UniqueEventName()
+        transport.Publish(strPath, strEvent, "{""done"":true}")
+        transport.RequestCancel(strPath, strCancel)
+
+        strEnvelope = transport.WaitForResult(strPath, strEvent, strCancel, 0, 5000)
+        CheckEq "CompletionBeatsLateCancel", "completed", _
+            JsonHelpers.ParseString(strEnvelope, "wait_status")
+        Check "CompletionBeatsLateCancel_KeepsPayload", _
+            Len(JsonHelpers.ParseString(strEnvelope, "payload")) > 0
+        DeleteIfPresent strPath
+        DeleteIfPresent strPath & ".cancel"
+
+        ' -- no cancel name means the wait behaves as before ------------------
+        strEnvelope = transport.WaitForResult(UniqueResultPath(), UniqueEventName(), "", 0, TIMEOUT_SHORT_MS)
+        CheckEq "NoCancelName_StillTimesOut", "timed_out", _
+            JsonHelpers.ParseString(strEnvelope, "wait_status")
+
+        ' ===================================================================
+        ' Watching for a worker that died
+        ' ===================================================================
+        ' A pid that is not running must be reported as death rather than as a
+        ' timeout -- that distinction is the whole reason the pid is passed.
+        Check "DeadPid_IsNotRunning", Not WorkerProcess.IsRunning(PID_NOT_RUNNING)
+
+        strEnvelope = transport.WaitForResult(UniqueResultPath(), UniqueEventName(), "", _
+                                              PID_NOT_RUNNING, 5000)
+        CheckEq "DeadWorker_ReportedAsDied", "worker_died", _
+            JsonHelpers.ParseString(strEnvelope, "wait_status")
+
+        ' A pid of 0 means "do not watch", and must not be mistaken for a dead
+        ' process -- otherwise every non-cancellable wait would report death.
+        strEnvelope = transport.WaitForResult(UniqueResultPath(), UniqueEventName(), "", 0, TIMEOUT_SHORT_MS)
+        CheckEq "ZeroPid_NotTreatedAsDeath", "timed_out", _
+            JsonHelpers.ParseString(strEnvelope, "wait_status")
+
+        ' This process is alive, so watching it must not produce a death report.
+        strEnvelope = transport.WaitForResult(UniqueResultPath(), UniqueEventName(), "", _
+                                              GetCurrentProcessId(), TIMEOUT_SHORT_MS)
+        CheckEq "LiveWorker_TimesOutNotDies", "timed_out", _
+            JsonHelpers.ParseString(strEnvelope, "wait_status")
+
+        ' A published result must still win over a dead worker: the job finished
+        ' and then the process exited, which is the normal ending, not a failure.
+        strPath = UniqueResultPath()
+        strEvent = UniqueEventName()
+        transport.Publish(strPath, strEvent, "{""done"":true}")
+        strEnvelope = transport.WaitForResult(strPath, strEvent, "", PID_NOT_RUNNING, 5000)
+        CheckEq "ResultBeatsDeadWorker", "completed", _
+            JsonHelpers.ParseString(strEnvelope, "wait_status")
+        DeleteIfPresent strPath
+        DeleteIfPresent strPath & ".cancel"
+
+        ' ===================================================================
+        ' Terminating a worker
+        ' ===================================================================
+        Check "IsRunning_ThisProcess", WorkerProcess.IsRunning(GetCurrentProcessId())
+        Check "IsRunning_ZeroIsFalse", Not WorkerProcess.IsRunning(0)
+
+        strEnvelope = WorkerProcess.TerminateWorker(PID_NOT_RUNNING, 100)
+        CheckEq "Terminate_AlreadyGone", "already_exited", _
+            JsonHelpers.ParseString(strEnvelope, "outcome")
+        Check "Terminate_AlreadyGone_IsSuccess", JsonHelpers.ParseBool(strEnvelope, "success")
+
+        strEnvelope = WorkerProcess.TerminateWorker(0, 100)
+        Check "Terminate_ZeroPidFails", Not JsonHelpers.ParseBool(strEnvelope, "success")
+
+        ' -- the suite must leave nothing behind ------------------------------
+        ' Asserted, not merely tidied. A leaked cancel marker is not cosmetic:
+        ' it accumulates once per run, and a marker left on a path that is ever
+        ' reused would cancel the next job using it before that job began.
+        Check "NoStaleMarkersLeftBehind", CountOwnTempFiles() = 0
+
+        ' -- nothing here may create a window ---------------------------------
+        Check "NoDialogCreated", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

@@ -1,0 +1,448 @@
+Module BuildAndInstallJobTests
+
+    ' ===========================================================================
+    ' Tests for rebuilding the add-in from source and installing the result.
+    '
+    ' THIS JOB HAS TWO SUCCESS GATES, NOT ONE, and that is the whole reason the
+    ' tests are shaped this way. A build can import every source file cleanly and
+    ' still not compile -- measured, not supposed: BuildHeadless returned
+    ' {"success":true,"errorCount":0} for a source tree containing an undefined
+    ' identifier under Option Explicit, and shipped the broken code into the
+    ' .accda. errorCount counts IMPORT errors. So "the build succeeded" and "the
+    ' result is installable" are different questions, and the dangerous case --
+    ' the one that would otherwise reach a user machine -- is the build that
+    ' passes the first and fails the second.
+    '
+    ' WHAT IS TESTED HERE AND WHAT IS NOT. These are unit tests over the job's
+    ' decisions: which phase a result names, whether install is reached, what the
+    ' envelope carries. They deliberately do NOT drive a real build -- that takes
+    ' ~57 s, needs a spawned Access instance, and rewrites a real .accda. The
+    ' phases are driven through injected outcomes so every branch is reachable in
+    ' milliseconds and deterministically. The real build is proven by running it:
+    ' rebuilding and installing the add-in from an actual source tree.
+    '
+    ' THE ASSERTION MOST EASILY FAKED GREEN: "install did not run". A job that
+    ' did nothing at all satisfies it. So every not-installed test also asserts
+    ' the phase that stopped it, and the happy path asserts install DID run --
+    ' the pair is what makes either meaningful.
+    '
+    ' NO WINDOW. EVER. The install this replaces pops a visible console -- a .cmd
+    ' written by modInstall.OpenAddinFile, polling with ping-as-sleep and a step
+    ' counter, launched with vbNormalFocus. Removing that is the visible point of
+    ' this work, so a test pins it rather than trusting it: the job must not ask
+    ' for a normal-focus shell.
+    ' ===========================================================================
+
+    Private totalRun As Long
+    Private totalPassed As Long
+    Private failures As String
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    ' A RAISED ERROR IS A FAILURE, AND WITHOUT THIS IT READS AS A PASS.
+    '
+    ' Under On Error Resume Next a function that raises returns its type's
+    ' DEFAULT -- "" for String, False for Boolean, 0 for Long -- and the
+    ' assertion then evaluates that default as though it were an answer. Measured
+    ' on this suite while every member of the job raised: 25 of 33 assertions
+    ' PASSED. `Not
+    ' BuildSucceeded(...)` became `Not False`; `InstallWindowStyle() = 0` became
+    ' `0 = 0`. Only the seven doing InStr on a returned string failed, because
+    ' InStr over "" is 0.
+    '
+    ' So Err is inspected before the condition, and a pending error fails the
+    ' check no matter what the condition says. Cleared afterwards so one raise
+    ' cannot be charged to the next assertion as well.
+    ' THE GUARD HAS TO LIVE WHERE THE CALL HAPPENS, not in the checker.
+    '
+    ' An error handler in VBA is PER PROCEDURE. `On Error Resume Next` in RunAll
+    ' does not extend into Check, so when a member raises while being evaluated
+    ' as Check's argument, the error unwinds into Check -- which has no handler
+    ' of its own -- and is gone by the time Check inspects Err. An earlier
+    ' version of this suite put the inspection inside Check and it caught two of
+    ' twenty-seven raises: only the two whose call was assigned to a variable in
+    ' RunAll first, leaving Err set on the following line.
+    '
+    ' So each assertion that calls into the module under test captures the value
+    ' FIRST, on its own line in RunAll where the handler is live, and passes the
+    ' captured value to the checker. CheckCall does the Err inspection at that
+    ' point, which is the only place the error is still visible.
+    Private Sub CheckCall(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If Err.Number <> 0 Then
+            Fail(testName & ": raised " & CStr(Err.Number) & " " & Err.Description)
+            Err.Clear
+            Exit Sub
+        End If
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEqCall(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If Err.Number <> 0 Then
+            Fail(testName & ": raised " & CStr(Err.Number) & " " & Err.Description)
+            Err.Clear
+            Exit Sub
+        End If
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Public Function RunAll() As String
+        Reset()
+
+        ' A RAISE MUST NOT TAKE THE HARNESS DOWN WITH IT.
+        '
+        ' The runner now traps each suite, so an error escaping here is recorded
+        ' as this suite ERRORED and the other suites still run. But everything
+        ' after the raise in THIS suite would still go unreported, and before
+        ' that trap existed a raise aborted the whole run with no counts at all
+        ' -- which is exactly what happened to this suite while every member of the
+        ' job raised.
+        '
+        ' Resume Next is right whatever state the code under test is in: a member
+        ' that raises records a failed assertion and the run continues, rather than
+        ' hiding every test after it. Err is cleared between checks
+        ' so a stale number cannot be read as the next check's result.
+        On Error Resume Next
+
+        ' EVERY CALL BELOW IS CAPTURED TO A LOCAL BEFORE IT IS CHECKED.
+        '
+        ' Not a style choice: `On Error Resume Next` is live HERE, in RunAll, and
+        ' nowhere else. A member that raises while being evaluated as an argument
+        ' to Check unwinds into Check, which has no handler, and Err is already
+        ' clear by the time anything looks at it. Capturing first keeps the raise
+        ' visible on the line that follows, which is the only place it can be
+        ' charged to the right assertion.
+        Dim strActual As String
+        Dim blnActual As Boolean
+        Dim lngActual As Long
+
+        ' == the build is reached through the API dispatcher, not directly =======
+        '
+        ' BuildHeadless is a METHOD on clsVersionControl, so
+        ' Run "<lib>.BuildHeadless" fails with "cannot find the procedure" -- it
+        ' cost a probe run to learn. The module-level API dispatcher is what
+        ' Application.Run can see, and it reaches the method by CallByName.
+        strActual = BuildAndInstallJob.BuildEntryPoint("C:\lib\Version Control")
+        CheckEqCall "Build_CallsThroughTheApiDispatcher", "C:\lib\Version Control.API", strActual
+
+        strActual = BuildAndInstallJob.BuildMethodName()
+        CheckEqCall "Build_NamesTheMethodAsAnArgument", "BuildHeadless", strActual
+
+        ' == the install uses a DIFFERENT door, and must keep doing so ===========
+        '
+        ' MEASURED, not anticipated: sent through the API dispatcher, the install
+        ' call raised error 438. modAPI.API redirects a call made from a database
+        ' running its own code to the INSTALLED add-in, so the call went to the old
+        ' installed copy and asked it for a method only the new one had.
+        '
+        ' Fixing the 438 by installing the new add-in first would NOT have fixed
+        ' this. With the method present on both, the redirect would have sent the
+        ' install to the installed copy, which would then install itself over
+        ' itself -- refused by InstallVCSAddin's source-equals-destination guard.
+        ' The redirect is the fault in both cases, so the fix is to not be routed.
+        '
+        ' InstallHeadless is therefore also a MODULE procedure, which
+        ' Application.Run resolves by name without going through the dispatcher.
+        ' If someone ever "tidies" this to reuse BuildEntryPoint, the 438 comes
+        ' back -- which is what this assertion is here to stop.
+        strActual = BuildAndInstallJob.InstallEntryPoint("C:\repo\Version Control")
+        CheckEqCall "Install_CallsTheModuleProcedureDirectly", _
+            "C:\repo\Version Control.InstallHeadless", strActual
+
+        strActual = BuildAndInstallJob.InstallEntryPoint("C:\repo\Version Control")
+        CheckCall "Install_DoesNotGoThroughTheApiDispatcher", InStr(strActual, ".API") = 0
+
+        ' The two entry points must not collapse into one. Same library path in,
+        ' different targets out.
+        CheckCall "Install_AndBuildUseDifferentEntryPoints", _
+            BuildAndInstallJob.InstallEntryPoint("C:\x\Lib") <> _
+            BuildAndInstallJob.BuildEntryPoint("C:\x\Lib")
+
+        ' An empty library path cannot yield a bare ".InstallHeadless", which
+        ' Application.Run would try to resolve against the wrong project.
+        strActual = BuildAndInstallJob.InstallEntryPoint("")
+        CheckEqCall "Install_EmptyLibPathYieldsNoTarget", "", strActual
+
+        ' == a clean build reports its numbers, not a log path to grep ==========
+        '
+        ' What this replaces: polling a logs folder for a file containing
+        ' "TOTAL RUNTIME:", then matching "Done. (" and the absence of
+        ' "CRITICAL:". Three English substrings deciding a release gate.
+        blnActual = BuildAndInstallJob.BuildSucceeded( _
+            "{""success"":true,""errorCount"":0,""warningCount"":0}")
+        CheckCall "Build_CleanResultIsSuccess", blnActual
+
+        ' A LOGGED ERROR IS NOT A DAMAGED ARTEFACT, and conflating the two makes
+        ' the gate refuse builds that are perfectly installable.
+        '
+        ' Measured on the first real run of this job: the build reported
+        ' {"success":true,"errorCount":1} because the ACCESSIBILITY PROBE timed
+        ' out during it. That is orchestration noise -- it says nothing about
+        ' whether the source imported -- and the build went on to produce a
+        ' database. Refusing it was a false negative, not a safety margin.
+        '
+        ' `success` is the artefact signal and already carries this distinction:
+        ' modBuild sets it to `blnSuccess And (Operation.ErrorLevel <>
+        ' eelCritical)`, where blnSuccess is assigned only after the build
+        ' completes its work. The severity ladder is explicit that eelError means
+        ' "displayed and logged" and the build CONTINUES, while only eelCritical
+        ' cancels. `errorCount` is a tally of everything logged, from any source.
+        '
+        ' So the count is REPORTED, never used to refuse. The artefact check that
+        ' actually matters is the compile gate, which catches the case errorCount
+        ' provably misses: a build that imports every file cleanly and produces
+        ' code that does not compile.
+        blnActual = BuildAndInstallJob.BuildSucceeded( _
+            "{""success"":true,""errorCount"":3,""warningCount"":0}")
+        CheckCall "Build_LoggedErrorsDoNotFailTheGate", blnActual
+
+        ' success:false IS a refusal, and it is the one that matters. modBuild
+        ' computes it as `blnSuccess And (ErrorLevel <> eelCritical)`, so false
+        ' means either the build did not run to completion or something critical
+        ' cancelled it -- both of which mean there is no artefact worth
+        ' installing. A clean errorCount does not rescue it.
+        blnActual = BuildAndInstallJob.BuildSucceeded("{""success"":false,""errorCount"":0}")
+        CheckCall "Build_FalseSuccessFailsTheGate", Not blnActual
+
+        ' AND A CRITICAL FAILURE IS STILL REFUSED WHEN ERRORS WERE ALSO LOGGED.
+        ' Pinned separately so nobody reads the relaxed errorCount rule above as
+        ' permission to install anything that reports a count. The two readings
+        ' are independent: the count is ignored, success is not.
+        blnActual = BuildAndInstallJob.BuildSucceeded("{""success"":false,""errorCount"":7}")
+        CheckCall "Build_FalseSuccessFailsEvenWithErrorsLogged", Not blnActual
+
+        ' An unparseable answer is NOT a pass. A build whose result cannot be
+        ' read is exactly as uninstallable as one that failed, and defaulting to
+        ' success here would reinstate the failure mode this job removes.
+        blnActual = BuildAndInstallJob.BuildSucceeded("")
+        CheckCall "Build_UnreadableResultFailsTheGate", Not blnActual
+
+        blnActual = BuildAndInstallJob.BuildSucceeded("not json at all")
+        CheckCall "Build_GarbageResultFailsTheGate", Not blnActual
+
+        ' == THE GATE THAT MATTERS: imports clean, does not compile =============
+        '
+        ' This is the measured case. A build reporting success with errorCount 0
+        ' whose output does not compile must NOT be installed, and the phase must
+        ' say compile -- not build, which passed, and not install, which never ran.
+        strActual = BuildAndInstallJob.PhaseFor(True, False, False)
+        CheckEqCall "Compile_FailureStopsBeforeInstall", "compile", strActual
+
+        blnActual = BuildAndInstallJob.WouldInstall(True, False)
+        CheckCall "Compile_FailureMeansNotInstalled", Not blnActual
+
+        blnActual = BuildAndInstallJob.WouldInstall(True, True)
+        CheckCall "Compile_SuccessAllowsInstall", blnActual
+
+        blnActual = BuildAndInstallJob.WouldInstall(False, True)
+        CheckCall "Build_FailureMeansNotInstalled", Not blnActual
+
+        ' == the phase names which gate stopped it ==============================
+        '
+        ' Preserves the taxonomy FailRebuild already uses -- build-failed,
+        ' compile-failed, install-failed -- so nothing a caller can distinguish
+        ' today is lost, and refines it with the waits that precede them.
+        strActual = BuildAndInstallJob.PhaseFor(False, False, False)
+        CheckEqCall "Phase_BuildFailure", "build", strActual
+
+        strActual = BuildAndInstallJob.PhaseFor(True, True, False)
+        CheckEqCall "Phase_InstallFailure", "install", strActual
+
+        strActual = BuildAndInstallJob.PhaseFor(True, True, True)
+        CheckEqCall "Phase_Complete", "complete", strActual
+
+        ' == a compile failure LEAVES ACCESS OPEN, deliberately =================
+        '
+        ' The current code does this so a developer can run Debug > Compile and
+        ' find the error, and it is a feature rather than an oversight. It is the
+        ' one place this job does not clean up after itself, so it is pinned:
+        ' tidying up here would leave the developer with nothing to inspect.
+        blnActual = BuildAndInstallJob.KeepsInstanceOpen("compile")
+        CheckCall "Compile_FailureKeepsTheInstanceOpen", blnActual
+
+        blnActual = BuildAndInstallJob.KeepsInstanceOpen("build")
+        CheckCall "Build_FailureDoesNotKeepTheInstanceOpen", Not blnActual
+
+        blnActual = BuildAndInstallJob.KeepsInstanceOpen("complete")
+        CheckCall "Complete_DoesNotKeepTheInstanceOpen", Not blnActual
+
+        ' == install is proven by OBSERVED EFFECT, never by a command returning ==
+        '
+        ' A command that exits 0 has told you it ran, not that it installed. The
+        ' installed file timestamp moving is the evidence, and the current code
+        ' already gets this right -- it is carried over rather than reinvented.
+        blnActual = BuildAndInstallJob.InstallProven(#2026-09-24 10:00:00#, #2026-09-24 10:05:00#)
+        CheckCall "Install_NewerTimestampIsProof", blnActual
+
+        blnActual = BuildAndInstallJob.InstallProven(#2026-09-24 10:00:00#, #2026-09-24 10:00:00#)
+        CheckCall "Install_UnchangedTimestampIsNotProof", Not blnActual
+
+        blnActual = BuildAndInstallJob.InstallProven(#2026-09-24 10:05:00#, #2026-09-24 10:00:00#)
+        CheckCall "Install_OlderTimestampIsNotProof", Not blnActual
+
+        ' == NO CONSOLE WINDOW, AND NO COMMAND LINE AT ALL =====================
+        '
+        ' What this removes: modInstall.OpenAddinFile writes a .cmd -- ping as a
+        ' sleep, a step counter instead of a deadline, ECHO lines telling the user
+        ' to wait -- and runs it with Shell(..., vbNormalFocus).
+        '
+        ' THE JOB NO LONGER LAUNCHES MSACCESS.EXE EITHER. An install used to be
+        ' "<exe> <file> /cmd INSTALL", hidden, with a status file to poll; the
+        ' members that built and read that -- InstallCommand, InstallWindowStyle,
+        ' RunHidden, InstallerStatus, InstallerError, InstallerReportedSuccess --
+        ' are gone with their thirteen assertions, because a command-line Access
+        ' ALWAYS draws its splash. /nostartup does not prevent it (measured: the
+        ' window appeared within 700 ms), and neither does a hidden window style,
+        ' so the flash could not be fixed while the install went through a command
+        ' line at all. The install is now a COM call into the built add-in, which
+        ' starts windowless and stays that way -- confirmed on a real run, no
+        ' splash -- and answers with a return value instead of a file.
+        '
+        ' What survives is the property those tests were really protecting.
+        blnActual = BuildAndInstallJob.UsesBatchFile()
+        CheckCall "Install_WritesNoBatchFile", Not blnActual
+
+        ' == the envelope ======================================================
+        '
+        ' One verdict field per job type -- accessible / saved / removed /
+        ' installed -- so a collector keyed by job id reads the right one.
+        Dim strEnv As String
+        strEnv = BuildAndInstallJob.CompletedEnvelope(True, "complete", _
+            "{""success"":true,""errorCount"":0}", "C:\i\Version Control.accda")
+        CheckCall "Envelope_CarriesTheInstalledVerdict", _
+            InStr(1, strEnv, """installed"":true") > 0
+        Check "Envelope_CarriesThePhase", InStr(1, strEnv, """phase"":""complete""") > 0
+        Check "Envelope_CarriesTheBuildResult", InStr(1, strEnv, """errorCount""") > 0
+        Check "Envelope_CarriesTheInstalledPath", _
+            InStr(1, strEnv, "Version Control.accda") > 0
+
+        ' A failure envelope must still be a well-formed answer, naming its phase
+        ' and carrying a reason. A caller that cannot tell WHY is back to the
+        ' single opaque timeout this whole branch exists to remove.
+        Dim strFail As String
+        strFail = BuildAndInstallJob.FailedEnvelope("compile", _
+            "The rebuilt add-in does not compile, so it was not installed.")
+        CheckCall "FailEnvelope_NotInstalled", InStr(1, strFail, """installed"":false") > 0
+        Check "FailEnvelope_NamesThePhase", InStr(1, strFail, """phase"":""compile""") > 0
+        Check "FailEnvelope_CarriesAReason", InStr(1, strFail, "does not compile") > 0
+
+        ' == the install reports to a PERSON, and only when one asked ===========
+        '
+        ' What this restores: the batch file used to finish by OPENING the
+        ' installed add-in, which showed "Installation Complete!" and quit again.
+        ' The worker replaced the batch file's waiting and the reporting went with
+        ' it, so a rebuild completed in silence -- correct behaviour and no way to
+        ' know it.
+        '
+        ' UNATTENDED MUST STAY SILENT. A modal dialog in a process with no
+        ' interactive user does not fail a job, it HANGS it, and hangs whatever
+        ' waits on the result. The status file carries the outcome for anything
+        ' automated.
+        blnActual = BuildAndInstallJob.ShouldNotify(False)
+        CheckCall "Notify_AttendedInstallTellsTheUser", blnActual
+
+        blnActual = BuildAndInstallJob.ShouldNotify(True)
+        CheckCall "Notify_UnattendedInstallStaysSilent", Not blnActual
+
+        ' == the failure message ================================================
+        '
+        ' THE GAP THIS CLOSES, observed rather than imagined: a compile failure
+        ' reported itself correctly to the status file and said nothing at all to
+        ' the person watching, who saw a build run, a worker exit, and an Access
+        ' window left behind that looked stranded rather than handed over. Success
+        ' had a dialog; failure did not.
+        '
+        ' The same attended-only rule governs both, so ShouldNotify above is what
+        ' keeps this silent for CI -- these assertions cover the WORDING, which is
+        ' the part that has to survive somebody editing a Select Case.
+        Dim strMsg As String
+
+        ' Every phase must offer a next move. A message that only names the
+        ' failure leaves the reader exactly where the status file did.
+        strMsg = BuildAndInstallJob.SuggestedActionFor("compile")
+        CheckCall "Failure_CompileSaysAccessIsStillOpen", _
+            InStr(strMsg, "left open") > 0 And InStr(strMsg, "Debug > Compile") > 0
+
+        ' The compile case is the ONLY one that leaves an instance behind, so it
+        ' is the only one allowed to say so -- telling the user to go look at a
+        ' window that was already closed is worse than saying nothing.
+        strMsg = BuildAndInstallJob.SuggestedActionFor("build")
+        CheckCall "Failure_BuildDoesNotClaimAnOpenInstance", _
+            InStr(strMsg, "left open") = 0 And InStr(strMsg, "build log") > 0
+
+        strMsg = BuildAndInstallJob.SuggestedActionFor("install")
+        CheckCall "Failure_InstallPointsAtTheInstallFolder", _
+            InStr(strMsg, "install folder") > 0
+
+        strMsg = BuildAndInstallJob.SuggestedActionFor("lock_wait")
+        CheckCall "Failure_LockWaitSaysCloseAccess", _
+            InStr(strMsg, "Close every open") > 0
+
+        ' An unrecognised phase still has to produce usable advice rather than an
+        ' empty string -- the Else arm is a real path, not a formality.
+        strMsg = BuildAndInstallJob.SuggestedActionFor("something_new")
+        CheckCall "Failure_UnknownPhaseStillAdvises", Len(strMsg) > 0
+
+        ' The assembled message carries BOTH halves: what happened, then what to
+        ' do about it.
+        strMsg = BuildAndInstallJob.FailureMessage("compile", "the reason given")
+        CheckCall "Failure_MessageCarriesTheReason", InStr(strMsg, "the reason given") > 0
+        CheckCall "Failure_MessageCarriesTheAction", InStr(strMsg, "Debug > Compile") > 0
+        CheckCall "Failure_MessageNamesTheAddIn", _
+            InStr(strMsg, "could not be rebuilt") > 0
+
+        ' == nothing here may create a window ===================================
+        Check "NoDialogCreated", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+
+        Return Report()
+    End Function
+
+    Private Function Report() As String
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module
