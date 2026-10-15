@@ -146,42 +146,6 @@ End Function
 
 
 '---------------------------------------------------------------------------------------
-' Procedure : DeleteDatabaseObject
-' Author    : Adam Waller
-' Date      : 3/2/2023
-' Purpose   : Delete a database object from the current database. (The reason we are
-'           : not just using the native command is because when it is initiated from
-'           : the add-in, it will delete any object with the same name in the add-in
-'           : before deleting the one in the current database. This will cause the
-'           : add-in file to be currupted, and the operation will fail.)
-'---------------------------------------------------------------------------------------
-'
-Public Function WIP_DeleteDatabaseObject(intType As AcObjectType, strName As String, Optional blnWaitForQueue As Boolean = True)
-
-    ' Don't use the following method from the add-in! Instead, we need to call
-    ' it from an external process so it deletes from the current database first.
-    'DoCmd.DeleteObject acModule, "basModule"
-    CallWorker strName, 5, "DeleteDatabaseObject", intType, strName
-    If blnWaitForQueue Then Me.WaitForQueue 5, "DeleteDatabaseObject", 0.25
-
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : RenameDatabaseObject
-' Author    : Adam Waller
-' Date      : 3/3/2023
-' Purpose   : Rename the specified database object
-'---------------------------------------------------------------------------------------
-'
-Public Function WIP_RenameDatabaseObject(strNewName As String, intType As AcObjectType, _
-    strOldName As String, Optional blnWaitForQueue As Boolean = True)
-    CallWorker strNewName, 3, "RenameDatabaseObject", strNewName, intType, strOldName
-    If blnWaitForQueue Then Me.WaitForQueue 3, "RenameDatabaseObject", 0.1
-End Function
-
-
-'---------------------------------------------------------------------------------------
 ' Procedure : WaitForQueue
 ' Author    : Adam Waller
 ' Date      : 3/2/2023
@@ -977,14 +941,6 @@ Sub Main()
 
     ' Determine specified action (More complex actions can be split out into subs)
     Select Case strAction
-
-        Case "DeleteDatabaseObject"
-            ' Type, Name
-            objApp.DoCmd.DeleteObject WScript.Arguments(3), WScript.Arguments(4)
-
-        Case "RenameDatabaseObject"
-            ' New name, Type, Old Name
-            objApp.DoCmd.Rename WScript.Arguments(3), WScript.Arguments(4), WScript.Arguments(5)
 
         Case "Uninstall"
             ' Remove the add-in database file and this worker script.
