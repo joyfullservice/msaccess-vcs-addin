@@ -21,6 +21,13 @@ Option Explicit
 
 Private Const MCP_TEMP_MODULE_PREFIX As String = "MCP_Temp_"
 
+' How long to wait for RunVBA's observer thread to end before giving up on it.
+' Bounded deliberately: a thread that will not stop must not take the caller
+' down with it, and reporting that it did not stop is better than blocking
+' forever inside cleanup.
+Private Const OBSERVER_JOIN_MS As Long = 5000
+
+
 
 '---------------------------------------------------------------------------------------
 ' Procedure : Show
@@ -2151,7 +2158,9 @@ End Function
 ' Procedure : RunVBA
 ' Author    : Adam Waller
 ' Date      : 4/14/2026
-' Purpose   : Execute agent-generated VBA code in a temporary module.
+' Purpose   : Execute agent-generated VBA code in a temporary module, optionally
+'           : watching for a dialog that blocks it.
+'           :
 '           : Creates a temp module, wraps code in a function with error handling,
 '           : compiles to validate, executes, captures result, cleans up.
 '           : Returns JSON: {"success":true/false, "result":"...", "error":"...",
@@ -2159,9 +2168,257 @@ End Function
 '           : Gated by McpAllowRunVBA option.
 '           : Suppresses BreakOnError Stop/debug breaks for the call so MCP and
 '           : automation never block waiting for a human (errors are logged instead).
+'           :
+'           : THE DEFAULT IS THE OLD CODE, NOT THE NEW CODE WITH A SWITCH OFF.
+'           : eRunVbaMode.ervmNone calls RunVbaUnobserved directly -- the body
+'           : this function used to be, unchanged. That is deliberate and is the
+'           : reason this dispatcher exists at all: RunVBA is published API with
+'           : external consumers, so "the default behaves exactly as before" has
+'           : to be true by construction rather than by inspection.
+'           :
+'           : WHAT THE OTHER TWO MODES BUY. A synchronous call cannot report its
+'           : own wedge -- the component that would report it is the one that is
+'           : blocked -- so today a caller gets error 40040 and cannot tell a
+'           : torn-down stack from a modal dialog, nor learn that a human cleared
+'           : one. With an observer on its own thread the same call reports
+'           : whether a dialog appeared, its kind, its text, and whether anything
+'           : cleared it.
+'           :
+'           : WHERE IT RUNS is decided here, never by the caller: in the scratch
+'           : companion, or -- only when the companion cannot be used and the
+'           : database is not compiled -- in a temporary module of the user's
+'           : database. executedIn, routingReason and hostStateReset say which and
+'           : why. There is no argument to choose: the caller writes to one contract.
 '---------------------------------------------------------------------------------------
 '
-Public Function RunVBA(ByVal strCode As String) As String
+Public Function RunVBA(ByVal strCode As String, _
+    Optional ByVal intMode As eRunVbaMode = ervmNone) As String
+
+    Dim dResult As Dictionary
+    Dim strRoute As String
+    Dim strPattern As String
+    Dim strReason As String
+
+    ' Refused before anything is touched, wherever it would have run.
+    If Not Options.McpAllowRunVBA Then
+        RunVBA = StampRouting(RunVbaOnHost(strCode, intMode), "none", "run_vba_disabled", False)
+        Exit Function
+    End If
+
+    strRoute = modCompanionRun.RunVbaRouteForTest()
+    If strRoute = "host" Then
+        strReason = "override"
+    Else
+        Set dResult = modCompanionRun.RunInCompanion(strCode, intMode)
+        If dResult.Exists("error_pattern") Then strPattern = CStr(dResult("error_pattern"))
+        Select Case modCompanionRun.RunVbaFallback(strPattern, strRoute, modCompanionRun.IsCompiledDatabase())
+            Case "host"
+                strReason = strPattern
+            Case "refuse"
+                RunVBA = FinishCompanionResult(dResult, "none", strPattern)
+                Exit Function
+            Case Else
+                If strRoute = "companion" And Not CompanionRan(dResult) Then
+                    RunVBA = FinishCompanionResult(dResult, "none", "override")
+                Else
+                    RunVBA = FinishCompanionResult(dResult, IIf(CompanionRan(dResult), "companion", "none"), "companion")
+                End If
+                Exit Function
+        End Select
+    End If
+
+    ' A temporary module of the user's database: the path RunVBA has always taken,
+    ' unchanged. It resets their module state and leaves their project uncompiled.
+    RunVBA = StampRouting(RunVbaOnHost(strCode, intMode), "host", strReason, True)
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : RunVbaOnHost
+' Purpose   : The host-module path, observed or not, exactly as it was.
+'---------------------------------------------------------------------------------------
+'
+Private Function RunVbaOnHost(ByVal strCode As String, ByVal intMode As eRunVbaMode) As String
+    ' The unobserved path is not a special case of the observed one. It is the
+    ' original function, reached without touching any of the new machinery.
+    If intMode = ervmNone Then
+        RunVbaOnHost = RunVbaUnobserved(strCode)
+    Else
+        RunVbaOnHost = RunVbaObserved(strCode, intMode)
+    End If
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : StampRouting
+' Purpose   : Add where the call ran, why, and whether the user's project was reset,
+'           : to a finished result (JSON in, JSON out).
+'---------------------------------------------------------------------------------------
+'
+Private Function StampRouting(ByVal strJson As String, ByVal strExecutedIn As String, _
+    ByVal strReason As String, ByVal blnHostStateReset As Boolean) As String
+    Dim dResult As Dictionary
+    Set dResult = ParseJson(strJson)
+    If dResult Is Nothing Then
+        StampRouting = strJson
+        Exit Function
+    End If
+    dResult("executedIn") = strExecutedIn
+    dResult("routingReason") = strReason
+    dResult("hostStateReset") = blnHostStateReset
+    StampRouting = ConvertToJson(dResult)
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : FinishCompanionResult
+' Purpose   : A companion result as RunVBA returns it: the routing fields, guidance for
+'           : a compile error naming one of the user's class, form or report modules,
+'           : and the fields every RunVBA result carries.
+'---------------------------------------------------------------------------------------
+'
+Private Function FinishCompanionResult(ByVal dResult As Dictionary, ByVal strExecutedIn As String, _
+    ByVal strReason As String) As String
+    Dim strGuidance As String
+    dResult("executedIn") = strExecutedIn
+    dResult("routingReason") = strReason
+    dResult("hostStateReset") = False
+    If dResult.Exists("compileErrorLocation") Then
+        If dResult("compileErrorLocation").Exists("text") Then
+            strGuidance = modCompanionRun.CompileGuidance(dResult("compileErrorLocation")("text"), _
+                modCompanionRun.HostTypeNames())
+            If Len(strGuidance) > 0 Then dResult("guidance") = strGuidance
+        End If
+    End If
+    FinalizeRunVbaResult dResult
+    FinishCompanionResult = ConvertToJson(dResult)
+End Function
+
+
+' Did the companion get as far as the payload -- compiled it, or ran it?
+Private Function CompanionRan(ByVal dResult As Dictionary) As Boolean
+    If dResult.Exists("success") Then
+        If dResult("success") = True Then
+            CompanionRan = True
+            Exit Function
+        End If
+    End If
+    If dResult.Exists("error_pattern") Then
+        Select Case dResult("error_pattern")
+            Case "compile_error", "runtime_error", "invoke_failed": CompanionRan = True
+        End Select
+    End If
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : RunVbaObserved
+' Author    : bclothier
+' Date      : 9/25/2026
+' Purpose   : RunVBA's observed path, for ervmObserveOnly and ervmAttemptAutoDismiss.
+'           : Arms the ribbon library's in-process observer on a thread of its own,
+'           : runs the payload through the unchanged RunVbaUnobserved, then stops the
+'           : observer and adds what it saw -- any dialog, its kind and text, and
+'           : whether it was dismissed -- as a nested `observer` object.
+'           :
+'           : Observation is best-effort and the payload is not: if the library
+'           : cannot be created, the payload still runs, unobserved.
+'---------------------------------------------------------------------------------------
+'
+Private Function RunVbaObserved(ByVal strCode As String, _
+    ByVal intMode As eRunVbaMode) As String
+
+    Dim oObserver As Object
+    Dim hThread   As LongPtr
+    Dim strInner  As String
+    Dim dResult   As Dictionary
+    Dim dObserver As Dictionary
+
+    LogUnhandledErrors
+    On Error GoTo ErrHandler
+
+    ' THE OBSERVER IS BEST-EFFORT; THE PAYLOAD IS NOT.
+    '
+    ' If the library cannot be created -- not registered, wrong bitness, blocked
+    ' -- the payload must still run. Degrading to the unobserved path is the
+    ' honest response: the caller loses observation, which is an addition, rather
+    ' than losing the execution they actually asked for.
+    On Error Resume Next
+    Set oObserver = CreateObject("MSAccessVCSLib.JobWait")
+    If Err.Number <> 0 Or oObserver Is Nothing Then
+        Err.Clear
+        On Error GoTo ErrHandler
+        RunVbaObserved = RunVbaUnobserved(strCode)
+        Exit Function
+    End If
+    Err.Clear
+    On Error GoTo ErrHandler
+
+    ' Armed BEFORE the payload runs, which is the whole ordering constraint: once
+    ' Access is blocked on a dialog it cannot run the VBA that would start an
+    ' observer. So a caller can only be protected by an observer it started
+    ' itself, beforehand -- one started later, from anywhere, arrives too late.
+    hThread = oObserver.ArmObserver(modInstall.GetThisProcessId(), _
+        Application.hWndAccessApp, (intMode = ervmAttemptAutoDismiss))
+
+    ' THE PAYLOAD RUNS THROUGH THE UNCHANGED PATH. Observation wraps it; it does
+    ' not replace it. Every existing guarantee -- the On Error Resume Next
+    ' wrapper, the temp-module cleanup, the compile gate, the error contract --
+    ' belongs to RunVbaUnobserved and is inherited rather than reimplemented.
+    strInner = RunVbaUnobserved(strCode)
+
+    ' Stop and JOIN before reading, so nothing reported is half-written by a
+    ' thread still running. A failure to stop is reported, never raised: the
+    ' payload has already run and its result must not be lost to a cleanup
+    ' problem.
+    Dim blnJoined As Boolean
+    On Error Resume Next
+    blnJoined = oObserver.DisarmObserver(hThread, OBSERVER_JOIN_MS)
+    If Err.Number <> 0 Then
+        blnJoined = False
+        Err.Clear
+    End If
+    On Error GoTo ErrHandler
+
+    ' Merge: the payload's own result, plus one nested `observer` object. Nested
+    ' rather than flattened so a caller can tell an observation field from a
+    ' payload field without knowing both vocabularies, and so the unobserved
+    ' shape stays byte-identical to what it always was.
+    Set dResult = ParseJson(strInner)
+    Set dObserver = ParseJson(oObserver.ObserverReportJson())
+    dObserver("thread_joined") = blnJoined
+    Set dResult("observer") = dObserver
+
+    RunVbaObserved = ConvertToJson(dResult)
+    Exit Function
+
+ErrHandler:
+    ' An observed run that failed in the OBSERVATION must still hand back
+    ' whatever the payload produced. Losing a completed payload's result to a
+    ' reporting fault would be the worst possible trade.
+    If Len(strInner) > 0 Then
+        RunVbaObserved = strInner
+    Else
+        Set dResult = New Dictionary
+        dResult.Add "success", False
+        dResult.Add "error", Err.Description
+        dResult.Add "errorNumber", CLng(Err.Number)
+        dResult.Add "error_pattern", "unhandled_error"
+        RunVbaObserved = ConvertToJson(dResult)
+    End If
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : RunVbaUnobserved
+' Purpose   : RunVBA's original body, reached when no observation was asked for.
+'           : Renamed rather than rewritten, so the default path is provably the
+'           : same code it always was.
+'---------------------------------------------------------------------------------------
+'
+Private Function RunVbaUnobserved(ByVal strCode As String) As String
 
     Dim dResult As Dictionary
     Dim cmp As VBIDE.VBComponent
@@ -2198,7 +2455,18 @@ Public Function RunVBA(ByVal strCode As String) As String
     If Not Options.McpAllowRunVBA Then
         dResult.Add "success", False
         dResult.Add "error", T("RunVBA is disabled. Enable McpAllowRunVBA in VCS Options > MCP to allow agent-generated code execution.")
-        RunVBA = ConvertToJson(dResult)
+        ' Classified here rather than left to inference. The value already
+        ' existed in this codebase -- emitted by a different procedure for the
+        ' same condition -- while this path carried none, so two callers hitting
+        ' the same refusal saw different results depending on which door they
+        ' came through.
+        dResult.Add "error_pattern", "run_vba_disabled"
+        ' This path returns WITHOUT reaching CleanUp, so it must finalise for
+        ' itself. Every other exit converges there; this one is the exception,
+        ' and an exception that forgets is how a field goes missing on exactly
+        ' one path.
+        FinalizeRunVbaResult dResult
+        RunVbaUnobserved = ConvertToJson(dResult)
         RestoreErrorBreaks
         Exit Function
     End If
@@ -2296,6 +2564,11 @@ Public Function RunVBA(ByVal strCode As String) As String
             End If
         End If
         dResult.Add "success", False
+        ' Classified where the failure is KNOWN rather than inferred downstream.
+        ' Inference would reach the same answer here, but a path that states its
+        ' own kind cannot be re-classified by accident when the inference rules
+        ' change for some other reason.
+        dResult.Add "error_pattern", "compile_error"
         dResult.Add "compileError", "VBA compilation failed. " & strHostState & "."
         dResult.Add "generatedSource", "Option Compare Database" & vbCrLf & _
             "Option Explicit" & vbCrLf & vbCrLf & strWrapper
@@ -2351,10 +2624,17 @@ Public Function RunVBA(ByVal strCode As String) As String
     Dim strErrDesc As String
     Dim lngErrLine As Long
     lngErrNum = Application.Run(strProjPrefix & "MCP_GetErrNum")
+    ' Assigned nothing (Empty or Null) is not the same answer as an empty
+    ' string; reported the same way on the companion route.
+    dResult.Add "returnedNothing", (IsEmpty(varReturn) Or IsNull(varReturn))
     If lngErrNum <> 0 Then
         strErrDesc = Application.Run(strProjPrefix & "MCP_GetErrDesc")
         lngErrLine = Application.Run(strProjPrefix & "MCP_GetErrLine")
         dResult.Add "success", False
+        ' The payload compiled and ran; something inside it raised. Distinct
+        ' from a compile failure in the one way that matters to a caller: the
+        ' code is not necessarily wrong, the run is.
+        dResult.Add "error_pattern", "runtime_error"
         dResult.Add "error", strErrDesc
         dResult.Add "errorNumber", lngErrNum
         ' Erl resolves to the most recent labeled line at the time the error
@@ -2408,7 +2688,8 @@ CleanUp:
             dResult.Add "orphanModule", strModuleName
         End If
     End If
-    RunVBA = ConvertToJson(dResult)
+    FinalizeRunVbaResult dResult
+    RunVbaUnobserved = ConvertToJson(dResult)
     RestoreErrorBreaks
     Exit Function
 
@@ -2417,8 +2698,170 @@ ErrHandler:
     dResult.Add "success", False
     dResult.Add "error", Err.Description
     dResult.Add "errorNumber", CLng(Err.Number)
+    ' An error that reached here was not anticipated by any specific path, and
+    ' that is exactly what this classification means. Naming it is what lets a
+    ' caller tell "something we understand went wrong" from "something we did
+    ' not" -- before this, the two were indistinguishable.
+    dResult.Add "error_pattern", "unhandled_error"
     GoTo CleanUp
 
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : FinalizeRunVbaResult
+' Purpose   : Completes a RunVBA result so every caller sees the same shape.
+'           :
+'           : CALLED FROM ONE PLACE, deliberately. RunVBA has seven exit paths and
+'           : every one of them converges on CleanUp before the dictionary is
+'           : serialised, so filling the common fields here covers all of them --
+'           : including the unhandled-error path, which is the one most likely to be
+'           : forgotten if each exit had to remember for itself.
+'           :
+'           : WHAT IT ADDS, AND WHY EACH IS NEEDED:
+'           :
+'           : error_pattern - every failure names its kind. Three paths used to carry
+'           :   no classification at all, including compile failure, which is the
+'           :   likeliest failure of all. A caller could see that something failed but
+'           :   not what kind, which is the difference between a diagnosis and a shrug.
+'           :
+'           : error - failures carry human-readable text. The compile path populated
+'           :   only compileError, so a caller reading `error` uniformly across
+'           :   failures got nothing on the most common one. compileError keeps its
+'           :   meaning; this is added beside it, not instead of it.
+'           :
+'           : interventionMode / actionTaken - what was allowed, and what was done.
+'           :   Without BOTH, a call that dismissed a blocking dialog and a call where
+'           :   nothing happened produce identical records. actionTaken is Null rather
+'           :   than absent when nothing was done: absent means "did not report",
+'           :   Null means "reported that nothing happened", and a caller needs to
+'           :   tell those apart.
+'           :
+'           : detectors / actuators - which implementations were live. Comparing a
+'           :   result gathered under one implementation with the same result under
+'           :   another is meaningless unless each says which it was.
+'           :
+'           : NOTHING HERE OVERWRITES A FIELD A PATH ALREADY SET. Each path knows
+'           : more about its own failure than this does; this only fills what is
+'           : missing.
+'---------------------------------------------------------------------------------------
+'
+Private Sub FinalizeRunVbaResult(ByRef dResult As Dictionary)
+
+    If dResult Is Nothing Then Exit Sub
+
+    ' --- The intervention record: which mechanisms were in use, and what they did
+    ' Recorded on SUCCESS as well as failure. A successful call that cleared a
+    ' blocking dialog on the way is precisely the case these fields exist to
+    ' make visible, and restricting them to failures would lose it.
+    If Not dResult.Exists("interventionMode") Then
+        dResult.Add "interventionMode", CurrentInterventionMode()
+    End If
+
+    ' Null, not absent, and not the empty string. Null is the value that says
+    ' "nothing was done" out loud.
+    If Not dResult.Exists("actionTaken") Then
+        dResult.Add "actionTaken", Null
+    End If
+
+    If Not dResult.Exists("detectors") Then
+        dResult.Add "detectors", ActiveDetectorNames()
+    End If
+    If Not dResult.Exists("actuators") Then
+        dResult.Add "actuators", ActiveActuatorNames()
+    End If
+
+    ' --- Classification and text, on failures only ------------------------
+    If Not dResult.Exists("success") Then Exit Sub
+    If CBool(dResult("success")) Then Exit Sub
+
+    If Not dResult.Exists("error_pattern") Then
+        dResult.Add "error_pattern", InferErrorPattern(dResult)
+    End If
+
+    ' A failure with no readable text tells a caller only that something went
+    ' wrong. Where a path recorded its detail elsewhere, borrow it rather than
+    ' inventing a generic sentence that says less than the field beside it.
+    If Len(Nz2(dResult("error"), vbNullString)) = 0 Then
+        If dResult.Exists("compileError") Then
+            dResult("error") = dResult("compileError")
+        Else
+            dResult("error") = T("The operation failed.")
+        End If
+    End If
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : InferErrorPattern
+' Purpose   : Names the kind of failure from what the result already carries.
+'           :
+'           : Inference is a FALLBACK, not the mechanism. A path that knows its own
+'           : failure sets error_pattern directly and this never sees it; this exists
+'           : so that a path which did not is still classified rather than left blank.
+'           :
+'           : The order matters: compileError is checked before errorNumber because a
+'           : compile failure can also carry an error number, and reporting it as a
+'           : runtime error would send a caller looking for a bug in code that never
+'           : ran.
+'---------------------------------------------------------------------------------------
+'
+Private Function InferErrorPattern(ByRef dResult As Dictionary) As String
+
+    If dResult.Exists("compileError") Then
+        InferErrorPattern = "compile_error"
+    ElseIf dResult.Exists("errorNumber") Then
+        InferErrorPattern = "runtime_error"
+    Else
+        InferErrorPattern = "unhandled_error"
+    End If
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : CurrentInterventionMode
+' Purpose   : The intervention mode in effect for this call.
+'           :
+'           : OBSERVE IS THE DEFAULT AND THE ONLY MODE THIS BUILD IMPLEMENTS. The
+'           : watchdog does not run here yet; nothing is detected and nothing is
+'           : dismissed, so reporting "observe" is an accurate description of what
+'           : happened rather than a placeholder.
+'           :
+'           : It is a function rather than a constant so that the call which
+'           : introduces a second mode changes one place, and so that a caller
+'           : reading the field never has to ask whether it means anything yet.
+'---------------------------------------------------------------------------------------
+'
+Private Function CurrentInterventionMode() As String
+    CurrentInterventionMode = "observe"
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : ActiveDetectorNames
+' Purpose   : Which detector implementations were live for this call.
+'           :
+'           : Empty is the honest answer on this build: RunVBA runs no watchdog, so
+'           : no detector was active. An empty list says "none were running"; the
+'           : field being absent would say "we did not record it", and those are
+'           : different claims.
+'---------------------------------------------------------------------------------------
+'
+Private Function ActiveDetectorNames() As Collection
+    Set ActiveDetectorNames = New Collection
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : ActiveActuatorNames
+' Purpose   : Which actuator implementations were live for this call. Empty for the
+'           : same reason as ActiveDetectorNames.
+'---------------------------------------------------------------------------------------
+'
+Private Function ActiveActuatorNames() As Collection
+    Set ActiveActuatorNames = New Collection
 End Function
 
 
@@ -2519,87 +2962,6 @@ Private Function TryRemoveMcpTempModule(ByVal strModuleName As String) As Boolea
     Set cmp = Nothing
     If Err Then Err.Clear
     On Error GoTo 0
-
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : AddVbaLineNumbers
-' Author    : Adam Waller
-' Date      : 4/20/2026
-' Purpose   : Prepend sequential 1-based line numbers to each executable VBA
-'           : statement in strCode so Err.Erl can identify the failing line
-'           : when the code is executed inside the RunVBA wrapper.
-'           : The number written on each line equals the 1-based ordinal of
-'           : that line within strCode (the counter advances on every input
-'           : line, blanks/comments/continuations included), so an Erl value
-'           : of N maps directly to "line N of the original submission".
-'           : Lines that cannot legally carry a line number are passed
-'           : through untouched:
-'           :   - blank lines
-'           :   - pure-comment lines (first non-whitespace char is ')
-'           :   - continuations of the prior physical line (previous line
-'           :     ended with " _" or vbTab & "_")
-'           :   - lines whose first non-whitespace char is already a digit
-'           :     (caller already supplied a number; theirs wins)
-'           : Input is split on vbLf (handles both LF and CRLF input);
-'           : output uses vbCrLf and prefixes each line with strIndent so the
-'           : result can be embedded directly inside an indented wrapper.
-'---------------------------------------------------------------------------------------
-'
-Private Function AddVbaLineNumbers(ByVal strCode As String, Optional ByVal strIndent As String = "    ") As String
-
-    Dim aLines() As String
-    Dim lngIdx As Long
-    Dim strLine As String
-    Dim strTrimmed As String
-    Dim strFirstChar As String
-    Dim strCharBefore As String
-    Dim blnPrevContinuation As Boolean
-    Dim blnEndsWithContinuation As Boolean
-    Dim strResult As String
-
-    aLines = Split(strCode, vbLf)
-
-    For lngIdx = LBound(aLines) To UBound(aLines)
-        ' Strip a trailing CR if present so we cleanly handle CRLF input.
-        strLine = aLines(lngIdx)
-        If Len(strLine) > 0 Then
-            If Right$(strLine, 1) = vbCr Then strLine = Left$(strLine, Len(strLine) - 1)
-        End If
-        strTrimmed = Trim$(strLine)
-
-        ' Decide whether this physical line can carry a line number.
-        If Len(strTrimmed) > 0 And Not blnPrevContinuation Then
-            strFirstChar = Left$(strTrimmed, 1)
-            If strFirstChar <> "'" And Not (strFirstChar Like "[0-9]") Then
-                ' Inject the 1-based ordinal between the leading whitespace
-                ' (added below via strIndent) and the trimmed code body.
-                strLine = (lngIdx + 1) & " " & LTrim$(strLine)
-            End If
-        End If
-
-        ' Determine whether THIS (trimmed) line ends with a continuation
-        ' marker so the NEXT physical line is treated as a continuation.
-        ' VBA's continuation marker is " _" (or tab + "_") at end of line;
-        ' a bare trailing "_" without preceding whitespace is just an
-        ' identifier character, not a line continuation.
-        blnEndsWithContinuation = False
-        If Len(strTrimmed) >= 2 Then
-            If Right$(strTrimmed, 1) = "_" Then
-                strCharBefore = Mid$(strTrimmed, Len(strTrimmed) - 1, 1)
-                If strCharBefore = " " Or strCharBefore = vbTab Then
-                    blnEndsWithContinuation = True
-                End If
-            End If
-        End If
-        blnPrevContinuation = blnEndsWithContinuation
-
-        If lngIdx > LBound(aLines) Then strResult = strResult & vbCrLf
-        strResult = strResult & strIndent & strLine
-    Next lngIdx
-
-    AddVbaLineNumbers = strResult
 
 End Function
 

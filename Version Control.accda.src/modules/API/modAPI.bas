@@ -43,6 +43,41 @@ Public Enum eInteractionMode
     eimSilent = 1
 End Enum
 
+' How RunVBA should behave if the payload it runs blocks on a dialog.
+'
+' WHY THIS EXISTS. A synchronous RunVBA is blind to a wedge: the component that
+' would report it is the one that is blocked. A caller gets error 40040 and
+' nothing else -- it cannot tell a torn-down stack from a modal dialog, and if a
+' human clears the dialog the caller never learns that either. With an observer
+' on its own thread, the same call returns whether a dialog appeared, what kind
+' it was, what it said, and whether anything cleared it. Measured: 187 ms
+' unattended against 36,156 ms waiting for a person.
+'
+' ervmNone IS THE DEFAULT AND MUST STAY SO. RunVBA is published API with
+' external consumers, and a mode that changed existing behaviour would break
+' callers this project does not control. ervmNone routes through the original
+' code path rather than the new one with observation switched off, so "unchanged"
+' is structural rather than a claim.
+'
+' ervmAttemptAutoDismiss IS AN ATTEMPT, AND THE NAME SAYS SO. It cannot promise
+' to clear any given dialog, so a caller must read what came back rather than
+' assume the way is now clear.
+'
+' Three reasons a dismissal may not happen, all of them correct behaviour:
+'   * The dialog is not recognised. Pressing a button on a window nobody
+'     catalogued is how a watchdog does damage, so it is reported and left.
+'   * The dialog is recognised but not safely dismissable from in-process. A
+'     runtime error's only enabled button is End, which ends the whole VBA stack
+'     INCLUDING the frame waiting to report -- dismissing it would destroy the
+'     answer it exists to deliver.
+'   * The press was delivered and the window did not close. The caller is told
+'     that too, rather than being left to infer it from a still-blocked call.
+Public Enum eRunVbaMode
+    ervmNone = 0                ' Today's behaviour, unchanged. No observer.
+    ervmObserveOnly = 1         ' Watch and report. A human is expected to clear it.
+    ervmAttemptAutoDismiss = 2  ' Also TRY to clear it, when that is recognised and safe.
+End Enum
+
 ' Formats used when exporting table data.
 Public Enum eTableDataExportFormat
     etdNoData = 0

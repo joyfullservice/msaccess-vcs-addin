@@ -578,6 +578,10 @@ Public Sub InstallVCSAddin(blnTrustFolder As Boolean, blnUseRibbon As Boolean, b
         modCOMAddIn.UninstallComAddIn
     End If
 
+    ' The scratch companion agents' VBA runs in. Installed whether or not the background
+    ' worker is on: RunVBA uses it in process, without the worker.
+    modCompanion.VerifyCompanion
+
     ' Remove the helper script when the user has turned it off, so a disabled feature does
     ' not leave its artifact in the add-in folder. Some endpoint protection objects to the
     ' file being there at all, not just to it running (#727). VerifyWorker writes it again
@@ -761,6 +765,7 @@ Public Sub UninstallVCSAddin()
         ' can go now; NotifyManualAddInCleanup still lists it if this fails.
         Worker.RemoveWorkerScript
         modWorkerBinary.RemoveWorkerBinary strAddInFolder
+        modCompanion.RemoveCompanion strAddInFolder
         NotifyManualAddInCleanup strAddInFile, strAddInFolder
         LeaveInstallErrorTrapping
         DoCmd.Quit
@@ -800,6 +805,8 @@ Private Sub NotifyManualAddInCleanup(strAddInFile As String, strFolder As String
         .Add FSO.GetFileName(strAddInFile)
         .Add FSO.GetBaseName(strAddInFile) & ".laccdb"
         If FSO.FileExists(BuildPath2(strFolder, "Worker.vbs")) Then .Add "Worker.vbs"
+        ' Still there when this session had it loaded as a library.
+        If FSO.FileExists(BuildPath2(strFolder, modCompanion.COMPANION_FILE_NAME)) Then .Add modCompanion.COMPANION_FILE_NAME
         strFiles = .GetStr
     End With
 

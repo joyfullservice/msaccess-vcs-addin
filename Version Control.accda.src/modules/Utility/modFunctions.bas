@@ -585,3 +585,84 @@ Public Function GetClipboardText() As String
     If Err.Number <> 0 Then GetClipboardText = vbNullString
     Set objData = Nothing
 End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : AddVbaLineNumbers
+' Author    : Adam Waller
+' Date      : 4/20/2026
+' Purpose   : Prepend sequential 1-based line numbers to each executable VBA
+'           : statement in strCode so Err.Erl can identify the failing line
+'           : when the code is executed inside the RunVBA wrapper.
+'           : The number written on each line equals the 1-based ordinal of
+'           : that line within strCode (the counter advances on every input
+'           : line, blanks/comments/continuations included), so an Erl value
+'           : of N maps directly to "line N of the original submission".
+'           : Lines that cannot legally carry a line number are passed
+'           : through untouched:
+'           :   - blank lines
+'           :   - pure-comment lines (first non-whitespace char is ')
+'           :   - continuations of the prior physical line (previous line
+'           :     ended with " _" or vbTab & "_")
+'           :   - lines whose first non-whitespace char is already a digit
+'           :     (caller already supplied a number; theirs wins)
+'           : Input is split on vbLf (handles both LF and CRLF input);
+'           : output uses vbCrLf and prefixes each line with strIndent so the
+'           : result can be embedded directly inside an indented wrapper.
+'---------------------------------------------------------------------------------------
+'
+Public Function AddVbaLineNumbers(ByVal strCode As String, Optional ByVal strIndent As String = "    ") As String
+
+    Dim strLines() As String
+    Dim lngIdx As Long
+    Dim strLine As String
+    Dim strTrimmed As String
+    Dim strFirstChar As String
+    Dim strCharBefore As String
+    Dim blnPrevContinuation As Boolean
+    Dim blnEndsWithContinuation As Boolean
+    Dim strResult As String
+
+    strLines = Split(strCode, vbLf)
+
+    For lngIdx = LBound(strLines) To UBound(strLines)
+        ' Strip a trailing CR if present so we cleanly handle CRLF input.
+        strLine = strLines(lngIdx)
+        If Len(strLine) > 0 Then
+            If Right$(strLine, 1) = vbCr Then strLine = Left$(strLine, Len(strLine) - 1)
+        End If
+        strTrimmed = Trim$(strLine)
+
+        ' Decide whether this physical line can carry a line number.
+        If Len(strTrimmed) > 0 And Not blnPrevContinuation Then
+            strFirstChar = Left$(strTrimmed, 1)
+            If strFirstChar <> "'" And Not (strFirstChar Like "[0-9]") Then
+                ' Inject the 1-based ordinal between the leading whitespace
+                ' (added below via strIndent) and the trimmed code body.
+                strLine = (lngIdx + 1) & " " & LTrim$(strLine)
+            End If
+        End If
+
+        ' Determine whether THIS (trimmed) line ends with a continuation
+        ' marker so the NEXT physical line is treated as a continuation.
+        ' VBA's continuation marker is " _" (or tab + "_") at end of line;
+        ' a bare trailing "_" without preceding whitespace is just an
+        ' identifier character, not a line continuation.
+        blnEndsWithContinuation = False
+        If Len(strTrimmed) >= 2 Then
+            If Right$(strTrimmed, 1) = "_" Then
+                strCharBefore = Mid$(strTrimmed, Len(strTrimmed) - 1, 1)
+                If strCharBefore = " " Or strCharBefore = vbTab Then
+                    blnEndsWithContinuation = True
+                End If
+            End If
+        End If
+        blnPrevContinuation = blnEndsWithContinuation
+
+        If lngIdx > LBound(strLines) Then strResult = strResult & vbCrLf
+        strResult = strResult & strIndent & strLine
+    Next lngIdx
+
+    AddVbaLineNumbers = strResult
+
+End Function

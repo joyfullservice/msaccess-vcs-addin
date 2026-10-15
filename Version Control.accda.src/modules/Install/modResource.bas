@@ -70,6 +70,9 @@ Public Function GetResourceManifest() As Dictionary
         .Add "Hook x32", "\Hook\Build\MSAccessVCSHook_win32.dll"
         .Add "Hook x64", "\Hook\Build\MSAccessVCSHook_win64.dll"
 
+        ' The scratch companion agents' VBA runs in (see modCompanion). Never compiled.
+        .Add modCompanion.COMPANION_RESOURCE_KEY, "\Companion\" & modCompanion.COMPANION_FILE_NAME
+
         ' Background worker, one build per Office bitness (see modWorkerBinary)
         For Each varBitness In Array("32", "64")
             .Add modWorkerBinary.WorkerResourceKey(CStr(varBitness)), _

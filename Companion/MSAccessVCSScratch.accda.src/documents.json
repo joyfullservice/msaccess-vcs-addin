@@ -1,0 +1,20 @@
+﻿{
+  "Info": {
+    "Class": "clsDbDocument",
+    "Description": "Database Documents Properties (DAO)"
+  },
+  "Items": {
+    "Databases": {
+      "SummaryInfo": {
+        "Author": {
+          "Type": 10,
+          "Value": "Ben Clothier"
+        },
+        "Title": {
+          "Type": 10,
+          "Value": "MSAccessVCSScratch"
+        }
+      }
+    }
+  }
+}

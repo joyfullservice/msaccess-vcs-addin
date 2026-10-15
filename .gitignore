@@ -5,6 +5,14 @@
 *.accdb
 *.zip
 
+# The scratch companion IS committed: the add-in embeds it at build time, like the
+# worker and ribbon binaries (see modCompanion).
+!/Companion/MSAccessVCSScratch.accda
+# ...but not the agent guidance every export writes beside a database's source: it is
+# the add-in's generic documentation, not part of the companion.
+/Companion/MSAccessVCSScratch.accda.src/AGENTS.md
+/Companion/MSAccessVCSScratch.accda.src/vcs-agent-docs/
+
 # Database lock files
 *.laccdb
 
