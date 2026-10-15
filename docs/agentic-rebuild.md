@@ -18,7 +18,7 @@ source. This path rebuilds the add-in itself.
 
 ## Preconditions
 
-- The helper script is enabled (`Use Worker Script` on the installer form).
+- The background worker is enabled (**Use background worker** on the installer form).
 - No other `MSACCESS.EXE` in this Windows session holds a file the rebuild must
   replace — the installed add-in or the build target. Another instance with an
   unrelated database open does not block anything, because only a loaded VBA
@@ -41,7 +41,7 @@ vcs_rebuild_addin("<source folder>")
 
 The MCP server derives the development copy beside that folder, launches
 `RebuildAddIn`, and registers a callback operation. The callback URL and
-operation ID pass through `Worker.vbs` to the builder Access process, which
+operation ID pass through the worker's job request to the builder Access process, which
 invokes the same `APIAsync(..., "Build", source)` entry point as an ordinary
 database build. `Log.Add` and `Log.Progress` therefore provide detailed output
 without a second logging implementation. Internally, the tool uses the status

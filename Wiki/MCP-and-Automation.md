@@ -13,7 +13,7 @@ This page is for **database owners and administrators** deciding what to enable.
 | Import objects from source files | **Allow Object Import from Source** (`McpAllowImport`) | Overwrites database objects from untrusted source |
 | Call existing public VBA procedures | Part of import/VBA policy | Runs code already in the database |
 | Read-only `SELECT` via DAO | **Allow Read-Only SQL Queries** (`McpAllowExecuteSQL`) | Reads data exposed to the add-in connection |
-| Arbitrary VBA in a temp module | **Allow Arbitrary VBA Execution** (`McpAllowRunVBA`) | **Highest risk** — full VBA execution as the interactive user |
+| Arbitrary VBA (`RunVBA`, `DispatchVba` / `CollectVba`) | **Allow Arbitrary VBA Execution** (`McpAllowRunVBA`) | **Highest risk** — full VBA execution as the interactive user, against the live database |
 | Run test suites / round-trip harness | Requires **Allow Arbitrary VBA Execution** | Can modify sandbox objects and fixture folders |
 
 Configure gates under **Options** → **MCP**.
@@ -62,6 +62,6 @@ For production databases, prefer **no MCP permissions** or a dedicated sandbox c
 ## Further reading
 
 - Repository [`AGENTS.md`](https://github.com/joyfullservice/msaccess-vcs-addin/blob/dev/AGENTS.md) — entry point for contributors and agents, including `RunTests` filters
-- [`docs/mcp-runvba.md`](https://github.com/joyfullservice/msaccess-vcs-addin/blob/dev/docs/mcp-runvba.md) — `RunVBA`, `errorLine`, and error-break suppression
+- [`docs/mcp-runvba.md`](https://github.com/joyfullservice/msaccess-vcs-addin/blob/dev/docs/mcp-runvba.md) — how to write code for `RunVBA` and `DispatchVba`, where it runs, compile errors, seeing and answering a dialog that blocks it, `errorLine`, and error-break suppression
 - [`docs/architecture.md`](https://github.com/joyfullservice/msaccess-vcs-addin/blob/dev/docs/architecture.md) — `ExportObject`, `ExportByType`, and the rest of the public API
 - [`clsVersionControl`](https://github.com/joyfullservice/msaccess-vcs-addin/blob/dev/Version%20Control.accda.src/modules/API/clsVersionControl.cls) — public API implementation

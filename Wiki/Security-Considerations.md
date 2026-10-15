@@ -45,6 +45,8 @@ Most of the processing happens in the source folder for the database, but the us
 
 The add-in is installed in the user's `AppData` folder, and includes the COM add-in ActiveX DLL that provides the application Ribbon interface.
 
+The install folder also holds `MSAccessVCSScratch.accda`, a library with a single module in which VBA submitted through `RunVBA` or `DispatchVba` runs. It is why the install folder is made a trusted location: code in a library outside a trusted location does not run. The library is bound to your database only for the duration of one call, and nothing it runs is written into your database.
+
 # Registry Access
 The registry is used to store certain program settings, as well as transient values used during some processes like building from source. Other registry settings are used to determine security settings in the current environment.
 

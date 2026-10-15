@@ -10,6 +10,10 @@ deliberate — each layer trades scope for fidelity.
 | **2. Object round-trip tests** | "Does this database object survive a serialize/deserialize cycle unchanged?" | `modTestRoundtrip.bas` + `Testing/Fixtures/` |
 | **3. Whole-database integration** | "Does building an entire database from source produce a working database?" | `Testing/Testing.accdb.src` |
 
+The compiled worker and ribbon library have unit suites and live-Access probes of
+their own, and their suites also run inside the add-in's runner — see
+[Worker and library suites, and the probes](#worker-and-library-suites-and-the-probes).
+
 For how to *write* a test — module and class shapes, discovery rules,
 `TestAssert`, tags, global hooks — see
 [.cursor/rules/testing.mdc](../.cursor/rules/testing.mdc). For the runner's web
@@ -217,7 +221,10 @@ need `RunTestsHeadless` by name.
 Results from any run are:
 
 - Streamed live to the `frmVCSMain` console (color-coded: green PASS, red
-  FAIL/ERROR, gray EMPTY, orange SKIP) or to the web runner UI.
+  FAIL/ERROR/NOT CALLABLE, gray EMPTY, orange SKIP for a test that called
+  `TestSkip` or whose result came from a build other than this checkout's) or to
+  the web runner UI. A skipped test was not tested, so any SKIP makes `allPassed`
+  false.
 - Saved as JSON to `<export-folder>/logs/TestResults_<timestamp>.json`
   (ephemeral per-run history).
 - Merged into `<export-folder>/test-results/test-state.json` (single durable
@@ -259,6 +266,117 @@ merge builds **and single-object imports** (`LoadSelected` / `ImportObject` begi
 an `eotMerge` operation, and `clsLog.LogFilePath` maps that to the `Merge`
 prefix). A single-object import that appears to have produced no log has almost
 certainly written a `Merge_*.log`.
+
+---
+
+## Live tests share one hidden Access instance
+
+Tests named `TestLive_*`, and a few others, need a second Access: a host database to
+run against, a copy of the add-in loaded as a library, the scratch companion.
+Starting Access is the most expensive part of that, so a test run starts one hidden
+instance and the live tests share it (`modTestLiveSession`):
+
+- **Each test gets a new, empty database** of its own in the shared instance
+  (`AcquireLiveHost`), and the add-in copy loaded there has its test seams and
+  cached options and index reset first. The test builds its host in that database.
+- **A session that may be damaged is not handed on.** When a test acquires or
+  releases it (`ReleaseLiveHost`), the instance must be running, show no dialog,
+  answer its window within a short timeout, and hold one copy of its host project.
+  Otherwise it is ended and the next test gets a new one.
+- **Instances are ended, not quit**, so a quit that does not return cannot hold up
+  the run.
+- **One instance per automation-security level.** The companion-trust tests need
+  the user's trust settings (ByUI) and discard their instance after each use.
+- **The run's `GlobalTestTeardown` hook** closes the instances and removes the
+  run's fixtures in `scratch/live-session`; `GlobalTestSetup` ends any instance an
+  aborted run left behind (their process ids are kept in a file there, and only an
+  Access process is ended).
+
+`modTestDisposableAccess` remains for a test that needs an instance entirely of its
+own.
+
+---
+
+## Worker and library suites, and the probes
+
+The add-in ships two compiled binaries with unit suites of their own: the worker
+(`Worker/`, an executable) and the ribbon library (`Ribbon/`, an ActiveX DLL).
+The code they share, including the suites that run in both, lives in `Shared/`.
+
+### In the add-in's runner
+
+When the current database is this repository's development copy, a test run
+includes both binaries' suites after the VBA tests, and every check appears as a
+test of its own, keyed `Worker_<Suite>.<Check>` or `Library_<Suite>.<Check>`:
+
+- **The worker's suites** run as a worker job, launched hidden, exactly as the
+  add-in launches the worker for real work.
+- **The library's suites** run in a disposable, hidden second Access instance, so
+  their window and dialog tests never meet your own session. The worker opens a
+  copy of an empty host database in `scratch/` at the repository root (created on
+  first use; never the temp folder, which Access does not trust) and calls the
+  installed add-in's `RunLibraryTests`. The copy is deleted afterwards.
+- **Results arrive one binary at a time**, so the counts jump when each finishes;
+  meanwhile the web runner shows which suite is running.
+- **There is no fixed timeout.** Each run writes a heartbeat beside its job's
+  result. The runner waits while the worker is alive and still beating, and ends a
+  run — the worker and any Access it started — only after a silence longer than
+  three times that suite's last recorded duration (never less than 30 seconds;
+  two minutes when there is no history). A stalled run is reported as one ERRORED
+  test, `Worker_Run.RunAll` or `Library_Run.RunAll`, naming where it stopped.
+
+Filters select them like any other test: `external` (both binaries), `worker`,
+`library`, `Worker_ContractTests`, or a single key; `-external` excludes both.
+Running one check from the web runner runs its whole suite, because a suite is
+the smallest unit a binary can run.
+
+**SKIPPED here means "not this checkout's build".** The binaries that run are the
+INSTALLED ones. Each reports its own file path, and the runner compares that file
+with this checkout's build (`Worker/Build/`, `Ribbon/Build/`). If they differ, every
+result from that binary is reported SKIPPED with both paths and both hashes, and
+the run is not green: those results describe some other code. Build, install,
+and run again.
+
+To check that a failure really reaches the runner, start Access with the
+environment variable `MSACCESSVCS_TEST_NEGATIVE_CONTROL=1`. Each binary then
+records one deliberately failing check, `NegativeControl_DeliberateFailure`, and
+the run must show both as FAILED by name. The runner passes the setting on to the
+hidden Access explicitly, because an Access started through COM does not inherit
+its caller's environment.
+
+### From a shell
+
+| Command | Runs |
+|---|---|
+| `Worker\Build\MSAccessVCSWorker_win64.exe --test [Suite,...]` | The worker's suites; JSON on stdout, exit code 0 when all pass |
+| `Ribbon\Tests\Invoke-RibbonTests.ps1` | The library's suites through late-bound COM (do not use `New-Object -ComObject`; the script explains why) |
+| `Worker\Tests\Invoke-TestContractProbe.ps1` | Both binaries' result contract, including the negative control |
+
+### The probes
+
+Behaviour that needs a real Access session — binding to an instance, saving a VBA
+project, closing a session, dismissing a dialog — cannot be unit tested, so each
+has a probe script that drives the real thing. They create their own fixtures in
+`scratch/` and delete them, default `-WorkerPath` to the build output beside
+them, and share one exit-code convention: **0** all assertions passed, **1** an
+assertion failed, **2** preconditions unmet (it did not run — for example, the
+worker is missing), and **3**, where used, inconclusive (it ran, but the case it
+exists for did not arise). Each script's header says exactly what it checks.
+
+| Probe | Checks | Needs |
+|---|---|---|
+| `Worker\Tests\Invoke-SaveVbaProjectProbe.ps1` | A saved VBA edit survives reopening; an unsaved one does not | Access |
+| `Worker\Tests\Invoke-SaveVbaUncProbe.ps1` | The save job finds a project opened through a mapped drive | Access; the repository on a local fixed drive (the probe maps a free letter, default `T:`, to the machine's own admin share) |
+| `Worker\Tests\Invoke-UninstallProbe.ps1` | The uninstall job closes the session holding a file, then deletes it | Access |
+| `Worker\Tests\Invoke-InstallDialogProbe.ps1` | The install and uninstall progress window, driven from outside: its steps, Cancel, the Restore / Keep ending (after a cancel and after a failure), closing it from the taskbar, abandoning a restore, and reopening the add-in after installing | Access, no other Access open. Installs builds of this checkout into the real install folder and leaves this checkout's build installed; uninstalls only a copy in `scratch` |
+| `Worker\Tests\Invoke-BindProbe.ps1` | Binding to a named Access instance | Access |
+| `Worker\Tests\Invoke-DialogProbe.ps1` | Identifying real dialogs; reading and clearing break mode | Access |
+| `Worker\Tests\Invoke-RemedyProbe.ps1` | Observing a blocked session, then acting only on approval | Access |
+| `Worker\Tests\Invoke-ScratchModuleProbe.ps1` | The worker finds the scratch companion's module by its file and creates nothing, a same-named copy loaded elsewhere is not mistaken for it, and the payload procedure's lines are read correctly | Access, the installed companion (the probe works on copies) |
+| `Worker\Tests\Invoke-RunVbaProbe.ps1` | The worker writes and invokes a payload in the companion, bound to a host database, and reads its value, a run-time error with its line, and a payload that returned nothing | Access, the installed companion (the probe works on a copy) |
+| `Worker\Tests\Invoke-DispatchCollectProbe.ps1` | A dispatched `run_vba` job driven only through the worker's command line: a value with `RunVBA`'s fields, a wedge reported while blocked and answered, a Yes/No answered with a named control, a stale fingerprint refused, a long payload reported running | Access, the add-in built from this checkout, the installed companion; `scratch` a trusted location |
+| `Ribbon\Tests\Invoke-ReflectionProbe.ps1` | The library's reflection layer against live Access | Access; a fixture from `New-ReflectionFixture.ps1` |
+| `Ribbon\Tests\Invoke-UnhandledProbe.ps1` | The library's exported-boundary error contract | The registered library |
 
 ---
 

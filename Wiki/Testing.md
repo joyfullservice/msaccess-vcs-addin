@@ -180,6 +180,16 @@ Use after large import/export or build pipeline changes.
 
 ---
 
+## Worker and ribbon library
+
+The compiled worker and ribbon library have unit suites of their own. In the add-in's development copy, `VCS.RunTests` runs them after the VBA tests and shows every check as a test, keyed `Worker_<Suite>.<Check>` and `Library_<Suite>.<Check>` (the library's run in a hidden second Access). Select them with `external`, `worker` or `library`; exclude them with `-external`.
+
+A **SKIPPED** result here means the binary that ran is not this checkout's build: build and install it, then run again. A skipped test was not tested, so the run is not green.
+
+From a shell: `Worker\Build\MSAccessVCSWorker_win64.exe --test` and `Ribbon\Tests\Invoke-RibbonTests.ps1`. Behaviour that needs a live Access session has probe scripts under `Worker\Tests` and `Ribbon\Tests`. See [`docs/testing-strategy.md`](https://github.com/joyfullservice/msaccess-vcs-addin/blob/dev/docs/testing-strategy.md#worker-and-library-suites-and-the-probes) for the details, the negative control, and the list of probes.
+
+---
+
 ## MCP / agents
 
 When **Allow Arbitrary VBA Execution** is enabled:
@@ -200,6 +210,7 @@ See [MCP and Automation](MCP-and-Automation).
 | Export/import logic | `RunTests` + affected `RunRoundtripTests` |
 | Query parser | `RunRoundtripTests` on `Testing/Fixtures/queries/` |
 | Build/merge | Integration build + targeted unit tests |
+| Worker / ribbon library (twinBASIC) | Build and install both, then `RunTests` (it includes their suites) + the probe for the job you changed |
 
 ---
 

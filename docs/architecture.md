@@ -15,12 +15,17 @@ For the day-to-day workflow and the invariants that matter on every change, see
 | Folder | Purpose |
 |--------|---------|
 | `Version Control.accda.src/` | **Core add-in source code** — exported VBA modules, classes, forms, and queries |
-| `Ribbon/` | **COM add-in for ribbon UI** — twinBASIC project providing 64-bit ribbon toolbar support |
+| `Ribbon/` | **COM add-in for ribbon UI** — twinBASIC project providing 64-bit ribbon toolbar support, plus the in-process helpers the add-in calls (VBA reflection, the dialog observer that watches a compile check) and its probes (`Tests/`) |
+| `Worker/` | **Background worker** — twinBASIC program for the jobs the add-in cannot run in its own process; see [Background worker](#background-worker-clsworker). Probes in `Tests/` |
+| `Shared/` | **Shared twinBASIC package** — job contract, helpers and test suites used by both `Ribbon/` and `Worker/` |
+| `Companion/` | **Scratch companion** — `MSAccessVCSScratch.accda`, the library `RunVBA` runs agents' code in, and its source; see [mcp-runvba.md](mcp-runvba.md) |
 | `Hook/` | **Export-on-save hook DLLs** — external library for automatic export when saving objects |
 | `TestRunner/` | **Web test runner HTML** — packaging assets embedded at build (e.g. `runner.html`); not part of the Access export tree |
 | `Testing/` | **Test database and fixtures** — sample database (`Testing.accdb.src`) plus the round-trip fixture corpus (`Fixtures/`) |
 | `Translation/` | **Localization files** — `.pot` and `.po` files for UI translation support |
 | `Wiki/` | **Documentation** — Markdown files synced to the GitHub Wiki |
+| `docs/` | **Contributor reference** — architecture, conventions and topic guides such as this one |
+| `tools/` | **Developer tools** — standalone probes and scripts (e.g. the DPI layout probe) |
 | `Template/` | **Database template** — binary template used when creating new databases |
 | `img/` | **README images** — screenshots and demos for documentation |
 
@@ -34,25 +39,33 @@ For the day-to-day workflow and the invariants that matter on every change, see
 ├────────────────────────────────────────────────────────────────────┤
 │  ┌─────────────────────┐    ┌──────────────────────────────────┐   │
 │  │  COM Ribbon Add-in  │───▶│  Version Control.accda (Add-in)  │   │
-│  │  (twinBASIC DLLs)   │    │  ┌────────────────────────────┐  │   │
+│  │  (twinBASIC DLLs)   │◀───│  ┌────────────────────────────┐  │   │
 │  │  - MSAccessVCSLib   │    │  │ clsVersionControl (API)    │  │   │
-│  └─────────────────────┘    │  │ modImportExport (Core)     │  │   │
-│                             │  │ IDbComponent (Interface)   │  │   │
-│  ┌─────────────────────┐    │  │ clsDb* (Component Classes) │  │   │
-│  │  Hook DLLs          │    │  │ clsOptions, clsVCSIndex    │  │   │
-│  │  - Export on Save   │───▶│  └────────────────────────────┘  │   │
+│  │  - reflection,      │    │  │ modImportExport (Core)     │  │   │
+│  │    dialog observer  │    │  │ IDbComponent (Interface)   │  │   │
+│  └─────────────────────┘    │  │ clsDb* (Component Classes) │  │   │
+│                             │  │ clsOptions, clsVCSIndex    │  │   │
+│  ┌─────────────────────┐    │  │ clsWorker (jobs)           │  │   │
+│  │  Hook DLLs          │    │  └────────────────────────────┘  │   │
+│  │  - Export on Save   │───▶│                                  │   │
 │  └─────────────────────┘    └──────────────────────────────────┘   │
+│                                 │ binds per RunVBA call            │
+│                                 ▼                                  │
+│                    ┌──────────────────────────────────┐            │
+│                    │  MSAccessVCSScratch.accda        │            │
+│                    │  (scratch companion library)     │            │
+│                    └──────────────────────────────────┘            │
 └────────────────────────────────────────────────────────────────────┘
-                                       │
-                                       ▼
-                          ┌────────────────────────┐
-                          │   Source Files (.src)  │
-                          │   - forms/*.form,*.cls │
-                          │   - modules/*.bas,*.cls│
-                          │   - queries/*.sql,*.json│
-                          │   - vcs-options.json   │
-                          │   - vcs-index.idx      │
-                          └────────────────────────┘
+          ▲  job request / result files          │
+          │                                      ▼
+┌──────────────────────────┐        ┌────────────────────────┐
+│  Background worker       │        │   Source Files (.src)  │
+│  MSAccessVCSWorker_*.exe │        │   - forms/*.form,*.cls │
+│  (separate process)      │        │   - modules/*.bas,*.cls│
+└──────────────────────────┘        │   - queries/*.sql,*.json│
+                                    │   - vcs-options.json   │
+                                    │   - vcs-index.idx      │
+                                    └────────────────────────┘
 ```
 
 ## Key architectural patterns
@@ -320,36 +333,43 @@ The ribbon add-in is a thin wrapper: it loads the UI from `Ribbon.xml`, relays
 button clicks to `Version Control.accda` via `Application.Run`, and loads
 localized strings from `Ribbon.json`.
 
-## Helper script (`clsWorker`)
+## Background worker (`clsWorker`)
 
-A handful of jobs cannot run in the process that is running the add-in.
-`clsWorker` extracts the VBScript below its `' *** BEGIN WORKER SCRIPT ***` marker
-into `Worker.vbs` in the install folder and launches it with `wscript`. Anything
-added to the class **above** that marker stays VBA and is not part of the script.
-Most results come back through `modAPI.WorkerCallback` → `Worker.ReturnWorker`.
-`IsDatabaseAccessible` cannot take that path: it is exempt from attaching to
-Access (the bind fails for an `.accda` host, and attaching is otherwise only
-needed to speak). The worker writes a one-token file (`1` / `0` / `U`) to a
-per-job path reserved before launch; `WaitForQueue` polls that file every
-100 ms and returns as soon as a token appears. That wait is in-process and
-synchronous — it is not an agent timer and not another `rebuild-status.json`
-workflow. `Worker.IsDatabaseAccessible` preserves `Empty` for unknown;
-`modBuild.DatabaseAccessibleToOtherClients` is the policy boundary that
-collapses unknown to `False`.
+A handful of jobs cannot run in the process that is running the add-in. For
+those, `clsWorker` launches the background worker, a compiled program
+(`MSAccessVCSWorker_win32.exe` / `MSAccessVCSWorker_win64.exe`, matching Office)
+that the installer places in the install folder. It replaced the VBScript helper
+(`Worker.vbs`) the add-in used to write and run; `clsWorker` still deletes a
+leftover copy of that script from an older installation.
+
+Each job is a request file: `CallWorker` reserves a result path in the
+`WorkerJobs` folder beside the add-in, writes `<job>.request.json` naming the job
+type and its parameters, and launches `"<worker>" --job "<request file>"` hidden,
+without waiting. The worker writes `<job>.result.started` (its process id) before
+it runs and publishes its answer to `<job>.result.done`. `WaitForQueue` polls for
+that file and hands the result to `ReturnWorker`, so every job reports through one
+channel. `Worker.IsDatabaseAccessible` preserves `Empty` for unknown;
+`modBuild.DatabaseAccessibleToOtherClients` is the policy boundary that collapses
+unknown to `False`.
+
+The worker launched is the one embedded in the add-in: the installed copy when it
+is the same build, otherwise a copy staged for that launch, so a job always
+matches the code that requested it. `DispatchVba` / `CollectVba` use the same
+files for jobs a caller collects later, including `run_vba`; see
+[mcp-runvba.md](mcp-runvba.md).
 
 | Consumer | Why out of process |
 |---|---|
 | `Run_SaveVbaProject` (via `modVbeUtility.SaveCurrentVBProject`) | The VBE Save command saves nothing while the caller's own VBA is on the stack. No in-process substitute works — that procedure's header lists four that were tried. |
 | `IsDatabaseAccessible` | The engine does not report its lock state to same-process callers. Result is file-delivered; see above. |
 | `Run_UninstallAddin` | Deletes the add-in file, which Access holds open until it exits. |
-| `Run_BuildAndInstall` (`VCS.RebuildAddIn`) | The add-in cannot rebuild and reinstall itself while loaded. `vcs_rebuild_addin` carries its HTTP callback identity through `Worker.vbs`, so the builder uses the normal `APIAsync` log/progress stream; `logs/rebuild-status.json` covers compile/install and recovery after Access exits. Refuses when another `MSACCESS.EXE` in the session has one of the files it replaces loaded as a VBA project, and never closes another process. See [agentic-rebuild.md](agentic-rebuild.md). |
+| `Run_BuildAndInstall` (`VCS.RebuildAddIn`) | The add-in cannot rebuild and reinstall itself while loaded. `vcs_rebuild_addin` carries its HTTP callback identity through the worker's request file, so the builder uses the normal `APIAsync` log/progress stream; `logs/rebuild-status.json` covers compile/install and recovery after Access exits. Refuses when another `MSACCESS.EXE` in the session has one of the files it replaces loaded as a VBA project, and never closes another process. See [agentic-rebuild.md](agentic-rebuild.md). |
 
 Endpoint protection in some managed environments blocks Access from launching a
-freshly written script, so `modInstall.UseWorkerScript` (per-user registry,
-default on, set on `frmVCSInstall`) turns the whole mechanism off. `CallWorker`
-checks it and no-ops, which makes a call site that forgets to branch degrade
-rather than launch `wscript` — and is the single seam where a different
-out-of-process backend would attach. Each consumer has a script-free fallback;
+helper program, so `modInstall.UseWorker` (per-user, default on, the installer's
+**Use background worker**) turns the whole mechanism off. `CallWorker` checks it
+and no-ops, which makes a call site that forgets to branch degrade rather than
+launch anything. Each consumer has a script-free fallback;
 the one with correctness stakes is the VBA project save, which warns the user to
 save in the VBE rather than letting an export silently omit unsaved class-module
 edits. See the 2026-08-07 `DECISIONS.md` entry.

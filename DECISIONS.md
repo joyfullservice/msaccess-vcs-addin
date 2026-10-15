@@ -83,6 +83,136 @@ contradictory guidance.
 
 ---
 
+## 2026-10-13 — The background worker is a compiled program, not Worker.vbs
+
+**Trigger**: The add-in's out-of-process jobs ran in `Worker.vbs`, a VBScript the
+add-in extracted from `clsWorker` and launched with `wscript`. Endpoint protection
+blocks freshly written scripts (see "Per-user toggle to disable the helper script"
+below), and a script can neither watch a dialog on its own thread while Access is
+blocked nor be tested on its own.
+
+**Options explored**:
+- *Keep the script.* Rejected for the reasons above.
+- *A compiled twinBASIC program, shipped with the add-in* (chosen).
+
+**Decision**: The background worker is `MSAccessVCSWorker_win32.exe` /
+`MSAccessVCSWorker_win64.exe`, embedded in the add-in and placed in the install
+folder by the installer. Each job is a request file and a result file; the add-in
+launches the worker matching its own build. `Worker.vbs` is retired and a leftover
+copy is deleted. The per-user toggle is kept as **Use background worker**
+(`Install\Use Worker`, read from the old `Use Worker Script` value when unset).
+Earlier entries that name `Worker.vbs` as the transport stand, with the worker in
+its place. Details: [docs/architecture.md](docs/architecture.md#background-worker-clsworker).
+
+**What this rules out**: Generating or running VBScript for worker jobs. Revisit if
+a signed executable is itself blocked where a script was not.
+
+**Relevant files**:
+- `Worker/` (the program), `Shared/` (code shared with the ribbon library)
+- `Version Control.accda.src/modules/Integration/clsWorker.cls`
+- `Version Control.accda.src/modules/Install/modInstall.bas` (`UseWorker`)
+
+---
+
+## 2026-10-13 — Dispatched VBA: a run_vba job any caller can watch and answer without Access
+
+**Trigger**: A caller running VBA through `RunVBA` waits for the call to return. If
+the code raises a `MsgBox`, an `InputBox` or another modal dialog, the call blocks
+until a person clears it, and a synchronous call cannot report its own wedge — the
+code that would report it is the code that is blocked. A caller with no person at
+the screen, such as an agent, needs to learn that the code is waiting on a dialog,
+see what it asks, and answer it.
+
+**Options explored**:
+- *The worker binds the companion itself* (a twinBASIC copy of the binding and of the
+  compile check, run from outside Access). Rejected: a second implementation of the
+  binding to keep in step, and a compile check from outside that was never measured.
+  The part a caller interacts with lives in the worker either way.
+- *The worker calls the add-in's own `RunVBA`* (chosen): routing, binding, compile
+  check, invocation and unbinding stay the add-in's, so a dispatched result has
+  exactly `RunVBA`'s fields.
+- *Collect through the add-in over COM only*. Rejected as the only path: while a
+  payload executes, Access answers no COM call until the VBA finishes, and during the
+  job the add-in's `API` refuses nested calls.
+- *Dismiss the dialog automatically*. Rejected: nothing is pressed that the caller
+  did not ask for.
+
+**Decision**: The `run_vba` job binds the Access instance that dispatched it by its
+window handle, refuses with `host_changed` if its current database has changed, and
+calls `API("RunVBA", code)` qualified by the add-in's file path. While that call is
+blocked, the worker's observer — its own thread, Win32 only — writes the job's status
+file: `running`, or `wedged` with the dialog's kind, controls, text and a fingerprint.
+`worker --collect <job_file>` reports the state from the job's files and
+`worker --answer <job_file> --fingerprint <fp> [--control <id>]` presses a control,
+both without Access. The answer re-reads the live dialog and acts only when it is
+still the one fingerprinted; a named control must be one of that dialog's own and is
+never Debug (4801); with none named, the catalogued default applies and an
+unrecognised dialog is refused. `DispatchVba` returns the worker it launched and the
+job's file paths; `CollectVba` adds `wedged` and `dialog`. See
+[docs/mcp-runvba.md](docs/mcp-runvba.md#dispatch-and-collect-a-wedge-you-can-see-and-answer).
+
+**What this rules out**: Collecting a dispatched job only through Access. Pressing a
+button on a caller's behalf without its fingerprint. A worker-side copy of the
+companion binding. Revisit if the job needs to run without the add-in loaded, or if
+a dialog appears that the observer cannot see as a top-level window of the process.
+
+**Relevant files**:
+- `Worker/Source/Sources/Commands/RunVbaJob.twin`, `JobStatus.twin`, `CommandDispatch.twin`
+- `Worker/Source/Sources/Watchdog/WatchdogGuard.twin`, `MainModule.twin`
+- `Version Control.accda.src/modules/Integration/modRunVbaJobs.bas`, `clsWorker.cls`
+- `Version Control.accda.src/modules/API/clsVersionControl.cls` (`DispatchVba`, `CollectVba`)
+
+---
+
+## 2026-10-13 — RunVBA runs agents' VBA in a scratch companion library
+
+**Trigger**: `RunVBA` built its wrapper in a temporary module of the user's database.
+That decompiles the project for the call, resets its module state, can leave an
+orphaned `MCP_Temp_` module when a call does not return, and is impossible in a
+compiled `.accde`, which cannot take a module at all.
+
+**Options explored**:
+- *Keep the temporary module.* Rejected as the default for the reasons above; kept as
+  the fallback.
+- *A scratch module in the add-in's own project.* Rejected: a payload calling one of
+  the user's procedures directly does not compile there and leaves the add-in
+  uncompilable; an edit to the add-in while its own code runs resets the add-in's
+  state; and a compiled add-in cannot be written.
+- *A separate scratch library, bound per call* (chosen): `MSAccessVCSScratch.accda`, a
+  small uncompiled library with one standard module, installed beside the add-in.
+- *A reference to the user's database kept between calls.* Rejected: held across a
+  close and reopen of that database, it loads a second copy of its project.
+
+**Decision**: Each call loads the companion, mirrors the user's project's references
+into it, adds a reference to the user's database, writes the payload into
+`MCP_TempFunction`, compiles it, runs it, then blanks the payload and removes the
+reference — on every path out. The compile check runs the VBE's compile command with
+the companion active, watched by the ribbon library's in-process observer, which
+dismisses the compile-error dialog; a payload that does not compile is never invoked
+and returns `compile_error` with its location. The contract is "write it as if it
+were a separate standard module of your database": `Private` procedures of other
+modules need `VbaReflection`, and class, form or report types need a factory
+returning `Object` or a `PublicNotCreatable` class — such payloads return
+`compile_error` with guidance and are not retried elsewhere. `CodeProject`, `CodeDb`
+and `SysCmd`'s module object state answer for the user's database. `RunVBA` decides
+the route: the companion by default; the temporary module only when the companion is
+unusable and the database is not compiled; refused for a compiled database. Every
+result carries `executedIn`, `routingReason`, `hostStateReset` and `returnedNothing`.
+
+**What this rules out**: Writing into the user's database by default. A binding that
+persists between calls. Routing a payload by its form. Revisit if Access gains a way
+to compile one module on its own, or if the companion's need for a trusted location
+becomes a deployment obstacle.
+
+**Relevant files**:
+- `Companion/MSAccessVCSScratch.accda.src/modules/modVcsScratch.bas`
+- `Version Control.accda.src/modules/Install/modCompanion.bas`
+- `Version Control.accda.src/modules/Integration/clsCompanionBinding.cls`, `modCompanionRun.bas`
+- `Version Control.accda.src/modules/API/clsVersionControl.cls` (`RunVBA`)
+- `Ribbon/Source/Sources/Jobs/JobWait.twin` (`ArmCompileGate`)
+
+---
+
 ## 2026-10-09 — Capture driver-completed ODBC connections via Database.Connect
 
 **Trigger**: A project linked to SQL Server through ODBC Driver 18 prompted for the
@@ -1492,6 +1622,11 @@ normal live channel, or removing `rebuild-status.json`. The build callback's
 ---
 
 ## 2026-08-27 — Reset RunVBA on a separate COM phase; sweep orphan wrappers
+
+> **⚠ Partially superseded** (2026-10-13): the reset and the stale-module sweep
+> apply only when `RunVBA` falls back to a temporary module of the user's database.
+> On the companion route nothing in the user's project is edited and no reset is
+> needed. See "RunVBA runs agents' VBA in a scratch companion library" above.
 
 **Trigger**: Repeated `vcs_run_vba` calls intermittently returned error 2517
 ("cannot find the procedure `MCP_TempFunction`") and then failed permanently until
@@ -3287,6 +3422,10 @@ a table name, and rules out per-side resolution as the shape of this fix.
 ---
 
 ## 2026-08-07 — Per-user toggle to disable the helper script (`Worker.vbs`)
+
+> **⚠ Partially superseded** (2026-10-13): the worker is now a compiled program, not
+> `Worker.vbs`; the toggle is **Use background worker** (`Install\Use Worker`), and
+> `CallWorker` still gates it. See "The background worker is a compiled program, not Worker.vbs" above.
 
 **Trigger**: Issue #727. A user's endpoint protection (Sophos "Lockdown") blocks Access from launching `Worker.vbs`, the script `clsWorker` extracts into the install folder for the jobs that cannot run in-process. The visible failure was an uninstall that reported "Success!" and then left the add-in and its lock file behind, but the same block affects every worker consumer, and the user cannot whitelist anything to work around it. Without an escape hatch, v5 is unusable in that environment.
 
@@ -5180,6 +5319,11 @@ as a third UI mode.
 
 ## 2026-07-06 — Surgical VBE reset in RunVBA; rejected for merge (crashes)
 
+> **⚠ Partially superseded** (2026-10-13): `RunVBA` adds and removes a module of
+> the user's project only on its fallback route; on the default route it runs in a
+> scratch companion library and does not reset the user's project. See
+> "RunVBA runs agents' VBA in a scratch companion library" above.
+
 > **⚠ Partially superseded** (2026-07-29): The reset is now used in the merge
 > path behind the opt-in `Options.SkipReopenBeforeMerge`, in one of the two
 > shapes this entry named as prerequisites — references released before the
@@ -6479,6 +6623,12 @@ different shape was needed.
 
 ## 2026-04-24 — Auto-inject VBA line numbers in `RunVBA` wrapper for `Err.Erl` reporting
 
+> **⚠ Partially superseded** (2026-10-13): `AddVbaLineNumbers` is now a public
+> function in `modFunctions`, used on both of `RunVBA`'s routes. On the companion
+> route the error state lives in the companion's own module and is read through
+> `VcsScratchError`, not `MCP_GetErrLine`; `errorLine` means the same. See
+> "RunVBA runs agents' VBA in a scratch companion library" above.
+
 **Trigger**: When agents call `vcs_run_vba` (which routes to `clsVersionControl.RunVBA`), the wrapper used `On Error Resume Next` and only surfaced `Err.Number` / `Err.Description` from whichever statement errored last. There was no indication of which line of the agent's submitted `code` actually failed, so debugging multi-statement test snippets meant guessing from the description alone or chopping the code into single-statement calls. The user proposed leveraging VBA's `Err.Erl` intrinsic (which returns the most recently executed labeled line at the time of the error) by adding line numbers to the dynamically generated test procedure.
 
 **Options explored**:
@@ -6721,6 +6871,12 @@ What would trigger revisiting: if a future composer rewrite collapses multiple s
 ---
 
 ## 2026-04-14 — RunVBA: agent-generated code execution in temporary modules
+
+> **⚠ Partially superseded** (2026-10-13): `RunVBA` no longer runs agent code in a
+> temporary module of the user's database by default. It runs it in a scratch
+> companion library and uses a temporary module only when the companion cannot be
+> used and the database is not compiled. The `MCP_TempFunction` contract and the
+> wrapper's error capture apply to both. See "RunVBA runs agents' VBA in a scratch companion library" above.
 
 **Trigger**: Agents testing VBA code (e.g., `clsQueryComposer` pipeline stages) needed a way to execute arbitrary VBA snippets and get results back without manually creating modules. The closed-loop debugging pattern — write code, run it, read result, iterate — required an API endpoint for ad-hoc VBA execution.
 

@@ -6,9 +6,8 @@ database is open. Tests assert with `TestAssert`, a drop-in replacement for
 
 ## Setup
 
-Run `VCS.InstallTestAssertModule` from the Immediate Window to inject the
-`modTestAssert` module. `VCS.MigrateDebugAssert` converts existing `Debug.Assert`
-calls in bulk.
+Run `VCS.InstallTestAssertModule` from the Immediate Window to inject `modTestAssert`.
+`VCS.MigrateDebugAssert` converts existing `Debug.Assert` calls in bulk.
 
 ## Writing tests
 
@@ -27,7 +26,9 @@ End Sub
 ```
 
 The second `TestAssert` argument is optional context that identifies which
-assertion failed, which matters inside loops and shared helpers.
+assertion failed, which matters inside loops and shared helpers. If a test cannot
+run here, call `TestSkip "<reason>"` then `Exit Sub`: it is reported SKIPPED, and a
+run with a skip is never reported as passing. Never use `TestAssert True` for this.
 
 A module counts as a test module if it carries `'@Folder("...Tests...")` (in
 projects using `@Folder` at all) or its name contains `Test`. Within it, only
@@ -35,10 +36,9 @@ parameterless `Public Sub` procedures are registered, and only if the module has
 `TestAssert` call. To exclude a helper, make it `Private` or give it a parameter.
 
 **Class modules** work the same way and add per-test setup and teardown: every test
-method gets a fresh instance, so `Class_Initialize` runs before it and
-`Class_Terminate` after. Use parameterless `Public Sub` or `Public Function`. Name
-test modules `modTest*` or `clsTest*`, and mark standard ones
-`Option Private Module`.
+method gets a fresh instance, so `Class_Initialize` runs before it and `Class_Terminate`
+after. Use parameterless `Public Sub` or `Public Function`. Name test modules
+`modTest*` or `clsTest*`, and mark standard ones `Option Private Module`.
 
 ## Prompts during a run
 

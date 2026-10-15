@@ -22,11 +22,11 @@ If you do not see it, see [Installation](Installation) (COM add-ins, trust, **Us
 
 ---
 
-## My antivirus blocks the add-in's worker script
+## My antivirus blocks the add-in's background worker
 
-Some endpoint protection products block Access from running `Worker.vbs`, the small script the add-in writes into its install folder for the few jobs it cannot do from inside its own process. Typical symptoms are repeated security alerts, an uninstall that reports success but leaves files behind, or **Rebuild Add-In** doing nothing.
+Some endpoint protection products block Access from launching the background worker (`MSAccessVCSWorker_win32.exe` / `MSAccessVCSWorker_win64.exe`), the small program the installer places in the add-in's folder for the few jobs it cannot do from inside its own process. Typical symptoms are repeated security alerts, an uninstall that reports success but leaves files behind, or **Rebuild Add-In** doing nothing.
 
-Re-run the installer, open **Advanced Options**, and uncheck **Use helper script (Worker.vbs)**. The script is deleted and the add-in switches to script-free fallbacks for those jobs. See [Installation](Installation#worker-script) for exactly what changes — the one to know about is that you save the VBA project yourself before exporting.
+Re-run the installer, open **Advanced Options**, and uncheck **Use background worker**. The worker is removed and the add-in switches to in-process fallbacks for those jobs. See [Installation](Installation#background-worker) for exactly what changes — the one to know about is that you save the VBA project yourself before exporting.
 
 ---
 

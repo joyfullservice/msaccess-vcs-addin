@@ -98,11 +98,11 @@ proving nothing.
 
 ## Guards that skip instead of failing
 
-`modTestRepoDocs` and `modTestAgentDocs` read the repository working tree, which
-they locate from `CodeProject.Path`. Where there is no `AGENTS.md` beside that path,
-`RepoIsAvailable` returns False and every check in both modules reports a passing
-note instead. That guard is there for the end user whose install has no checkout,
-not as a configuration to run in: hosted on the development copy the checks are
+`modTestRepoDocs` and `modTestAgentDocs` read files located from `CodeProject.Path`.
+Where they are missing (`RepoIsAvailable`: no `AGENTS.md`; `SourceIsAvailable`: no
+shipped agent-docs entry file), each check calls `TestSkip` and is reported SKIPPED,
+which makes the run not green. The guard is for the end user whose install has no
+checkout, not a configuration to run in: on the development copy the checks are
 live, and if they ever report skips you are running somewhere you should not be.
 Line budgets from [agent-docs-maintenance.md](agent-docs-maintenance.md) are worth
 confirming directly either way, since a count is cheaper than a run:
