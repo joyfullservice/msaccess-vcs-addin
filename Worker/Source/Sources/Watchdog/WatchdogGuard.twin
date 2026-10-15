@@ -1,0 +1,591 @@
+Module WatchdogGuard
+
+    ' ===========================================================================
+    ' Watches a Microsoft Access instance while THIS process is blocked inside a
+    ' call into it, and dismisses whatever is blocking that call.
+    '
+    ' WHY A SEPARATE THREAD, AND WHY THAT IS THE WHOLE DESIGN. The thing being
+    ' guarded is a synchronous call into Access that may never return. A watchdog
+    ' running on the calling thread would be suspended by the very condition it
+    ' exists to detect, so it has to observe from somewhere the block cannot
+    ' reach. Everything awkward in this module follows from that one fact.
+    '
+    ' WHAT THE OBSERVER MAY CALL, AND WHEN. Reachability over COM depends on what
+    ' ACCESS is doing, not on anything this process controls:
+    '
+    '   VBA executing      COM calls BLOCK -- Access's main thread is busy
+    '   Modal dialog up    COM works -- the dialog pumps messages
+    '   Break mode         COM works -- VBA is suspended and Access pumps
+    '
+    ' So the observer polls with WIN32 ONLY. COM is used only after something has
+    ' been detected, which is precisely when it is known to work. An observer
+    ' that read the execution mode on every poll would hang itself against a
+    ' healthy, busy session.
+    '
+    ' WHAT IT MUST NEVER DO: end the Access process, or post WM_CLOSE to it. The
+    ' user's unsaved work is in there. A watchdog that kills the process to
+    ' resolve its own timeout has done more damage than the hang it prevented.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function CreateThread Lib "kernel32" _
+        (ByVal lpThreadAttributes As LongPtr, _
+         ByVal dwStackSize As LongPtr, _
+         ByVal lpStartAddress As LongPtr, _
+         ByVal lpParameter As LongPtr, _
+         ByVal dwCreationFlags As Long, _
+         ByRef lpThreadId As Long) As LongPtr
+
+    Private Declare PtrSafe Function WaitForSingleObject Lib "kernel32" _
+        (ByVal hHandle As LongPtr, ByVal dwMilliseconds As Long) As Long
+
+    Private Declare PtrSafe Function CloseHandle Lib "kernel32" (ByVal hObject As LongPtr) As Long
+    Private Declare PtrSafe Sub SleepThread Lib "kernel32" Alias "Sleep" (ByVal dwMilliseconds As Long)
+    ' Declared WITHOUT an Alias. The aliased form returned 0 on every call in
+    ' this build, which silently disabled the deadline below: "elapsed >
+    ' UNRECOVERABLE_MS" can never be true when elapsed is always zero, so the
+    ' observer would have polled until the guarded call returned instead of
+    ' giving up at five seconds. Every other module here declares it plainly.
+    Private Declare PtrSafe Function GetTickCount64 Lib "kernel32" () As LongLong
+
+    ' COM apartment initialisation for the observer thread.
+    '
+    ' EVERY THREAD THAT TOUCHES COM MUST INITIALISE ITS OWN APARTMENT. A thread
+    ' created with CreateThread has none until it asks for one, and a COM call
+    ' made from an uninitialised thread fails -- or worse, appears to work while
+    ' leaving the runtime in a state nobody can reason about afterwards.
+    '
+    ' The observer's polling path is deliberately Win32 only, so as written it
+    ' would survive without this. That is not a reason to omit it: the escalation
+    ' path and any later mode read go through COM, and a thread that has never
+    ' initialised is a latent failure waiting for the first person who adds one.
+    ' MTA is used to match the process, which chose it precisely so the watchdog
+    ' could call into Access from a thread other than the blocked one.
+    Private Declare PtrSafe Function CoInitializeEx Lib "ole32" _
+        (ByVal pvReserved As LongPtr, ByVal dwCoInit As Long) As Long
+
+    Private Declare PtrSafe Sub CoUninitialize Lib "ole32" ()
+
+    Private Const COINIT_MULTITHREADED As Long = &H0
+
+    ' Outcome of a guarded call.
+    Public Const GUARD_CLEAN         As String = "clean"
+    Public Const GUARD_RECOVERED     As String = "recovered"
+    Public Const GUARD_UNRECOVERABLE As String = "unrecoverable"
+
+    ' Something was found and DELIBERATELY not acted on, because the caller
+    ' asked to observe rather than intervene.
+    '
+    ' Distinct from CLEAN, and the distinction is the whole reporting value of
+    ' observe mode: "nothing was wrong" and "something was wrong and I was told
+    ' not to touch it" are different answers, and they leave the session in
+    ' completely different states. A caller that cannot tell them apart cannot
+    ' know whether to send a remedy.
+    Public Const GUARD_OBSERVED      As String = "observed"
+
+    ' Polling cadence and limits, derived from measurement rather than taste:
+    ' dismissal completed in 164 ms at worst across 37 observed attempts, so the
+    ' verify window is about twelve times the worst case, and 5 s without
+    ' recovery means something is wrong that clicking will not fix.
+    Public Const POLL_INTERVAL_MS  As Long = 150
+    Public Const VERIFY_WINDOW_MS  As Long = 2000
+    Public Const UNRECOVERABLE_MS  As Long = 5000
+
+    ' Observer state. Module-level because a Win32 thread callback receives one
+    ' pointer-sized argument and nothing else; there is no object to hang it on.
+    Private m_blnArmed          As Boolean
+    Private m_blnStopRequested  As Boolean
+    Private m_lngTargetPid      As Long
+    Private m_hTargetWindow     As LongPtr
+    Private m_strObservations   As String
+    Private m_lngObservedCount  As Long
+    Private m_lngDismissedCount As Long
+    Private m_strOutcome        As String
+    Private m_strLastDump       As String
+
+    ' The intervention mode for the CURRENT guarded call.
+    '
+    ' SET AT ARM, NOT READ AT THE FORK. The mode travels with the call rather
+    ' than being looked up when the decision is made, for two reasons:
+    '
+    '   A configured value read at the fork could change between arming and
+    '   observing -- a second caller editing an option, or a UI toggle -- and
+    '   the result would then name a mode that was not the one in force when
+    '   the dialog appeared.
+    '
+    '   It also makes the reported mode TRUE BY CONSTRUCTION. Whatever the
+    '   result says was in effect is the same value this cycle branched on,
+    '   because there is only one copy.
+    '
+    ' OBSERVE IS THE DEFAULT, and Arm sets it explicitly rather than relying on
+    ' the field's initial value: a module-level String starts empty, and an
+    ' empty mode would fall through the fork below to whichever branch happened
+    ' to be written last. The default must be a decision, not an accident.
+    Private m_strMode           As String
+
+    ' THE LIVE REPORT, for a dispatched run_vba job. When a status
+    ' path is set, the observer writes the job's status file whenever what it
+    ' sees changes -- running, or wedged with the dialog's report -- and keeps
+    ' watching for as long as the guarded call is blocked: a wedge may be answered
+    ' minutes later, and another dialog may follow it, so the five-second give-up
+    ' that ends an ordinary observation does not apply. Cleared by Arm, so a guard
+    ' that did not ask for it never writes a file.
+    Private m_strLiveStatusPath  As String
+    Private m_strLiveJobId       As String
+    Private m_strLiveFingerprint As String
+    Private m_blnLiveWritten     As Boolean
+
+    ' -----------------------------------------------------------------------
+    ' Arm the watchdog against one Access instance.
+    '
+    ' accessHwnd identifies the instance and scopes every window lookup to its
+    ' process. The same handle drives the COM channel elsewhere, so the two
+    ' cannot disagree about which Access is meant -- with two instances running,
+    ' an unscoped watchdog dismisses windows belonging to a session nobody asked
+    ' it to touch.
+    ' -----------------------------------------------------------------------
+    ' mode is OPTIONAL and defaults to observe, which is deliberate on both
+    ' counts. Optional so that every existing caller keeps compiling; defaulting
+    ' to observe so that a caller who says nothing gets the behaviour that takes
+    ' no action on their session. A caller who wants dismissal has to ask.
+    '
+    ' An unrecognised mode is REFUSED rather than silently treated as observe.
+    ' Falling back would mean a typo -- "auto-dismiss" for "auto_dismiss" --
+    ' produced the safe behaviour while the caller believed they had opted in,
+    ' and they would discover the difference from a session that stayed blocked.
+    Public Function Arm(ByVal accessHwnd As LongPtr, ByRef outReason As String, _
+                        Optional ByVal mode As String = RemedyPolicy.MODE_OBSERVE) As Boolean
+        On Error GoTo Failed
+
+        outReason = ""
+
+        If Len(mode) = 0 Then mode = RemedyPolicy.MODE_OBSERVE
+
+        If mode <> RemedyPolicy.MODE_OBSERVE AndAlso mode <> RemedyPolicy.MODE_AUTO_DISMISS Then
+            outReason = "unknown intervention mode '" & mode & "'; expected '" & _
+                        RemedyPolicy.MODE_OBSERVE & "' or '" & RemedyPolicy.MODE_AUTO_DISMISS & "'"
+            Return False
+        End If
+
+        If m_blnArmed Then
+            ' Not an error worth raising, but never silently accepted either: a
+            ' second arm means a caller lost track of the first, and the two
+            ' would share this module's single set of observations.
+            outReason = "the watchdog is already armed"
+            Return False
+        End If
+
+        If accessHwnd = 0 Then
+            outReason = "no window handle supplied"
+            Return False
+        End If
+
+        m_lngTargetPid = InstanceBinding.ProcessIdForWindow(accessHwnd)
+        If m_lngTargetPid = 0 Then
+            outReason = "could not resolve a process id for handle " & CStr(accessHwnd)
+            Return False
+        End If
+
+        m_hTargetWindow = accessHwnd
+        m_blnStopRequested = False
+        m_strObservations = ""
+        m_lngObservedCount = 0
+        m_lngDismissedCount = 0
+        m_strOutcome = GUARD_CLEAN
+        m_strLastDump = ""
+        m_strMode = mode
+        m_strLiveStatusPath = ""
+        m_strLiveJobId = ""
+        m_strLiveFingerprint = ""
+        m_blnLiveWritten = False
+        m_blnArmed = True
+
+        Return True
+
+    Failed:
+        outReason = "could not arm the watchdog: " & Err.Description
+        Return False
+    End Function
+
+    ' -----------------------------------------------------------------------
+    ' Disarm. Safe to call when not armed, because it runs on the way out of a
+    ' FAILED call as well as a successful one, and a disarm that raised would
+    ' replace the caller's real error with its own.
+    ' -----------------------------------------------------------------------
+    Public Sub Disarm()
+        On Error Resume Next
+        m_blnStopRequested = True
+        m_blnArmed = False
+        If Err.Number <> 0 Then Err.Clear()
+    End Sub
+
+    Public Function IsArmed() As Boolean
+        Return m_blnArmed
+    End Function
+
+    Public Function TargetPid() As Long
+        Return m_lngTargetPid
+    End Function
+
+    ' -----------------------------------------------------------------------
+    ' Ask for the live report: after Arm, before StartObserver. False when not
+    ' armed or no path is given.
+    ' -----------------------------------------------------------------------
+    Public Function SetLiveReport(ByVal statusPath As String, ByVal jobId As String) As Boolean
+        If Not m_blnArmed Then Return False
+        If Len(statusPath) = 0 Then Return False
+        m_strLiveStatusPath = statusPath
+        m_strLiveJobId = jobId
+        m_strLiveFingerprint = ""
+        m_blnLiveWritten = False
+        Return True
+    End Function
+
+    Public Function LiveStatusPath() As String
+        Return m_strLiveStatusPath
+    End Function
+
+    ' -----------------------------------------------------------------------
+    ' One live-report cycle: look, and write the status file when what is seen
+    ' differs from what was last written (or nothing has been written yet).
+    ' Returns True when it wrote. Records each NEW dialog as an observation, once.
+    ' -----------------------------------------------------------------------
+    Public Function LiveCycle() As Boolean
+        On Error GoTo Failed
+
+        If Not m_blnArmed Then Return False
+        If Len(m_strLiveStatusPath) = 0 Then Return False
+
+        ' Win32 only, like every poll: the call being watched may be what blocks COM.
+        Dim strFound As String
+        strFound = WindowProbe.FindDialogForProcess(m_lngTargetPid)
+
+        Dim strFingerprint As String
+        strFingerprint = JobStatus.FingerprintOf(strFound)
+
+        ' Nothing changed since the last write: nothing to say. The fingerprint
+        ' carries the dialog's window, so a second dialog of the same kind is a
+        ' change, and so is the dialog going away.
+        If m_blnLiveWritten AndAlso strFingerprint = m_strLiveFingerprint Then Return False
+
+        Dim strJson As String
+        If Len(strFingerprint) = 0 Then
+            strJson = JobStatus.StatusJson(m_strLiveJobId, JobStatus.STATE_RUNNING, "")
+        Else
+            ' A NEW dialog: recorded once, before anything else can happen to it --
+            ' its text lives in a control that stops existing when it closes.
+            Dim strIds As String
+            strIds = JsonHelpers.ParseRawValue(strFound, "control_ids")
+            m_lngObservedCount = m_lngObservedCount + 1
+            RecordObservation(DialogPolicy.ClassifyDialog(strIds), strFound)
+            m_strOutcome = GUARD_OBSERVED
+            strJson = JobStatus.StatusJson(m_strLiveJobId, JobStatus.STATE_WEDGED, _
+                JobStatus.DialogReport(strFound, JobStatus.NowStamp()))
+        End If
+
+        If Not JobStatus.WriteStatus(m_strLiveStatusPath, strJson) Then Return False
+        m_strLiveFingerprint = strFingerprint
+        m_blnLiveWritten = True
+        Return True
+
+    Failed:
+        ' Never escapes: this runs on the observer's thread, with no frame above it.
+        Return False
+    End Function
+
+    ' -----------------------------------------------------------------------
+    ' One observation cycle: look, and if something is there, record it and act.
+    '
+    ' Returns True if it did something. Public because the tests drive it
+    ' directly -- a thread that only ever runs inside a blocked call is not
+    ' something a unit test can step through, and the alternative to exposing
+    ' this is asserting nothing about the logic inside it.
+    ' -----------------------------------------------------------------------
+    Public Function ObserveOnce() As Boolean
+        On Error GoTo Failed
+
+        If Not m_blnArmed Then Return False
+
+        Dim strFound As String
+        strFound = WindowProbe.FindDialogForProcess(m_lngTargetPid)
+
+        If Not JsonHelpers.ParseBool(strFound, "dialog_found") Then Return False
+
+        m_lngObservedCount = m_lngObservedCount + 1
+
+        Dim strIds As String
+        strIds = JsonHelpers.ParseRawValue(strFound, "control_ids")
+
+        Dim strKind As String
+        strKind = DialogPolicy.ClassifyDialog(strIds)
+
+        ' CAPTURED BEFORE ANYTHING IS DISMISSED, and the order is the point. The
+        ' message text lives in a control that stops existing the moment the
+        ' dialog closes, so a record assembled afterwards can say WHAT was
+        ' dismissed but never what it SAID -- and what it said is the only thing
+        ' that explains why the payload failed.
+        RecordObservation(strKind, strFound)
+
+        ' ===================================================================
+        ' THE FORK. In observe mode the cycle ends HERE, one step short of
+        ' acting.
+        '
+        ' Everything above this line is observation: find, classify, record.
+        ' Everything below it acts. That the two were already separated in this
+        ' order -- and that RecordObservation deliberately runs BEFORE any
+        ' dismissal, because the message text lives in a control that stops
+        ' existing when the dialog closes -- is what makes observe mode a
+        ' stopping point rather than a rewrite.
+        '
+        ' THE DIALOG IS LEFT UP AND THE SESSION STAYS BLOCKED. That is the
+        ' point, not a shortcoming: the caller gets the diagnosis immediately
+        ' and decides for themselves whether anything should be pressed. A
+        ' remedy call in a later turn can act on it, carrying a fingerprint of
+        ' what was observed so that it cannot act on something else.
+        '
+        ' The outcome is recorded as OBSERVED rather than left CLEAN. "Nothing
+        ' was wrong" and "something was wrong and I was told not to touch it"
+        ' are different answers, and a caller reading the outcome needs to tell
+        ' them apart.
+        ' ===================================================================
+        If m_strMode = RemedyPolicy.MODE_OBSERVE Then
+            m_strOutcome = GUARD_OBSERVED
+            Return True
+        End If
+
+        If strKind = DialogPolicy.KIND_UNRECOGNISED Then
+            ' Loud and terminal. Never retried, and never confused with "still
+            ' waiting": the dominant real dismissal failure is a control id that
+            ' does not exist on the dialog it is used against, and retrying
+            ' re-posts to the same nothing forever. Acting on a dialog we cannot
+            ' identify is also how a watchdog presses a button that destroys the
+            ' user's project state.
+            Escalate()
+            Return True
+        End If
+
+        Dim lngControl As Long
+        lngControl = DialogPolicy.ControlToActivate(strKind)
+        If lngControl = 0 Then
+            Escalate()
+            Return True
+        End If
+
+        Dim hDialog As LongPtr
+        hDialog = CLngPtr(Val(JsonHelpers.ParseString(strFound, "hwnd")))
+
+        Dim strResult As String
+        strResult = WindowProbe.ActivateControl(hDialog, lngControl, VERIFY_WINDOW_MS)
+
+        If JsonHelpers.ParseBool(strResult, "closed") Then
+            m_lngDismissedCount = m_lngDismissedCount + 1
+            m_strOutcome = GUARD_RECOVERED
+        Else
+            ' Delivered but still open, or never delivered at all. Both end the
+            ' cycle here; the dump records which, and the two are distinguishable
+            ' in it because ActivateControl reports them separately.
+            Escalate()
+        End If
+
+        Return True
+
+    Failed:
+        ' An error inside the observer must never escape. On the real thread
+        ' there is no VB frame above this to catch it, so an escaping error
+        ' would unwind through the operating system's own stack.
+        Escalate()
+        Return True
+    End Function
+
+    ' Give up: mark the outcome and capture the window dump that makes the
+    ' failure diagnosable. Win32 only -- COM may be the blocked channel, and a
+    ' diagnostic that hangs is worse than no diagnostic.
+    Private Sub Escalate()
+        On Error Resume Next
+        m_strOutcome = GUARD_UNRECOVERABLE
+        If Len(m_strLastDump) = 0 Then
+            m_strLastDump = WindowProbe.DumpProcessWindows(m_lngTargetPid)
+        End If
+        If Err.Number <> 0 Then Err.Clear()
+    End Sub
+
+    ' Append one observation. Every observation is kept, not just the last: a
+    ' session that raised three dialogs in sequence is a materially different
+    ' report from one that raised a single dialog.
+    Private Sub RecordObservation(ByVal dialogKind As String, ByVal foundEnvelope As String)
+        On Error Resume Next
+
+        Dim strEntry As String
+        strEntry = "{" & _
+            JsonHelpers.JsonPair("dialog_kind", JsonHelpers.JsonString(dialogKind)) & "," & _
+            JsonHelpers.JsonPair("hwnd", JsonHelpers.JsonString(JsonHelpers.ParseString(foundEnvelope, "hwnd"))) & "," & _
+            """control_ids"":" & JsonHelpers.ParseRawValue(foundEnvelope, "control_ids") & "," & _
+            """control_text"":" & JsonHelpers.ParseRawValue(foundEnvelope, "control_text") & "," & _
+            JsonHelpers.JsonPair("control_activated", JsonHelpers.JsonLong(DialogPolicy.ControlToActivate(dialogKind))) & _
+            "}"
+
+        If Len(m_strObservations) > 0 Then m_strObservations = m_strObservations & ","
+        m_strObservations = m_strObservations & strEntry
+
+        If Err.Number <> 0 Then Err.Clear()
+    End Sub
+
+    ' -----------------------------------------------------------------------
+    ' What the watchdog saw, as a JSON array for the caller's result.
+    '
+    ' Every observation is kept, not just the last: a session that raised three
+    ' dialogs in sequence is a materially different report from one that raised
+    ' a single dialog.
+    ' -----------------------------------------------------------------------
+    Public Function ObservationsJson() As String
+        Return "[" & m_strObservations & "]"
+    End Function
+
+    ' The mode this cycle actually branched on -- not a configured value read
+    ' back, but the same field the fork above tested. A run_vba result records
+    ' which mode was in effect, and reporting anything other
+    ' than the value that was used would make that record a claim rather than
+    ' an observation.
+    Public Function Mode() As String
+        Return m_strMode
+    End Function
+
+    Public Function Outcome() As String
+        Return m_strOutcome
+    End Function
+
+    Public Function ObservedCount() As Long
+        Return m_lngObservedCount
+    End Function
+
+    Public Function DismissedCount() As Long
+        Return m_lngDismissedCount
+    End Function
+
+    ' The PID-scoped window dump, present only on the unrecoverable path. Built
+    ' from Win32 enumeration alone -- never from COM -- because the state in
+    ' which it is needed is exactly the state in which a COM call may not
+    ' return, and a diagnostic that hangs is worse than no diagnostic.
+    Public Function LastDumpJson() As String
+        If Len(m_strLastDump) = 0 Then Return "null"
+        Return m_strLastDump
+    End Function
+
+    ' -----------------------------------------------------------------------
+    ' Start the observer thread; returns its handle, or 0.
+    ' -----------------------------------------------------------------------
+    ' -----------------------------------------------------------------------
+    ' The observer thread body.
+    '
+    ' Polls until the guarded call returns (Disarm sets the stop flag) or the
+    ' unrecoverable limit passes.
+    '
+    ' IT CARRIES A COMPLETE HANDLER OF ITS OWN, AND THAT IS NOT OPTIONAL.
+    ' Windows calls this function directly. There is no VB frame above it, so an
+    ' "On Error" anywhere else in this process does not protect it, and an error
+    ' escaping here would unwind through the operating system's own stack --
+    ' which ends the process, taking the user's unsaved work with it. Every path
+    ' out of this function is a Return.
+    ' -----------------------------------------------------------------------
+    Private Function ObserverThreadProc(ByVal lpParameter As LongPtr) As Long
+        On Error GoTo Failed
+
+        ' This thread's own COM apartment. See the declaration above for why it
+        ' is initialised even though the polling path is Win32 only. Paired with
+        ' CoUninitialize on EVERY exit, including the error path -- an apartment
+        ' left initialised on a dying thread leaks the runtime's per-thread
+        ' state, and this thread is created once per guarded call.
+        CoInitializeEx(0, COINIT_MULTITHREADED)
+
+        Dim lngStarted As LongLong
+        lngStarted = GetTickCount64()
+
+        Do While Not m_blnStopRequested
+            ' THE LIVE REPORT watches for as long as the call is blocked and never
+            ' gives up on its own: a dispatched job's wedge waits for the caller's
+            ' answer, which may come minutes later, and another dialog may follow.
+            ' Nothing here presses anything.
+            If Len(m_strLiveStatusPath) > 0 Then
+                LiveCycle()
+                SleepThread(POLL_INTERVAL_MS)
+                GoTo NextPoll
+            End If
+
+            ObserveOnce()
+
+            ' A terminal outcome ends the watch: there is nothing further this
+            ' thread can usefully do, and continuing to poll would overwrite the
+            ' dump that explains the failure.
+            If m_strOutcome = GUARD_UNRECOVERABLE Then Exit Do
+
+            ' The deadline applies to an UNRESOLVED dialog, not to having ever
+            ' seen one.
+            '
+            ' Two conditions have to hold together. A guarded call running past
+            ' the deadline with no dialog at all is a slow call, not a wedged
+            ' one, and escalating would report every long-running payload as a
+            ' failure. But a dialog that was seen AND DISMISSED is equally not a
+            ' failure -- and keying the deadline on "have I ever observed
+            ' something" escalated exactly that case: the counter stays at 1
+            ' forever after a successful dismissal, so five seconds later the
+            ' thread overwrote a good outcome with "unrecoverable". Measured
+            ' doing precisely that, reporting dismissed_count 1 alongside
+            ' outcome unrecoverable, which is self-contradictory on its face.
+            If m_lngObservedCount > m_lngDismissedCount Then
+                If (GetTickCount64() - lngStarted) > UNRECOVERABLE_MS Then
+                    Escalate()
+                    Exit Do
+                End If
+            End If
+
+            SleepThread(POLL_INTERVAL_MS)
+NextPoll:
+        Loop
+
+        CoUninitialize()
+        Return 0
+
+    Failed:
+        ' Record it and end the thread cleanly. Never re-raise -- there is no
+        ' frame above this one to catch anything.
+        Escalate()
+        CoUninitialize()
+        Return 1
+    End Function
+
+    ' -----------------------------------------------------------------------
+    ' Start the observer thread; returns its handle, or 0 if it could not start
+    ' or the watchdog is not armed.
+    ' -----------------------------------------------------------------------
+    Public Function StartObserver() As LongPtr
+        On Error GoTo Failed
+
+        If Not m_blnArmed Then Return 0
+
+        Dim lngThreadId As Long
+        Return CreateThread(0, 0, AddressOf ObserverThreadProc, 0, 0, lngThreadId)
+
+    Failed:
+        Return 0
+    End Function
+
+    ' Stop the observer and wait for it to finish. The wait is bounded: a thread
+    ' that will not end must not take the caller down with it, and reporting
+    ' that is better than blocking forever inside the cleanup path.
+    Public Function StopObserver(ByVal hThread As LongPtr, ByVal timeoutMs As Long) As Boolean
+        On Error Resume Next
+
+        m_blnStopRequested = True
+        If hThread = 0 Then Return True
+
+        Dim lngWait As Long
+        lngWait = WaitForSingleObject(hThread, timeoutMs)
+        CloseHandle(hThread)
+
+        If Err.Number <> 0 Then Err.Clear()
+
+        ' WAIT_OBJECT_0. Anything else means the thread outlived its timeout,
+        ' which the caller is told about rather than left to discover.
+        Return (lngWait = 0)
+    End Function
+
+End Module

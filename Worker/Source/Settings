@@ -1,0 +1,73 @@
+{
+	"compiler.includeStackSymbols": true,
+	"configuration.inherits": "Defaults",
+	"project.appTitle": "Microsoft Access Version Control Add-in Async Worker",
+	"project.buildPath": "${SourcePath}\\Build\\${ProjectName}_${Architecture}.${FileExtension}",
+	"project.buildType": "Standard EXE",
+	"project.comInitialization": "MTA (CoInitializeEx - Multi Threaded Apartment)",
+	"project.depAware": true,
+	"project.description": "Microsoft Access Version Control Add-in Async Worker",
+	"project.exportPath": "${SourcePath}\\Source",
+	"project.exportPathIsV2": true,
+	"project.id": "{A902D8AA-1AA1-4C12-B084-67479F5E33AB}",
+	"project.isConsoleApplication": true,
+	"project.largeAddressAware": true,
+	"project.name": "MSAccessVCSWorker",
+	"project.optionExplicit": true,
+	"project.references": [
+		{
+			"hasBeenSplit": true,
+			"id": "{F50B82D0-DCAB-43FE-9631-11959D4A4728}",
+			"isCompilerPackage": true,
+			"licence": "MIT",
+			"name": "[COMPILER PACKAGE] twinBASIC - VB Compatibility Package (Forms)",
+			"path32": "/Packages/WindowsControlsPackage",
+			"path64": "/Packages/WindowsControlsPackage",
+			"publishedDate": "09-FEB-2022",
+			"publishedTime": "15:48:54",
+			"publisher": "TWINBASIC-COMPILER",
+			"symbolId": "VB",
+			"versionBuild": 0,
+			"versionMajor": 0,
+			"versionMinor": 0,
+			"versionRevision": 31
+		},
+		{
+			"id": "{00020430-0000-0000-C000-000000000046}",
+			"lcid": 0,
+			"name": "OLE Automation",
+			"path32": "C:\\Windows\\SysWow64\\stdole2.tlb",
+			"path64": "C:\\Windows\\System32\\stdole2.tlb",
+			"symbolId": "stdole",
+			"versionMajor": 2,
+			"versionMinor": 0
+		},
+		{
+			"autoCtlExt": true,
+			"id": "{71D4C70E-6931-49F6-B817-2BFD83BB1128}",
+			"isLocalPackage": true,
+			"licence": "",
+			"name": "[IMPORTED] Microsoft Access Version Control Add-in Shared Library",
+			"path32": "/Packages/MSAccessVCS_Shared",
+			"path64": "/Packages/MSAccessVCS_Shared",
+			"symbolId": "MSAccessVCS_Shared",
+			"versionBuild": "0",
+			"versionMajor": "1",
+			"versionMinor": "0",
+			"versionRevision": "0"
+		}
+	],
+	"project.settingsVersion": 1,
+	"project.startupObject": "Sub Main",
+	"project.terminalServerAware": true,
+	"project.useProjectIdForTypeLibraryId": true,
+	"project.versionMajor": 1,
+	"project.warnings": {
+		"errors": [],
+		"hints": [],
+		"ignored": [],
+		"info": [],
+		"warnings": []
+	},
+	"runtime.useUnicodeStandardLibrary": true
+}

@@ -1,0 +1,440 @@
+Module CommandDispatch
+
+    ' ===========================================================================
+    ' Routes a job request to its handler and returns a result envelope.
+    '
+    ' A request arrives as a FILE rather than on the command line. Job payloads
+    ' carry VBA source text, which a command line cannot safely convey: it is
+    ' capped at roughly 32k, and pushing arbitrary source through shell quoting
+    ' silently corrupts it. A file has no quoting layer.
+    '
+    ' Every path through this module returns an envelope. Nothing raises to the
+    ' caller and nothing shows UI -- see the ErrorBoundary module for why that
+    ' matters in a process with no interactive user.
+    '
+    ' No job types are handled yet. This is the skeleton: routing, and a loud,
+    ' specific failure for anything it does not recognise.
+    ' ===========================================================================
+
+    Public Const OPERATION_DISPATCH As String = "dispatch"
+
+    ' File-system access goes through late binding rather than a library
+    ' reference. A twinBASIC reference pins an absolute path to a type library,
+    ' and this binary ships to machines whose Office and system layouts differ.
+    Private Const PROGID_FILESYSTEM As String = "Scripting.FileSystemObject"
+
+    ' ---------------------------------------------------------------------------
+    ' Read a job request file and dispatch what it contains.
+    ' A missing or unreadable file is a returned failure, not an exception.
+    ' ---------------------------------------------------------------------------
+    ' The one job type that needs nothing: no Access, no scratch module, no
+    ' payload, no VBE state. It returns what it was given.
+    '
+    ' IT IS A PERMANENT DIAGNOSTIC, NOT SCAFFOLDING. When a real job fails there
+    ' are two candidate explanations -- the transport that carried it, or the
+    ' work it asked for -- and they need different fixes. Echo answers the first
+    ' in one call: if it round-trips, dispatch, the request file, the worker's
+    ' routing and the result transport are all alive, and the fault is in the
+    ' job. Deleting it once real jobs exist would remove the cheapest answer to
+    ' the question that gets asked precisely when everything else is uncertain.
+    Public Const JOB_TYPE_ECHO As String = "echo"
+
+    ' Acts on a dialog the caller approved in an EARLIER turn. Separate from
+    ' every other job because it is the only one that touches a user's session
+    ' on purpose, and the only one that can refuse to.
+    Public Const JOB_TYPE_REMEDY As String = "remedy"
+
+    ' Can an external client open the current database? A MEASUREMENT, not an
+    ' action: it opens the file with its own DAO engine and reports what
+    ' happened. It deliberately does NOT attach to Access -- the instance
+    ' holding the database is the lock, so it cannot answer its own question,
+    ' and the attach is the one that fails when the caller's current database
+    ' is the add-in itself.
+    Public Const JOB_TYPE_DB_ACCESS As String = "check_db_accessible"
+
+    ' Save the caller's VBA project from outside the stack being saved. The VBE
+    ' Save command reports success and saves nothing when run from inside that
+    ' stack, which is the whole reason this is a job rather than a call.
+    Public Const JOB_TYPE_SAVE_VBA As String = "save_vba_project"
+
+    ' Remove the add-in's own files, after closing the session holding them
+    ' open. Unique among job types in that it ENDS the caller: everything else
+    ' leaves a process alive to read the answer, and this one does not, which
+    ' is why it watches the filesystem for its own verdict.
+    Public Const JOB_TYPE_UNINSTALL As String = "uninstall"
+
+    ' Rebuild the add-in from source and install the result. The last action to
+    ' leave the helper script, and the one that finally lets it be retired --
+    ' VerifyWorker writes Worker.vbs on first use for any action still on it.
+    Public Const JOB_TYPE_BUILD_INSTALL As String = "build_and_install"
+
+    ' The Install button's install: the rebuild's install steps without the
+    ' build, through the same routine and dialog.
+    Public Const JOB_TYPE_INSTALL_ADDIN As String = "install_addin"
+
+    ' The VBE's design-mode toggle on the Standard command bar. Discovered
+    ' empirically and used by id, never by caption -- captions are localised,
+    ' and this one reads "Design Mode" or "Exit Design Mode" depending on the
+    ' state it is reporting, so a caption comparison would be wrong twice over.
+    Private Const VBE_CONTROL_DESIGN_MODE As Long = 212
+
+    Private Function RunEchoJob(ByVal requestJson As String) As String
+        On Error GoTo Failed
+
+        ' The payload is echoed back verbatim. An echo that transformed its
+        ' input would be testing its own transformation rather than the path.
+        Return ErrorBoundary.Success(OPERATION_DISPATCH, _
+            JsonHelpers.JsonPair("job_type", JsonHelpers.JsonString(JOB_TYPE_ECHO)) & "," & _
+            JsonHelpers.JsonPair("echoed", JsonHelpers.JsonString( _
+                JsonHelpers.ParseString(requestJson, "payload"))))
+
+    Failed:
+        Return ErrorBoundary.Failure(OPERATION_DISPATCH, Err.Number, Err.Description)
+    End Function
+
+    Public Function DispatchJobFile(ByVal jobPath As String) As String
+        On Error GoTo Failed
+
+        If Len(jobPath) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_DISPATCH, 0, "no job file path was supplied")
+        End If
+
+        Dim oFso As Object
+        Set oFso = CreateObject(PROGID_FILESYSTEM)
+
+        If Not oFso.FileExists(jobPath) Then
+            ' Name the path. A caller that built it wrongly cannot correct a
+            ' failure that does not say what was looked for.
+            Return ErrorBoundary.Failure(OPERATION_DISPATCH, 0, _
+                "job file not found: " & jobPath)
+        End If
+
+        Dim oStream As Object
+        Set oStream = oFso.OpenTextFile(jobPath, 1)   ' 1 = ForReading
+        Dim strContent As String
+        If Not oStream.AtEndOfStream Then strContent = oStream.ReadAll()
+        oStream.Close
+
+        ' MARK THAT THIS JOB STARTED, BEFORE RUNNING IT.
+        '
+        ' A collector polling for a result cannot otherwise tell four states
+        ' apart -- never launched, running, died mid-flight, and published-then-
+        ' removed all look like "no result yet". So a worker that crashes costs
+        ' the caller its whole timeout and is then reported as no answer, which
+        ' is indistinguishable from a slow one.
+        '
+        ' Written here, after the request is readable but before any job runs: a
+        ' marker written later would be absent for exactly the crashes it exists
+        ' to detect. A failure to write is NOT fatal -- the job proceeds, and the
+        ' collector is merely back to the ambiguity it had before.
+        StartedMarker.Write(JsonHelpers.ParseString(strContent, "result_file"))
+
+
+        Return Dispatch(strContent)
+
+Failed:
+        Return ErrorBoundary.Failure(OPERATION_DISPATCH, Err.Number, _
+            "could not read job file " & jobPath & ": " & Err.Description)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Dispatch an already-loaded request. Separated from file reading so the
+    ' routing can be tested without touching the file system.
+    '
+    ' An unrecognised job type must FAIL LOUDLY and name the type it did not
+    ' recognise. A caller that mistypes a job name needs to see the name it sent;
+    ' a generic "dispatch failed" leaves it guessing.
+    ' ---------------------------------------------------------------------------
+    Public Function Dispatch(ByVal requestJson As String) As String
+        On Error GoTo Failed
+
+        If Len(Trim(requestJson)) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_DISPATCH, 0, "the job request was empty")
+        End If
+
+        Dim strJobType As String
+        strJobType = JsonHelpers.ParseString(requestJson, "job_type")
+
+        If Len(strJobType) = 0 Then
+            ' Covers both a malformed request and a well-formed one with no
+            ' job_type. They are reported together on purpose: from here the
+            ' distinction is not reliably knowable, and claiming to know which
+            ' it was would be a guess presented as a diagnosis.
+            Return ErrorBoundary.Failure(OPERATION_DISPATCH, 0, _
+                "the job request carried no readable job_type; it may be malformed")
+        End If
+
+        Select Case strJobType
+
+            ' Job types are added here as they are implemented.
+
+            Case JOB_TYPE_ECHO
+                Return RunEchoJob(requestJson)
+
+            Case JOB_TYPE_REMEDY
+                Return RunRemedyJob(requestJson)
+
+            Case RunVbaJob.JOB_TYPE
+                Return RunVbaJob.Run(requestJson)
+
+            Case JOB_TYPE_DB_ACCESS
+                ' The path travels in `payload`, the field the request already
+                ' carries. No window handle: this job must not bind to Access.
+                Return DbAccessProbe.Probe( _
+                    JsonHelpers.ParseString(requestJson, "payload"))
+
+            Case JOB_TYPE_SAVE_VBA
+                ' Needs the caller's live session, so unlike the probe above it
+                ' binds -- by window handle, which names one instance rather than
+                ' a file two instances could both have open.
+                Return SaveVbaProjectJob.Run(requestJson)
+
+            Case JOB_TYPE_UNINSTALL
+                ' The only job that CLOSES the session that asked for it, which
+                ' makes it the only one with nobody left to read its answer. It
+                ' collects itself by watching the filesystem, and the request
+                ' says whether it may also report on screen -- see the job.
+                Return UninstallJob.Run(requestJson)
+
+            Case JOB_TYPE_BUILD_INSTALL
+                ' The longest job by far, and the only one with TWO success
+                ' gates: a build that imports every source file cleanly can
+                ' still fail to compile, and installing that is the failure
+                ' this job exists to prevent. Its envelope names which gate
+                ' stopped it, because "it did not work" is what the thing it
+                ' replaces already said.
+                Return BuildAndInstallJob.Run(requestJson)
+
+            Case JOB_TYPE_INSTALL_ADDIN
+                Return InstallAddinJob.Run(requestJson)
+
+            Case Else
+                Return ErrorBoundary.Failure(OPERATION_DISPATCH, 0, _
+                    "unrecognised job_type: " & strJobType)
+
+        End Select
+
+Failed:
+        Return ErrorBoundary.Failure(OPERATION_DISPATCH, Err.Number, Err.Description)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The REMEDY job: act on a dialog a caller approved in an EARLIER turn.
+    '
+    ' WHY THIS IS A SEPARATE CALL AND NOT A FLAG ON THE FIRST ONE. The default
+    ' is to observe: a blocking dialog is detected, described, and LEFT UP. The
+    ' caller reads that, decides, and comes back. Nothing is pressed on the
+    ' strength of a decision nobody made.
+    '
+    ' THE REQUEST CARRIES THE FINGERPRINT, AND THAT IS THE WHOLE MECHANISM.
+    ' No state is held between the two calls -- not here, and deliberately not
+    ' in the add-in either, because a project state reset can land in that
+    ' window and take any remembered thing with it. The caller holds the
+    ' fingerprint; this re-reads the session and compares.
+    '
+    ' WHAT IT DOES NOT DO: act when the world has changed. A user may have
+    ' cleared the dialog by hand, a second one may have arrived behind it, or
+    ' the payload may have finished. Every one of those is ordinary, and the
+    ' answer to all of them is to describe what is there now and let the caller
+    ' decide again -- never to press whatever happens to be on screen.
+    '
+    ' Request shape:
+    '   {"job_type":"remedy","hwnd":<n>,"fingerprint":"<kind|hwnd|ids>"[,"control":<id>]}
+    ' ---------------------------------------------------------------------------
+    Private Function RunRemedyJob(ByVal requestJson As String) As String
+        On Error GoTo Failed
+
+        Dim strApproved As String
+        strApproved = JsonHelpers.ParseString(requestJson, "fingerprint")
+
+        ' Refused rather than defaulted. An absent fingerprint is a caller
+        ' error or a stale client, and "act on whatever is there" is precisely
+        ' the unapproved action this design exists to prevent.
+        If Len(strApproved) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_DISPATCH, 0, _
+                "the remedy request carried no fingerprint; refusing to act on an unidentified dialog")
+        End If
+
+        Dim hAccess As LongPtr
+        hAccess = CLngPtr(Val(JsonHelpers.ParseString(requestJson, "hwnd")))
+        If hAccess = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_DISPATCH, 0, _
+                "the remedy request carried no Access window handle")
+        End If
+
+        Dim lngPid As Long
+        lngPid = InstanceBinding.ProcessIdForWindow(hAccess)
+        If lngPid = 0 Then
+            ' The session is gone. Reported as an outcome rather than an error:
+            ' the caller asked to unblock something that no longer exists, and
+            ' that is an answer, not a failure of the remedy.
+            Return RemedyResult(RemedyPolicy.REMEDY_SESSION_GONE, _
+                "the Access session is no longer running", "")
+        End If
+
+        ' --- read the live session ------------------------------------------
+        '
+        ' The dialog first, because finding one settles the question without
+        ' needing COM at all. Only when there is none do the mode, trust and
+        ' design-toggle readings matter -- and those go through COM, which is
+        ' safe HERE because a remedy call arrives after something was already
+        ' detected, not while a payload might be running.
+        Dim strLive As String
+        strLive = ""
+
+        Dim strFound As String
+        strFound = WindowProbe.FindDialogForProcess(lngPid)
+
+        If JsonHelpers.ParseBool(strFound, "dialog_found") Then
+            Dim strIds As String
+            strIds = JsonHelpers.ParseRawValue(strFound, "control_ids")
+
+            Dim hLive As LongPtr
+            hLive = CLngPtr(Val(JsonHelpers.ParseString(strFound, "hwnd")))
+
+            strLive = RemedyPolicy.Fingerprint( _
+                DialogPolicy.ClassifyDialog(strIds), hLive, StripBrackets(strIds))
+        End If
+
+        Dim lngMode As Long
+        Dim blnTrusted As Boolean
+        Dim blnDesignOn As Boolean
+        ReadSessionState hAccess, lngMode, blnTrusted, blnDesignOn
+
+        Dim strReason As String
+        Dim strOutcome As String
+        strOutcome = RemedyPolicy.ClassifyRemedy(strApproved, strLive, True, _
+                                                 lngMode, blnTrusted, blnDesignOn, strReason)
+
+        ' Only one outcome authorises pressing anything.
+        If strOutcome <> RemedyPolicy.REMEDY_ACTED Then
+            Return RemedyResult(strOutcome, strReason, strLive)
+        End If
+
+        ' The approved dialog is still there. Act on it -- by the SAME policy
+        ' the watchdog uses, so a remedy cannot press a control the automatic
+        ' path would have refused to.
+        ' The kind comes from the APPROVED fingerprint, not from the live
+        ' reading. They are identical here -- the outcome above is only ACTED
+        ' when they match -- and taking it from the approved one makes the
+        ' control that gets pressed traceable to what the caller agreed to.
+        Dim strKind As String
+        strKind = Left$(strApproved, InStr(1, strApproved, "|") - 1)
+
+        ' The control: the one the caller NAMED, when they named one -- it must be
+        ' on this very dialog, and Debug never is pressed -- or the
+        ' catalogued default for the kind. Neither is a guess: an uncatalogued
+        ' dialog with no named control is still refused.
+        Dim strChooseReason As String
+        Dim lngControl As Long
+        lngControl = JobStatus.ChooseControl(strKind, JsonHelpers.ParseLong(requestJson, "control"), _
+            Mid$(strLive, InStrRev(strLive, "|") + 1), strChooseReason)
+        If lngControl = 0 Then
+            Return RemedyResult(RemedyPolicy.REMEDY_REFUSED, strChooseReason & "; refusing to guess", strLive)
+        End If
+
+        Dim hDialog As LongPtr
+        hDialog = CLngPtr(Val(JsonHelpers.ParseString(strFound, "hwnd")))
+
+        Dim strActivate As String
+        strActivate = WindowProbe.ActivateControl(hDialog, lngControl, 2000)
+
+        If JsonHelpers.ParseBool(strActivate, "closed") Then
+            Return RemedyResult(RemedyPolicy.REMEDY_ACTED, _
+                "activated control " & CStr(lngControl) & " on the approved " & strKind, strLive)
+        End If
+
+        ' Delivered but still open, or never delivered. Both are reported as a
+        ' refusal to claim success -- the caller's session is still blocked,
+        ' and saying otherwise would be worse than saying nothing.
+        Return RemedyResult(RemedyPolicy.REMEDY_REFUSED, _
+            "control " & CStr(lngControl) & " was activated but the dialog did not close", strLive)
+
+    Failed:
+        Return ErrorBoundary.Failure(OPERATION_DISPATCH, Err.Number, Err.Description)
+    End Function
+
+    ' Reads the three non-dialog signals. Each is independent and each can fail
+    ' on its own, so a failure in one must not be reported as a reading of
+    ' another -- an unreadable mode is not "not in break mode".
+    Private Sub ReadSessionState(ByVal accessHwnd As LongPtr, _
+                                 ByRef outMode As Long, _
+                                 ByRef outTrusted As Boolean, _
+                                 ByRef outDesignOn As Boolean)
+        outMode = RemedyPolicy.MODE_UNREADABLE
+        outTrusted = True
+        outDesignOn = False
+
+        On Error Resume Next
+
+        ' Bound from the handle the request carried, not from any cached
+        ' instance: the remedy must read the session the caller named, and a
+        ' worker that guessed which Access to inspect could report on someone
+        ' else's entirely.
+        Dim objAccess As Object
+        Dim strBindError As String
+        If Not InstanceBinding.TryBind(accessHwnd, objAccess, strBindError) Then Exit Sub
+        If objAccess Is Nothing Then Exit Sub
+
+        Dim strReason As String
+        Dim lngMode As Long
+        If VbeMode.TryReadMode(objAccess, lngMode, strReason) Then outMode = lngMode
+
+        ' Trust and the design toggle are read defensively: an error leaves the
+        ' optimistic default in place, which is safe because an unreadable
+        ' signal cannot by itself authorise acting -- the mode check above is
+        ' what gates that.
+        outTrusted = CBool(objAccess.CurrentProject.IsTrusted)
+        outDesignOn = DesignModeIsOn(objAccess)
+    End Sub
+
+    ' The VBE's design-mode toggle, read by its PRESSED STATE rather than its
+    ' caption. Measured: a trusted project with this toggle on reports
+    ' IsTrusted=True and VBProject.Mode=2 -- indistinguishable from a healthy
+    ' idle session on both -- and refuses to run VBA. The control state is the
+    ' only signal that sees it.
+    '
+    ' Located by (bar, id). Captions are localised, and this project's rule is
+    ' that control identity never comes from one.
+    Private Function DesignModeIsOn(ByVal accessApp As Object) As Boolean
+        On Error Resume Next
+
+        Dim objBar As Object
+        Set objBar = accessApp.VBE.CommandBars.Item("Standard")
+        If objBar Is Nothing Then Return False
+
+        Dim objCtl As Object
+        For Each objCtl In objBar.Controls
+            If objCtl.Id = VBE_CONTROL_DESIGN_MODE Then
+                ' msoButtonDown = -1 means the toggle is pressed.
+                Return (objCtl.State = -1)
+            End If
+        Next
+        Return False
+    End Function
+
+    ' Strips the [ ] a JSON array arrives wrapped in, leaving a bare CSV of ids
+    ' for the fingerprint. The policy compares sets and does not care; the
+    ' fingerprint compares strings and does.
+    Private Function StripBrackets(ByVal jsonArray As String) As String
+        Dim s As String
+        s = Trim$(jsonArray)
+        If Left$(s, 1) = "[" Then s = Mid$(s, 2)
+        If Right$(s, 1) = "]" Then s = Left$(s, Len(s) - 1)
+        Return Replace(s, " ", "")
+    End Function
+
+    ' One shape for every remedy answer, so a caller parses one thing whatever
+    ' happened. The outcome and the reason always travel together: a refusal
+    ' without a reason leaves the caller nothing to decide on.
+    Private Function RemedyResult(ByVal outcome As String, _
+                                  ByVal reason As String, _
+                                  ByVal liveFingerprint As String) As String
+        Return ErrorBoundary.Success(OPERATION_DISPATCH, _
+            JsonHelpers.JsonPair("job_type", JsonHelpers.JsonString(JOB_TYPE_REMEDY)) & "," & _
+            JsonHelpers.JsonPair("outcome", JsonHelpers.JsonString(outcome)) & "," & _
+            JsonHelpers.JsonPair("reason", JsonHelpers.JsonString(reason)) & "," & _
+            JsonHelpers.JsonPair("live_fingerprint", JsonHelpers.JsonString(liveFingerprint)))
+    End Function
+
+End Module

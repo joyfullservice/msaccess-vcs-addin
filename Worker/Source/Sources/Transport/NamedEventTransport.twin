@@ -1,0 +1,449 @@
+Class NamedEventTransport
+
+    ' ===========================================================================
+    ' The named-event-plus-result-file implementation of IResultTransport.
+    '
+    ' HOW IT WORKS, and why each part is the way it is:
+    '
+    '   The event is MANUAL-RESET. That closes the race where the worker
+    '   finishes and signals before the waiter has opened its handle: with an
+    '   auto-reset event that signal would be consumed or missed, whereas a
+    '   manual-reset event stays set and a late waiter sees it.
+    '
+    '   The event name is UNIQUE PER JOB. A name reused between jobs is a
+    '   different failure from the one above and needs a different fix: a
+    '   still-set event from a previous job makes the next wait return
+    '   instantly, reporting a result that belongs to somebody else. Both
+    '   properties are needed; neither substitutes for the other.
+    '
+    '   The payload is WRITTEN TO A TEMPORARY FILE AND RENAMED into place. The
+    '   write-then-signal order already guarantees a woken waiter finds a
+    '   complete file; renaming additionally makes the file's appearance atomic,
+    '   so "the file exists" and "the file is complete" become the same fact for
+    '   anything that looks without waiting.
+    '
+    '   A signal with NO FILE is reported as a FAILURE. Returning an empty
+    '   payload as success would let a caller mistake a broken transport for a
+    '   job that legitimately produced nothing.
+    '
+    ' WHAT THIS IMPLEMENTATION MUST NOT DO: pump messages while waiting. This
+    ' process has no message loop and no UI, so a plain blocking wait is correct
+    ' here. An in-process implementation of the same interface -- one living
+    ' inside a host application -- must pump instead, because blocking without
+    ' pumping freezes that host. Same contract, different hosts; do not carry
+    ' one implementation into the other.
+    ' ===========================================================================
+
+    Implements IResultTransport
+
+    ' Waiting on a signalled event returns this; a timeout returns 258.
+    Private Const WAIT_OBJECT_0 As Long = 0
+    Private Const WAIT_TIMEOUT  As Long = 258
+
+    Private Const MOVEFILE_REPLACE_EXISTING As Long = 1
+
+    ' ADODB.Stream constants, named because the raw numbers say nothing.
+    Private Const adTypeText            As Long = 2
+    Private Const adSaveCreateOverWrite As Long = 2
+
+    ' Text is read and written as UTF-8. The payload can carry any character a
+    ' database object name or a piece of source contains, so an encoding that
+    ' cannot represent all of them would corrupt results rather than fail them.
+    Private Const TEXT_CHARSET As String = "utf-8"
+
+    Private Const PROGID_STREAM As String = "ADODB.Stream"
+
+    ' OPERATION_WAIT is not here: the wait's envelope id is shared with the
+    ' in-process library and lives in JobContract. These two are this
+    ' component's own operations, which nothing else reports.
+    Private Const OPERATION_PUBLISH As String = "publish"
+    Private Const OPERATION_CANCEL  As String = "cancel"
+
+    Private Declare PtrSafe Function CreateEventW Lib "kernel32" _
+        (ByVal lpEventAttributes As LongPtr, _
+         ByVal bManualReset As Long, _
+         ByVal bInitialState As Long, _
+         ByVal lpName As LongPtr) As LongPtr
+
+    Private Declare PtrSafe Function SetEvent Lib "kernel32" (ByVal hEvent As LongPtr) As Long
+    Private Declare PtrSafe Function CloseHandle Lib "kernel32" (ByVal hObject As LongPtr) As Long
+
+    Private Declare PtrSafe Function WaitForSingleObject Lib "kernel32" _
+        (ByVal hHandle As LongPtr, ByVal dwMilliseconds As Long) As Long
+
+    Private Declare PtrSafe Function WaitForMultipleObjects Lib "kernel32" _
+        (ByVal nCount As Long, _
+         ByRef lpHandles As LongPtr, _
+         ByVal bWaitAll As Long, _
+         ByVal dwMilliseconds As Long) As Long
+
+    Private Declare PtrSafe Function MoveFileExW Lib "kernel32" _
+        (ByVal lpExistingFileName As LongPtr, _
+         ByVal lpNewFileName As LongPtr, _
+         ByVal dwFlags As Long) As Long
+
+    ' Aliased per module, as every other Sleep in this project is: two modules
+    ' declaring the same Lib name in one project is a conflict, and the alias is
+    ' how the existing code avoids it.
+    Private Declare PtrSafe Sub SleepPublish Lib "kernel32" Alias "Sleep" (ByVal dwMilliseconds As Long)
+
+    ' HOW HARD TO TRY BEFORE GIVING UP, and the budget is the point of the pair.
+    ' Ten attempts 25 ms apart is about a quarter of a second of persistence --
+    ' comfortably longer than the gap between two of a collector's polls, and far
+    ' shorter than any caller's deadline. A publish that cannot land inside that
+    ' window is not losing a race, and blocking the worker longer would delay a
+    ' failure without changing it.
+    Private Const PUBLISH_MOVE_ATTEMPTS As Long = 10
+    Private Const PUBLISH_MOVE_PAUSE_MS As Long = 25
+
+    ' Tick readings come from JobHelpers now.
+
+    ' ---------------------------------------------------------------------------
+    ' Write the result where the waiter will look, then announce it.
+    ' ---------------------------------------------------------------------------
+    Public Function Publish(ByVal resultPath As String, _
+                            ByVal eventName As String, _
+                            ByVal resultJson As String) As String Implements IResultTransport.Publish
+        On Error GoTo Failed
+
+        If Len(resultPath) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_PUBLISH, 0, "no result path was supplied")
+        End If
+        If Len(eventName) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_PUBLISH, 0, "no event name was supplied")
+        End If
+
+        ' Stage beside the destination so the rename stays on one volume; a
+        ' cross-volume move is a copy, which is not atomic.
+        Dim strStaging As String
+        strStaging = resultPath & ".tmp"
+
+        ' PUBLISH TO A PATH NOBODY POLLS.
+        '
+        ' Not `resultPath` itself. That file is the job's NAME RESERVATION, created
+        ' empty at dispatch so two processes cannot claim one id, and the collector
+        ' polls it -- re-opening it roughly every 7 ms, three times per poll. A rename
+        ' with REPLACE_EXISTING cannot complete while its destination is open, so
+        ' publishing onto the polled path meant racing a reader that never stops. It
+        ' lost often enough to report failure for jobs that had already succeeded, and
+        ' retrying only bought more attempts at the same race.
+        '
+        ' The ready path is read by the collector but never held open by it: the
+        ' collector tests for its existence and opens it once, after it appears. A
+        ' rename onto a path no reader is holding cannot be refused by a reader.
+        Dim strReady As String
+        strReady = JobContract.ResultReadyPath(resultPath)
+
+        Dim oStream As Object
+        Set oStream = CreateObject(PROGID_STREAM)
+        oStream.Type = adTypeText
+        oStream.Charset = TEXT_CHARSET
+        oStream.Open
+        oStream.WriteText resultJson
+        oStream.SaveToFile strStaging, adSaveCreateOverWrite
+        oStream.Close
+
+        ' RENAME INTO PLACE, RETRYING, BECAUSE THE DESTINATION IS BEING READ.
+        '
+        ' MoveFileEx with REPLACE_EXISTING cannot complete while the destination is
+        ' open, and the destination is open a great deal: the collector polls it in a
+        ' tight loop -- roughly two thousand times across a fifteen-second wait -- and
+        ' every poll opens it, to test existence, to read its size, and to read its
+        ' text through ADODB.Stream. So this is not a rare collision. The reader is
+        ' racing the writer over one path and the reader is the one in a loop.
+        '
+        ' The original code deleted the staged file on the first refusal and reported
+        ' failure. That threw away a CORRECT, ALREADY-COMPUTED ANSWER over a lock that
+        ' clears in milliseconds, and the caller then polled an empty reservation file
+        ' until its deadline -- a job that had succeeded, reported as a timeout.
+        '
+        ' Retried with a short pause because the gap between two polls is all that is
+        ' needed. The budget is deliberately far shorter than any caller's deadline:
+        ' this must not turn a genuinely stuck publish into a long block, and a caller
+        ' that is no longer waiting is better served by a fast failure.
+        '
+        ' NOTE THE ASYMMETRY WITH THE ATOMICITY COMMENT ABOVE. The claim that "until
+        ' this succeeds the destination does not exist" is true of the STAGING file and
+        ' is what makes a partial read impossible. It is not true of the destination:
+        ' that is created empty at dispatch as the exclusive claim on the job's name.
+        ' A reader therefore holds the destination open while the writer tries to
+        ' replace it, which is the situation the single-attempt version did not cover.
+        Dim lngAttempt As Long
+        Dim blnMoved As Boolean
+
+        For lngAttempt = 1 To PUBLISH_MOVE_ATTEMPTS
+            If MoveFileExW(StrPtr(strStaging), StrPtr(strReady), MOVEFILE_REPLACE_EXISTING) <> 0 Then
+                blnMoved = True
+                Exit For
+            End If
+            ' Not on the last attempt: sleeping after the final refusal delays the
+            ' failure without improving the odds of anything.
+            If lngAttempt < PUBLISH_MOVE_ATTEMPTS Then SleepPublish(PUBLISH_MOVE_PAUSE_MS)
+        Next lngAttempt
+
+        If Not blnMoved Then
+            ' THE STAGED RESULT IS LEFT ON DISK, not deleted.
+            '
+            ' It holds the job's real answer. Deleting it destroys the only copy and
+            ' guarantees the caller times out; leaving it costs one stray file and
+            ' keeps the evidence for whoever investigates. Reported as a failure
+            ' either way -- the caller is not going to find it on its own.
+            Return ErrorBoundary.Failure(OPERATION_PUBLISH, 0, _
+                "could not move the staged result into place at " & strReady & _
+                " after " & CStr(PUBLISH_MOVE_ATTEMPTS) & " attempts" & _
+                "; the result is staged at " & strStaging)
+        End If
+
+        ' Announce only now. The file is complete before anything is told to
+        ' look for it.
+        Dim hEvent As LongPtr
+        hEvent = CreateEventW(0, 1, 0, StrPtr(eventName))    ' manual-reset, initially unset
+        If hEvent <> 0 Then
+            SetEvent(hEvent)
+            CloseHandle(hEvent)
+        End If
+
+        Return ErrorBoundary.Success(OPERATION_PUBLISH, "")
+
+Failed:
+        ' The staging file is NOT deleted here either, for the same reason as in the
+        ' retry path above: if it was written before the fault, it holds the job's
+        ' answer, and destroying it leaves the caller polling an empty file with no
+        ' way to discover what happened. One stray file is the cheaper outcome.
+        Dim strReason As String
+        strReason = "could not publish the result to " & resultPath & ": " & Err.Description
+        Err.Clear
+        Return ErrorBoundary.Failure(OPERATION_PUBLISH, 0, strReason)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Wait for a result and read it.
+    '
+    ' The FILE is the source of truth and the event is only a prompt wake-up.
+    ' That inversion matters: a named event exists only while some handle is
+    ' open, so a publisher that sets and closes before the waiter opens leaves
+    ' nothing behind -- the waiter then creates a fresh, unset event under the
+    ' same name and waits the full timeout for a job that already finished.
+    ' Manual-reset keeps a signal set; it cannot keep the object alive.
+    '
+    ' Hence the file is checked before waiting and again after a timeout. Both
+    ' checks are cheap, and together they make the transport correct regardless
+    ' of who started first.
+    ' ---------------------------------------------------------------------------
+    ' The cancel marker's name is NOT defined here. It is in JobContract,
+    ' because the in-process library reads the marker this side writes -- which
+    ' makes its spelling an agreement between two components rather than a
+    ' detail of this one.
+
+    Public Function RequestCancel(ByVal resultPath As String, _
+                                  ByVal cancelEventName As String) As String Implements IResultTransport.RequestCancel
+        On Error GoTo Failed
+
+        If Len(resultPath) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_CANCEL, 0, "no result path was supplied")
+        End If
+        If Len(cancelEventName) = 0 Then
+            ' Signalling nothing silently would leave the caller believing a
+            ' cancellation is in flight when none is.
+            Return ErrorBoundary.Failure(OPERATION_CANCEL, 0, "no cancel event name was supplied")
+        End If
+
+        ' Marker first, then the signal -- the same ordering the result uses, so
+        ' anything woken by the event finds the marker already there.
+        Dim strMarker As String
+        strMarker = JobContract.CancelMarkerPath(resultPath)
+
+        Dim oStream As Object
+        Set oStream = CreateObject(PROGID_STREAM)
+        oStream.Type = adTypeText
+        oStream.Charset = TEXT_CHARSET
+        oStream.Open
+        oStream.WriteText "cancelled"
+        oStream.SaveToFile strMarker, adSaveCreateOverWrite
+        oStream.Close
+
+        Dim hCancel As LongPtr
+        hCancel = CreateEventW(0, 1, 0, StrPtr(cancelEventName))    ' manual-reset
+        If hCancel <> 0 Then
+            SetEvent(hCancel)
+            CloseHandle(hCancel)
+        End If
+
+        ' Success means the REQUEST WAS MADE. It does not mean the work stopped,
+        ' and it never means the work was undone.
+        Return ErrorBoundary.Success(OPERATION_CANCEL, "")
+
+Failed:
+        Dim strReason As String
+        strReason = "could not request cancellation for " & resultPath & ": " & Err.Description
+        Err.Clear
+        Return ErrorBoundary.Failure(OPERATION_CANCEL, 0, strReason)
+    End Function
+
+
+    ' ---------------------------------------------------------------------------
+    ' Wait for a result, a cancellation, the worker's death, or the timeout.
+    '
+    ' The FILE is the source of truth and the events are prompt wake-ups. That
+    ' inversion matters: a named event exists only while some handle is open, so
+    ' a publisher that sets and closes before the waiter opens leaves nothing
+    ' behind -- the waiter would then create a fresh, unset event under the same
+    ' name and wait the full timeout for a job that already finished.
+    ' Manual-reset keeps a signal set; it cannot keep the object alive.
+    '
+    ' A RESULT ALWAYS WINS. It is checked before waiting, after any wake, and
+    ' again after a timeout. A job that finished and was then cancelled, or that
+    ' finished and then exited, has finished -- reporting either as cancelled or
+    ' as death would throw away a result that exists.
+    ' ---------------------------------------------------------------------------
+    Public Function WaitForResult(ByVal resultPath As String, _
+                                  ByVal eventName As String, _
+                                  ByVal cancelEventName As String, _
+                                  ByVal workerPid As Long, _
+                                  ByVal timeoutMs As Long) As String Implements IResultTransport.WaitForResult
+        On Error GoTo Failed
+
+        Dim llStart As LongLong
+        llStart = JobHelpers.TickCount()
+
+        If Len(resultPath) = 0 Then
+            Return ErrorBoundary.Failure(JobContract.OPERATION_WAIT, 0, "no result path was supplied")
+        End If
+
+        ' COMPLETION IS WATCHED AT THE READY PATH; EVERYTHING ELSE KEEPS THE ARGUMENT.
+        '
+        ' Callers pass the reservation -- the path the request carries and the name the
+        ' job is known by -- but that file is created empty at dispatch and is never
+        ' written to again. Publishing lands on the ready path instead, so a wait that
+        ' watched the argument for completion would see a file that exists from the very
+        ' first moment and never changes: it would report every job complete immediately,
+        ' and hand back an empty result.
+        '
+        ' A SEPARATE VARIABLE RATHER THAN REASSIGNING THE ARGUMENT. Reassigning was tried
+        ' and was wrong: it moved the CANCEL marker too, and the marker is written beside
+        ' the reservation by RequestCancel, which never hears about the ready path. A wait
+        ' then looked for the cancellation at <job>.result.done.cancel while the requester
+        ' had written <job>.result.cancel, so cancellation stopped being observed at all
+        ' and the waiter sat out its whole timeout instead.
+        '
+        ' Keeping the two names apart makes which path each check means explicit, which
+        ' is the property the single reassignment quietly destroyed.
+        Dim strReadyPath As String
+        strReadyPath = JobContract.ResultReadyPath(resultPath)
+
+        ' Already finished? Normal ordering, not an error.
+        If JobHelpers.FileIsPresent(strReadyPath) Then
+            Return JobContract.CompletedEnvelope(strReadyPath, JobHelpers.ElapsedSince(llStart))
+        End If
+
+        ' Already cancelled? Also normal ordering -- a request can legitimately
+        ' arrive before anyone starts waiting for the job.
+        If JobContract.CancelWasRequested(resultPath, cancelEventName) Then
+            Return JobContract.StatusEnvelope(JobContract.STATUS_CANCELLED, "", JobHelpers.ElapsedSince(llStart))
+        End If
+
+        ' Build the wait set. Index order encodes priority: WaitForMultipleObjects
+        ' reports the LOWEST signalled index, so the result event sits first and
+        ' wins any tie against cancellation or death.
+        Dim handles(0 To 2) As LongPtr
+        Dim lngCount As Long
+
+        Dim hResult As LongPtr
+        hResult = CreateEventW(0, 1, 0, StrPtr(eventName))
+        If hResult = 0 Then
+            Return ErrorBoundary.Failure(JobContract.OPERATION_WAIT, 0, _
+                "could not open the completion event " & eventName)
+        End If
+        handles(0) = hResult
+        lngCount = 1
+
+        Dim lngCancelIndex As Long: lngCancelIndex = -1
+        Dim hCancel As LongPtr
+        If Len(cancelEventName) > 0 Then
+            hCancel = CreateEventW(0, 1, 0, StrPtr(cancelEventName))
+            If hCancel <> 0 Then
+                handles(lngCount) = hCancel
+                lngCancelIndex = lngCount
+                lngCount = lngCount + 1
+            End If
+        End If
+
+        ' A process handle becomes signalled when that process exits. A pid of 0
+        ' means "do not watch" -- it must NOT be read as a dead process, or every
+        ' wait without a pid would report death.
+        Dim lngDeathIndex As Long: lngDeathIndex = -1
+        Dim hProcess As LongPtr
+        If workerPid <> 0 Then
+            hProcess = WorkerProcess.OpenForWait(workerPid)
+            If hProcess = 0 Then
+                ' The pid cannot be opened at all, so the process is already
+                ' gone. Check for a result first: finishing and then exiting is
+                ' the normal ending, not a failure.
+                JobHelpers.CloseQuietly hResult
+                JobHelpers.CloseQuietly hCancel
+                If JobHelpers.FileIsPresent(strReadyPath) Then
+                    Return JobContract.CompletedEnvelope(strReadyPath, JobHelpers.ElapsedSince(llStart))
+                End If
+                Return JobContract.StatusEnvelope(JobContract.STATUS_WORKER_DIED, "", JobHelpers.ElapsedSince(llStart))
+            End If
+            handles(lngCount) = hProcess
+            lngDeathIndex = lngCount
+            lngCount = lngCount + 1
+        End If
+
+        Dim lngWait As Long
+        lngWait = WaitForMultipleObjects(lngCount, handles(0), 0, timeoutMs)
+
+        JobHelpers.CloseQuietly hResult
+        JobHelpers.CloseQuietly hCancel
+        JobHelpers.CloseQuietly hProcess
+
+        ' Whatever woke us, a result outranks it.
+        If JobHelpers.FileIsPresent(strReadyPath) Then
+            Return JobContract.CompletedEnvelope(strReadyPath, JobHelpers.ElapsedSince(llStart))
+        End If
+
+        ' Then the marker, which survives the event that announced it.
+        If JobContract.CancelWasRequested(resultPath, cancelEventName) Then
+            Return JobContract.StatusEnvelope(JobContract.STATUS_CANCELLED, "", JobHelpers.ElapsedSince(llStart))
+        End If
+
+        Dim lngIndex As Long
+        lngIndex = lngWait - WAIT_OBJECT_0
+
+        If lngWait <> WAIT_TIMEOUT And lngIndex >= 0 And lngIndex < lngCount Then
+            If lngIndex = 0 Then
+                ' Signalled with nothing to read. Reporting an empty success
+                ' would let a caller mistake a broken transport for a job that
+                ' produced no output.
+                Return ErrorBoundary.Failure(JobContract.OPERATION_WAIT, 0, _
+                    "the completion event was signalled but no result file was found at " & strReadyPath)
+            End If
+            If lngIndex = lngCancelIndex Then
+                Return JobContract.StatusEnvelope(JobContract.STATUS_CANCELLED, "", JobHelpers.ElapsedSince(llStart))
+            End If
+            If lngIndex = lngDeathIndex Then
+                Return JobContract.StatusEnvelope(JobContract.STATUS_WORKER_DIED, "", JobHelpers.ElapsedSince(llStart))
+            End If
+        End If
+
+        Return JobContract.StatusEnvelope(JobContract.STATUS_TIMED_OUT, "", JobHelpers.ElapsedSince(llStart))
+
+Failed:
+        Dim strReason As String
+        strReason = "waiting for the result at " & resultPath & " failed: " & Err.Description
+        Err.Clear
+        Return ErrorBoundary.Failure(JobContract.OPERATION_WAIT, 0, strReason)
+    End Function
+
+    ' The envelope builders and the file/time/handle helpers that used to sit
+    ' here are gone, not inlined: they are in JobContract and JobHelpers, shared
+    ' with the in-process library. That library had byte-identical copies of
+    ' every one of them, and the status strings they wrote were bare literals on
+    ' both sides.
+    '
+    ' Do not reintroduce a local copy of any of them, however small. The whole
+    ' failure this guards against is a private helper here that drifts from its
+    ' twin over there while both components keep passing their own tests.
+
+End Class

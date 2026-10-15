@@ -1,0 +1,492 @@
+Module JobStatus
+
+    ' ===========================================================================
+    ' A dispatched job's state, read and answered WITHOUT Access.
+    '
+    ' WHY NOTHING HERE GOES THROUGH ACCESS. While a payload executes with no
+    ' dialog, every COM call into Access -- binding included -- waits until the
+    ' VBA finishes; and while a run_vba job is in the add-in's RunVBA,
+    ' the add-in's API refuses nested calls. So a consumer asking "is it still
+    ' running, or wedged?" must be answered from the job's files and Win32 alone,
+    ' and that is all this module uses.
+    '
+    ' THE FILES, all named by appending to the job's result path (the add-in
+    ' reserves it; the job id is its name without ".result"):
+    '   <id>.result.started   the worker's process id, written before the job runs
+    '   <id>.result.status    the live report, replaced atomically on each change
+    '   <id>.result.done      the job's result, published when it finishes
+    '   <id>.request.json     the request, beside them
+    '
+    ' STATES: done, running, wedged (with the dialog's report), died,
+    ' never_launched, unknown. An unreadable marker is unknown, never died -- the
+    ' same rule as the add-in's JobState, which reads the same files.
+    '
+    ' THE ANSWER IS THE REMEDY. --answer builds a remedy request from the job's
+    ' own request (its hwnd) and the caller's fingerprint, optionally naming the
+    ' control to press. The remedy re-reads the live dialog and acts only when it
+    ' is still the one the caller saw; a named control must be one of that
+    ' dialog's own controls and is never Debug.
+    ' ===========================================================================
+
+    Public Const STATUS_SUFFIX  As String = ".status"
+    Public Const DONE_SUFFIX    As String = ".done"
+    Public Const MARKER_SUFFIX  As String = ".started"
+    Public Const RESULT_SUFFIX  As String = ".result"
+    Public Const REQUEST_SUFFIX As String = ".request.json"
+
+    Public Const STATE_DONE           As String = "done"
+    Public Const STATE_RUNNING        As String = "running"
+    Public Const STATE_WEDGED         As String = "wedged"
+    Public Const STATE_DIED           As String = "died"
+    Public Const STATE_NEVER_LAUNCHED As String = "never_launched"
+    Public Const STATE_UNKNOWN        As String = "unknown"
+
+    Public Const OPERATION_COLLECT As String = "collect"
+    Public Const OPERATION_ANSWER  As String = "answer"
+
+    Private Const MOVEFILE_REPLACE_EXISTING As Long = 1
+    Private Const adTypeText            As Long = 2
+    Private Const adSaveCreateOverWrite As Long = 2
+    Private Const PROCESS_QUERY_LIMITED As Long = &H1000
+    Private Const STILL_ACTIVE          As Long = 259
+
+    ' Aliased: a Lib name declared plainly in two modules of one project conflicts.
+    Private Declare PtrSafe Function MoveFileStatus Lib "kernel32" Alias "MoveFileExW" _
+        (ByVal lpExistingFileName As LongPtr, ByVal lpNewFileName As LongPtr, ByVal dwFlags As Long) As Long
+    Private Declare PtrSafe Function OpenProcessStatus Lib "kernel32" Alias "OpenProcess" _
+        (ByVal dwDesiredAccess As Long, ByVal bInheritHandle As Long, ByVal dwProcessId As Long) As LongPtr
+    Private Declare PtrSafe Function ExitCodeStatus Lib "kernel32" Alias "GetExitCodeProcess" _
+        (ByVal hProcess As LongPtr, ByRef lpExitCode As Long) As Long
+    Private Declare PtrSafe Sub SleepStatus Lib "kernel32" Alias "Sleep" (ByVal dwMilliseconds As Long)
+
+    ' The status file for a result path.
+    Public Function StatusPathFor(ByVal resultPath As String) As String
+        If Len(Trim$(resultPath)) = 0 Then Return ""
+        Return resultPath & STATUS_SUFFIX
+    End Function
+
+    ' The request file beside a result path: <folder>\<id>.request.json.
+    Public Function RequestPathFor(ByVal resultPath As String) As String
+        If Len(Trim$(resultPath)) = 0 Then Return ""
+        Dim strBase As String
+        strBase = resultPath
+        If LCase$(Right$(strBase, Len(RESULT_SUFFIX))) = RESULT_SUFFIX Then
+            strBase = Left$(strBase, Len(strBase) - Len(RESULT_SUFFIX))
+        End If
+        Return strBase & REQUEST_SUFFIX
+    End Function
+
+    ' A job argument -- a result path, or a bare job id resolved in folder --
+    ' as the job's result path; "" when it cannot name a job safely. A bare id is
+    ' a file NAME, so anything that could leave the folder is refused, as the
+    ' add-in's CollectJob refuses it.
+    Public Function ResolveResultPath(ByVal jobArgument As String, ByVal folder As String) As String
+        Dim strArg As String
+        strArg = Trim$(jobArgument)
+        If Len(strArg) = 0 Then Return ""
+
+        If InStr(strArg, "\") > 0 OrElse InStr(strArg, "/") > 0 Then
+            ' A path: the reservation DispatchVba returned as job_file.
+            If LCase$(Right$(strArg, Len(RESULT_SUFFIX))) = RESULT_SUFFIX Then Return strArg
+            Return ""
+        End If
+
+        If InStr(strArg, "..") > 0 OrElse InStr(strArg, ":") > 0 Then Return ""
+        If Len(folder) = 0 Then Return ""
+        If LCase$(Right$(strArg, Len(RESULT_SUFFIX))) = RESULT_SUFFIX Then
+            strArg = Left$(strArg, Len(strArg) - Len(RESULT_SUFFIX))
+        End If
+        If Right$(folder, 1) = "\" Then folder = Left$(folder, Len(folder) - 1)
+        Return folder & "\" & strArg & RESULT_SUFFIX
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The report of one dialog, as a JSON object: kind, fingerprint, hwnd,
+    ' control_ids, control_text, message, first_seen_at. foundEnvelope is
+    ' WindowProbe.FindDialogForProcess's result.
+    ' ---------------------------------------------------------------------------
+    Public Function DialogReport(ByVal foundEnvelope As String, ByVal firstSeenAt As String) As String
+        Dim strIds As String
+        Dim strText As String
+        strIds = JsonHelpers.ParseRawValue(foundEnvelope, "control_ids")
+        strText = JsonHelpers.ParseRawValue(foundEnvelope, "control_text")
+        If Left$(strIds, 1) <> "[" Then strIds = "[]"
+        If Left$(strText, 1) <> "[" Then strText = "[]"
+        Return "{" & _
+            JsonHelpers.JsonPair("kind", JsonHelpers.JsonString(DialogPolicy.ClassifyDialog(strIds))) & "," & _
+            JsonHelpers.JsonPair("fingerprint", JsonHelpers.JsonString(FingerprintOf(foundEnvelope))) & "," & _
+            JsonHelpers.JsonPair("hwnd", JsonHelpers.JsonString(JsonHelpers.ParseString(foundEnvelope, "hwnd"))) & "," & _
+            JsonHelpers.JsonPair("control_ids", strIds) & "," & _
+            JsonHelpers.JsonPair("control_text", strText) & "," & _
+            JsonHelpers.JsonPair("message", JsonHelpers.JsonString(MessageOf(strIds, strText))) & "," & _
+            JsonHelpers.JsonPair("first_seen_at", JsonHelpers.JsonString(firstSeenAt)) & _
+            "}"
+    End Function
+
+    ' The fingerprint of the dialog in foundEnvelope, or "" when there is none.
+    ' Computed exactly as the remedy computes the live one (RemedyPolicy), so a
+    ' fingerprint read from a report is one the remedy accepts.
+    Public Function FingerprintOf(ByVal foundEnvelope As String) As String
+        If Not JsonHelpers.ParseBool(foundEnvelope, "dialog_found") Then Return ""
+        Dim strIds As String
+        strIds = JsonHelpers.ParseRawValue(foundEnvelope, "control_ids")
+        Return RemedyPolicy.Fingerprint(DialogPolicy.ClassifyDialog(strIds), _
+            CLngPtr(Val(JsonHelpers.ParseString(foundEnvelope, "hwnd"))), IdsCsv(strIds))
+    End Function
+
+    ' "[2, 65535]" -> "2,65535"
+    Private Function IdsCsv(ByVal idsJson As String) As String
+        Return Replace(Replace(Replace(idsJson, "[", ""), "]", ""), " ", "")
+    End Function
+
+    ' The dialog's message: the text of its message control (65535, or 4803 on
+    ' a runtime-error dialog), from the parallel id and text arrays.
+    Public Function MessageOf(ByVal controlIdsJson As String, ByVal controlTextJson As String) As String
+        Dim varIds As Variant
+        varIds = Split(IdsCsv(controlIdsJson), ",")
+        Dim colText As Collection
+        Set colText = StringItems(controlTextJson)
+
+        Dim varWanted As Variant
+        For Each varWanted In Array(DialogPolicy.MESSAGE_ID_STANDARD, DialogPolicy.MESSAGE_ID_RUNTIME)
+            Dim i As Long
+            For i = LBound(varIds) To UBound(varIds)
+                If Len(varIds(i)) > 0 Then
+                    If CLng(Val(varIds(i))) = CLng(varWanted) Then
+                        If i + 1 <= colText.Count Then Return colText(i + 1)
+                    End If
+                End If
+            Next
+        Next
+        Return ""
+    End Function
+
+    ' The strings of a JSON array of strings, unescaped.
+    Private Function StringItems(ByVal arrayJson As String) As Collection
+        Dim col As Collection
+        Set col = New Collection
+        Dim n As Long
+        n = Len(arrayJson)
+        Dim i As Long
+        i = 1
+        Do While i <= n
+            If Mid$(arrayJson, i, 1) = """" Then
+                Dim s As String
+                s = ""
+                i = i + 1
+                Do While i <= n
+                    Dim c As String
+                    c = Mid$(arrayJson, i, 1)
+                    If c = "\" AndAlso i < n Then
+                        i = i + 1
+                        Dim e As String
+                        e = Mid$(arrayJson, i, 1)
+                        Select Case e
+                            Case "n": s = s & vbLf
+                            Case "r": s = s & vbCr
+                            Case "t": s = s & vbTab
+                            Case "u"
+                                If i + 4 <= n Then
+                                    s = s & ChrW(CLng("&H" & Mid$(arrayJson, i + 1, 4)))
+                                    i = i + 4
+                                End If
+                            Case Else: s = s & e
+                        End Select
+                    ElseIf c = """" Then
+                        Exit Do
+                    Else
+                        s = s & c
+                    End If
+                    i = i + 1
+                Loop
+                col.Add s
+            End If
+            i = i + 1
+        Loop
+        Return col
+    End Function
+
+    ' An ISO-8601 local time stamp.
+    Public Function NowStamp() As String
+        Dim dt As Date
+        dt = Now
+        Return Format$(dt, "yyyy-mm-dd") & "T" & Format$(dt, "hh:nn:ss")
+    End Function
+
+    ' The status file's content.
+    Public Function StatusJson(ByVal jobId As String, ByVal state As String, ByVal dialogReport As String) As String
+        Dim strDialog As String
+        strDialog = IIf(Left$(Trim$(dialogReport), 1) = "{", Trim$(dialogReport), JsonHelpers.JsonNull())
+        Return "{" & _
+            JsonHelpers.JsonPair("job_id", JsonHelpers.JsonString(jobId)) & "," & _
+            JsonHelpers.JsonPair("state", JsonHelpers.JsonString(state)) & "," & _
+            JsonHelpers.JsonPair("updated_at", JsonHelpers.JsonString(NowStamp())) & "," & _
+            JsonHelpers.JsonPair("dialog", strDialog) & _
+            "}"
+    End Function
+
+    ' Write the status file atomically: staged beside it, then renamed over it,
+    ' so a reader never sees half a report. UTF-8, as the result file is: a
+    ' dialog's text can hold any character. Called from the observer's thread,
+    ' which has its own COM apartment (WatchdogGuard).
+    Public Function WriteStatus(ByVal statusPath As String, ByVal json As String) As Boolean
+        On Error GoTo Failed
+        If Len(statusPath) = 0 Then Return False
+
+        Dim strStaging As String
+        strStaging = statusPath & ".tmp"
+
+        Dim oStream As Object
+        Set oStream = CreateObject("ADODB.Stream")
+        oStream.Type = adTypeText
+        oStream.Charset = "utf-8"
+        oStream.Open
+        oStream.WriteText json
+        oStream.SaveToFile strStaging, adSaveCreateOverWrite
+        oStream.Close
+        Set oStream = Nothing
+
+        ' A reader holding the file open makes the rename fail for a moment;
+        ' a few short retries outlast it, as the transport's publish does.
+        Dim lngAttempt As Long
+        For lngAttempt = 1 To 10
+            If MoveFileStatus(StrPtr(strStaging), StrPtr(statusPath), MOVEFILE_REPLACE_EXISTING) <> 0 Then Return True
+            SleepStatus 25
+        Next
+        JobHelpers.DeleteQuietly strStaging
+        Return False
+
+    Failed:
+        Return False
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The state from what is on disk. markerPid is the marker's content ("" when
+    ' it is missing); workerAlive is whether that process still runs.
+    ' ---------------------------------------------------------------------------
+    Public Function ClassifyState(ByVal doneText As String, ByVal markerExists As Boolean, _
+                                  ByVal markerPid As String, ByVal workerAlive As Boolean, _
+                                  ByVal statusText As String) As String
+        ' The result first: a worker that published and exited leaves a dead pid
+        ' behind, and reading the pid first would report every finished job died.
+        If Len(Trim$(doneText)) > 0 Then Return STATE_DONE
+        If Not markerExists Then Return STATE_NEVER_LAUNCHED
+
+        Dim strPid As String
+        strPid = Trim$(markerPid)
+        If Len(strPid) = 0 OrElse Not IsNumeric(strPid) Then Return STATE_UNKNOWN
+        If Val(strPid) <= 0 Then Return STATE_UNKNOWN
+
+        ' A dead worker's last report is not a live wedge.
+        If Not workerAlive Then Return STATE_DIED
+        If JsonHelpers.ParseString(statusText, "state") = STATE_WEDGED Then Return STATE_WEDGED
+        Return STATE_RUNNING
+    End Function
+
+    ' The collect envelope for a state: the result nested (not escaped) when done,
+    ' the dialog's report when wedged, null otherwise.
+    Public Function CollectEnvelope(ByVal jobId As String, ByVal state As String, _
+                                    ByVal doneText As String, ByVal statusText As String) As String
+        Dim strResult As String
+        strResult = JsonHelpers.JsonNull()
+        If state = STATE_DONE Then
+            strResult = Trim$(doneText)
+            If Left$(strResult, 1) <> "{" Then strResult = JsonHelpers.JsonString(strResult)
+        End If
+
+        Dim strDialog As String
+        strDialog = JsonHelpers.JsonNull()
+        If state = STATE_WEDGED Then
+            strDialog = JsonHelpers.ParseRawValue(statusText, "dialog")
+            If Left$(strDialog, 1) <> "{" Then strDialog = JsonHelpers.JsonNull()
+        End If
+
+        Return ErrorBoundary.Success(OPERATION_COLLECT, _
+            JsonHelpers.JsonPair("job_id", JsonHelpers.JsonString(jobId)) & "," & _
+            JsonHelpers.JsonPair("state", JsonHelpers.JsonString(state)) & "," & _
+            JsonHelpers.JsonPair("result", strResult) & "," & _
+            JsonHelpers.JsonPair("dialog", strDialog))
+    End Function
+
+    ' --collect: read a job's state from its files. Never raises.
+    Public Function Collect(ByVal jobArgument As String) As String
+        On Error GoTo Failed
+
+        Dim strPath As String
+        strPath = Locate(jobArgument)
+        If Len(strPath) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_COLLECT, 0, _
+                "'" & jobArgument & "' does not name a job: pass the job_file DispatchVba returned, or a job id")
+        End If
+
+        Dim strDone As String
+        Dim blnMarker As Boolean
+        Dim strPid As String
+        Dim strStatus As String
+        strDone = ReadIfPresent(strPath & DONE_SUFFIX)
+        blnMarker = JobHelpers.FileIsPresent(strPath & MARKER_SUFFIX)
+        If blnMarker Then strPid = ReadIfPresent(strPath & MARKER_SUFFIX)
+        strStatus = ReadIfPresent(strPath & STATUS_SUFFIX)
+
+        Dim strState As String
+        strState = ClassifyState(strDone, blnMarker, strPid, ProcessAlive(CLng(Val(Trim$(strPid)))), strStatus)
+
+        ' Published between the two reads: look once more rather than report a
+        ' finished job as died.
+        If strState = STATE_DIED Then
+            strDone = ReadIfPresent(strPath & DONE_SUFFIX)
+            If Len(Trim$(strDone)) > 0 Then strState = STATE_DONE
+        End If
+
+        Return CollectEnvelope(RunVbaJob.JobIdFor(strPath), strState, strDone, strStatus)
+
+    Failed:
+        Return ErrorBoundary.Failure(OPERATION_COLLECT, Err.Number, Err.Description)
+    End Function
+
+    ' The job's result path for an argument: as given when it is a path (the
+    ' job_file DispatchVba returned -- the reliable form); a bare id is looked for
+    ' in a WorkerJobs folder beside this worker or up to two folders above it,
+    ' because the launched worker is often a copy staged in
+    ' <install folder>\staging\<stamp>\, two levels below the jobs folder.
+    Private Function Locate(ByVal jobArgument As String) As String
+        Dim strFolder As String
+        strFolder = HostProbe.ProcessImagePath()
+        strFolder = Left$(strFolder, InStrRev(strFolder, "\") - 1)
+
+        If InStr(Trim$(jobArgument), "\") > 0 OrElse InStr(Trim$(jobArgument), "/") > 0 Then
+            Return ResolveResultPath(jobArgument, strFolder)
+        End If
+
+        Dim strFirst As String
+        Dim lngLevel As Long
+        For lngLevel = 0 To 2
+            Dim strPath As String
+            strPath = ResolveResultPath(jobArgument, strFolder & "\WorkerJobs")
+            If Len(strPath) = 0 Then Return ""
+            If lngLevel = 0 Then strFirst = strPath
+            If JobHelpers.FileIsPresent(strPath) Then Return strPath
+            If InStrRev(strFolder, "\") = 0 Then Exit For
+            strFolder = Left$(strFolder, InStrRev(strFolder, "\") - 1)
+        Next
+        Return strFirst
+    End Function
+
+    ' A file's text, or "" when it is absent or cannot be read. The worker renames
+    ' over these files, which makes one briefly unopenable; a few retries outlast it.
+    Private Function ReadIfPresent(ByVal path As String) As String
+        Dim lngAttempt As Long
+        For lngAttempt = 1 To 3
+            If Not JobHelpers.FileIsPresent(path) Then Return ""
+            On Error Resume Next
+            Dim strText As String
+            strText = JobHelpers.ReadAllText(path)
+            If Err.Number = 0 Then
+                On Error GoTo 0
+                Return strText
+            End If
+            Err.Clear
+            On Error GoTo 0
+            SleepStatus 20
+        Next
+        Return ""
+    End Function
+
+    Private Function ProcessAlive(ByVal pid As Long) As Boolean
+        If pid <= 0 Then Return False
+        Dim hProcess As LongPtr
+        hProcess = OpenProcessStatus(PROCESS_QUERY_LIMITED, 0, pid)
+        If hProcess = 0 Then Return False
+        Dim lngCode As Long
+        Dim blnAlive As Boolean
+        If ExitCodeStatus(hProcess, lngCode) <> 0 Then blnAlive = (lngCode = STILL_ACTIVE)
+        JobHelpers.CloseQuietly hProcess
+        Return blnAlive
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Which control to press: the named one when given (it must be among the
+    ' live dialog's ids and never Debug), otherwise the catalogued default for
+    ' the kind. 0 with the reason when nothing may be pressed.
+    ' ---------------------------------------------------------------------------
+    Public Function ChooseControl(ByVal kind As String, ByVal namedControl As Long, _
+                                  ByVal liveIdsCsv As String, ByRef outReason As String) As Long
+        outReason = ""
+        If namedControl > 0 Then
+            If namedControl = DialogPolicy.CONTROL_DEBUG Then
+                outReason = "control 4801 is Debug: pressing it would leave VBA suspended in break mode, so it is never pressed"
+                Return 0
+            End If
+            If Not IdInCsv(namedControl, liveIdsCsv) Then
+                outReason = "control " & CStr(namedControl) & " is not on the dialog; its controls are " & liveIdsCsv
+                Return 0
+            End If
+            Return namedControl
+        End If
+
+        Dim lngControl As Long
+        lngControl = DialogPolicy.ControlToActivate(kind)
+        If lngControl = 0 Then
+            outReason = "no control is catalogued for a '" & kind & "' dialog; name one of its controls (" & liveIdsCsv & ")"
+        End If
+        Return lngControl
+    End Function
+
+    Private Function IdInCsv(ByVal id As Long, ByVal csv As String) As Boolean
+        Dim varId As Variant
+        For Each varId In Split(Replace(csv, " ", ""), ",")
+            If Len(varId) > 0 Then
+                If CLng(Val(varId)) = id Then Return True
+            End If
+        Next
+        Return False
+    End Function
+
+    ' The remedy request an answer sends.
+    Public Function BuildAnswerRequest(ByVal hwnd As String, ByVal fingerprint As String, _
+                                       ByVal namedControl As Long) As String
+        Dim strJson As String
+        strJson = "{" & _
+            JsonHelpers.JsonPair("job_type", JsonHelpers.JsonString(CommandDispatch.JOB_TYPE_REMEDY)) & "," & _
+            JsonHelpers.JsonPair("hwnd", JsonHelpers.JsonString(hwnd)) & "," & _
+            JsonHelpers.JsonPair("fingerprint", JsonHelpers.JsonString(fingerprint))
+        If namedControl > 0 Then strJson = strJson & "," & JsonHelpers.JsonPair("control", JsonHelpers.JsonLong(namedControl))
+        Return strJson & "}"
+    End Function
+
+    ' --answer: the remedy for a job's dialog. Never raises.
+    Public Function Answer(ByVal jobArgument As String, ByVal fingerprint As String, _
+                           ByVal namedControl As Long) As String
+        On Error GoTo Failed
+
+        If Len(Trim$(fingerprint)) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_ANSWER, 0, _
+                "no fingerprint: pass the one --collect reported for the dialog, so nothing else can be pressed")
+        End If
+
+        Dim strPath As String
+        strPath = Locate(jobArgument)
+        If Len(strPath) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_ANSWER, 0, _
+                "'" & jobArgument & "' does not name a job: pass the job_file DispatchVba returned, or a job id")
+        End If
+
+        ' The job's own request names its instance; the caller does not have to.
+        Dim strRequestPath As String
+        strRequestPath = RequestPathFor(strPath)
+        Dim strRequest As String
+        strRequest = ReadIfPresent(strRequestPath)
+        If Len(strRequest) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_ANSWER, 0, _
+                "the job's request is not there (" & strRequestPath & "): the job has finished and been collected, or never existed")
+        End If
+
+        Dim strHwnd As String
+        strHwnd = CStr(RunVbaJob.RequestHandle(strRequest))
+        Return CommandDispatch.Dispatch(BuildAnswerRequest(strHwnd, Trim$(fingerprint), namedControl))
+
+    Failed:
+        Return ErrorBoundary.Failure(OPERATION_ANSWER, Err.Number, Err.Description)
+    End Function
+
+End Module

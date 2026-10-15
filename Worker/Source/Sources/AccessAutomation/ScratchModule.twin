@@ -1,0 +1,116 @@
+Class ScratchModule
+
+    ' ===========================================================================
+    ' Finds the scratch companion's module -- and never creates one.
+    '
+    ' THE COMPANION IS INSTALLED, NOT MADE AT RUN TIME. Agents' VBA runs in a
+    ' small library of its own, MSAccessVCSScratch, which the add-in's installer
+    ' puts beside the add-in with its one module, modVcsScratch, already in it.
+    ' Creating a module at run time would write a library file other Access
+    ' instances may have open, and is exactly the kind of change the companion
+    ' exists to avoid; so a missing project or module is an INSTALL problem,
+    ' reported through LastError and Nothing for the caller to report in turn.
+    ' ===========================================================================
+
+    Private m_lastError As String
+
+    ' Empty unless the module could not be found. Carries the reason as text
+    ' rather than an error number, because the caller reports it and does not
+    ' branch on it.
+    Public Property Get LastError() As String
+        Return m_lastError
+    End Property
+
+    ' ---------------------------------------------------------------------------
+    ' The scratch companion's module (its VBComponent), or Nothing.
+    '
+    ' companionPath identifies the companion's project by its FileName -- never
+    ' by its name: another copy loaded from elsewhere would carry the same name,
+    ' and a name match would pick whichever the collection yields first. The
+    ' comparison ignores case because the VBE reports a library's FileName in
+    ' upper case.
+    ' ---------------------------------------------------------------------------
+    Public Function FindScratch(ByVal vbe As Object, ByVal companionPath As String, _
+                                ByVal moduleName As String) As Object
+
+        m_lastError = ""
+
+        Dim proj As Object
+        Set proj = FindProjectByFile(vbe, companionPath)
+        If proj Is Nothing Then
+            m_lastError = "The scratch companion is not loaded from " & companionPath & _
+                ". It is installed beside the add-in; reinstall the add-in to restore it."
+            Return Nothing
+        End If
+
+        Dim comp As Object
+        Set comp = FindComponent(proj, moduleName)
+        If comp Is Nothing Then
+            m_lastError = "The scratch companion " & companionPath & " has no module '" & moduleName & _
+                "'. Reinstall the add-in to restore a clean copy."
+            Return Nothing
+        End If
+
+        Return comp
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Locates a loaded project by the file it was loaded from.
+    '
+    ' MATCHING IS ON FILE NAME, NEVER ON PROJECT NAME: two loaded projects can
+    ' report the identical name, and matching an absolute path has exactly one
+    ' candidate, whatever the enumeration order.
+    ' ---------------------------------------------------------------------------
+    Public Function FindProjectByFile(ByVal vbe As Object, ByVal projectFile As String) As Object
+
+        If vbe Is Nothing Then Return Nothing
+
+        Dim proj As Object
+        For Each proj In vbe.VBProjects
+
+            ' Guarded PER PROJECT, not around the loop.
+            '
+            ' VBE.VBProjects can contain entries that are not VBA projects at
+            ' all: registered type libraries, and wizards injected by
+            ' third-party VBE add-ins such as MZ-Tools, VBWatchdog or VBExtras.
+            ' Reading FileName on one of those raises "Requested Type Library or
+            ' Wizard is not a VBA Project". A guard around the whole enumeration
+            ' would abandon the search at the first such entry and never reach
+            ' the project wanted, which may well be listed after it.
+            Dim strFile As String
+            strFile = ""
+            On Error Resume Next
+            strFile = proj.FileName
+            Err.Clear
+            On Error GoTo 0
+
+            If Len(strFile) > 0 Then
+                If StrComp(strFile, projectFile, vbTextCompare) = 0 Then
+                    Return proj
+                End If
+            End If
+        Next
+
+        Return Nothing
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Returns the named component, or Nothing. Asking has no side effect.
+    ' ---------------------------------------------------------------------------
+    Public Function FindComponent(ByVal proj As Object, ByVal moduleName As String) As Object
+
+        If proj Is Nothing Then Return Nothing
+
+        ' Enumerated rather than indexed by name. VBComponents.Item raises when
+        ' the name is absent, and "absent" is an ordinary, expected answer here.
+        Dim comp As Object
+        For Each comp In proj.VBComponents
+            If StrComp(comp.Name, moduleName, vbTextCompare) = 0 Then
+                Return comp
+            End If
+        Next
+
+        Return Nothing
+    End Function
+
+End Class

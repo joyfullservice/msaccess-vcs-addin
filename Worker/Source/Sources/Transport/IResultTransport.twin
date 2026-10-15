@@ -1,0 +1,65 @@
+' IResultTransport -- how a finished job's result gets from the worker back to
+' whatever is waiting for it, and how a caller stops waiting.
+'
+' Abstracted because the mechanism has a credible alternative: the current
+' implementation is a named event plus a result file, and a named pipe or shared
+' memory would serve the same contract. The interface exists so that swap stays
+' possible and so consumers can be tested against a double instead of real
+' kernel objects.
+'
+' Methods RETURN AN ENVELOPE rather than using ByRef out-parameters. The reason
+' is arity, not a syntax limit: a wait has to convey a status, an elapsed time, a
+' payload and possibly an error, which is four out-parameters or one envelope.
+' Where a single out-value suffices elsewhere in this worker, ByRef is used.
+'
+' Fixed-arity, required parameters only -- no ParamArray, no Optional -- to stay
+' within confirmed-supported twinBASIC Interface syntax.
+Interface IResultTransport
+
+    ' Worker side. Writes the result where the waiter will look for it, then
+    ' announces that it is there. The order is part of the contract: a woken
+    ' waiter must never find a missing or half-written file.
+    '
+    ' Returns an envelope: success, or failure carrying the reason.
+    Function Publish(ByVal resultPath As String, _
+                     ByVal eventName As String, _
+                     ByVal resultJson As String) As String
+
+    ' Ask a running job to stop.
+    '
+    ' READ THIS BEFORE USING IT. Success here means THE REQUEST WAS MADE. It
+    ' does not mean the work stopped, and it never means the work was undone.
+    ' A worker notices a cancel request only when it next looks, and a job that
+    ' has already reached its point of no return will run to completion whatever
+    ' this returns. Side effects of a cancelled job are UNDEFINED, NOT ABSENT.
+    '
+    ' resultPath identifies the job. A durable marker is written beside it, for
+    ' the same reason the result itself is a file: an event exists only while a
+    ' handle is open, so a request made before anyone is waiting would otherwise
+    ' vanish before it could be seen.
+    Function RequestCancel(ByVal resultPath As String, _
+                           ByVal cancelEventName As String) As String
+
+    ' Waiter side. Waits up to timeoutMs for one of four things to happen.
+    '
+    ' Returns an envelope whose "wait_status" is one of:
+    '   "completed"   -- the result is there, and "payload" carries it
+    '   "timed_out"   -- nothing happened within timeoutMs
+    '   "cancelled"   -- the cancel event fired
+    '   "worker_died" -- the worker process ended without publishing
+    '
+    ' These are kept apart because the right response differs for each: retry,
+    ' wait longer, accept, or investigate. Collapsing them into success/failure
+    ' would throw away the only information that distinguishes those.
+    '
+    ' cancelEventName may be "" for a job that cannot be cancelled. workerPid
+    ' may be 0 when the caller does not know it or does not want death watched;
+    ' a dead worker then simply reports as a timeout, which is what it looked
+    ' like before this was distinguishable.
+    Function WaitForResult(ByVal resultPath As String, _
+                           ByVal eventName As String, _
+                           ByVal cancelEventName As String, _
+                           ByVal workerPid As Long, _
+                           ByVal timeoutMs As Long) As String
+
+End Interface

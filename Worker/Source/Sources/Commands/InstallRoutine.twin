@@ -1,0 +1,370 @@
+Module InstallRoutine
+
+    ' ===========================================================================
+    ' The install steps the Install button and the rebuild share, and
+    ' the endings all three install-family jobs share.
+    '
+    ' ONE ROUTINE, SO ONE EXPERIENCE. install_addin is this routine alone;
+    ' build_and_install builds and compiles first and then calls it. Both close
+    ' the caller the same way, install the same way, prove it the same way, and
+    ' reopen the installed add-in the same way when asked -- and an attended run
+    ' shows the same dialog (ProgressDialog). The decisions are InstallFlow's.
+    '
+    ' THE PREVIOUS VERSION IS KEPT BEFORE INSTALLING, as one file. Restoring it
+    ' means running ITS OWN installer, not copying it back: install is
+    ' hash-driven and idempotent and the add-in carries its dependencies, so the
+    ' old version puts back its own ribbon dll, Ribbon.xml and worker. A
+    ' bare copy would leave it loading against the new dll.
+    '
+    ' A CANCELLED OR FAILED JOB OFFERS THE RESTORE ONCE THE INSTALL HAS STARTED
+    ' -- attempted, not proven, because the installer deletes the installed file
+    ' before copying. Unattended, nothing is offered: the status file and
+    ' the envelope carry the outcome, and nobody is there to choose.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function WaitForSingleObject Lib "kernel32" _
+        (ByVal hHandle As LongPtr, ByVal dwMilliseconds As Long) As Long
+    Private Declare PtrSafe Function CloseHandle Lib "kernel32" (ByVal hObject As LongPtr) As Long
+
+    Private Const WAIT_OBJECT_0 As Long = 0
+    Private Const CALLER_EXIT_MS As Long = 60000
+    Private Const LOCK_CLEAR_MS As Long = 30000
+    Private Const OPEN_POLL_MS As Long = 250
+
+    Public Const PHASE_CANCELLED As String = "cancelled"
+
+    Private m_blnDialog As Boolean
+    Private m_blnInstallAttempted As Boolean
+    Private m_strBackupPath As String
+    Private m_strResultPath As String
+    Private m_strOpenNote As String
+
+    ' ---------------------------------------------------------------------------
+    ' Start a job: reset, and -- attended -- show the dialog with its steps.
+    ' ---------------------------------------------------------------------------
+    Public Sub Begin(ByVal kind As String, ByVal openAfter As Boolean, _
+                     ByVal unattended As Boolean, ByVal resultPath As String)
+        On Error Resume Next
+        m_blnInstallAttempted = False
+        m_strBackupPath = ""
+        m_strOpenNote = ""
+        m_strResultPath = resultPath
+        m_blnDialog = False
+        If unattended Then Exit Sub
+        m_blnDialog = ProgressDialog.Start(HeadingFor(kind), InstallFlow.StepsFor(kind, openAfter), resultPath)
+        Err.Clear
+    End Sub
+
+    Public Function HeadingFor(ByVal kind As String) As String
+        Select Case kind
+            Case InstallFlow.KIND_REBUILD:   Return "Rebuilding the Version Control add-in"
+            Case InstallFlow.KIND_UNINSTALL: Return "Uninstalling the Version Control add-in"
+            Case Else:                       Return "Installing the Version Control add-in"
+        End Select
+    End Function
+
+    Public Function DialogShown() As Boolean
+        Return m_blnDialog
+    End Function
+
+    Public Sub StepTo(ByVal stepId As String)
+        ProgressDialog.SetStep stepId
+    End Sub
+
+    ' The user's Cancel, from the dialog, or a requester's durable marker.
+    Public Function Cancelled() As Boolean
+        On Error Resume Next
+        If ProgressDialog.CancelRequested() Then Return True
+        If Len(m_strResultPath) > 0 Then
+            Return JobHelpers.FileIsPresent(JobContract.CancelMarkerPath(m_strResultPath))
+        End If
+        Return False
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Close the caller and wait until the file to install from is free.
+    ' Returns "" or the reason, with failPhase set to caller_exit or lock_wait.
+    ' ---------------------------------------------------------------------------
+    Public Function CloseCaller(ByVal requestJson As String, ByVal heldFile As String, _
+                                ByRef failPhase As String) As String
+        On Error GoTo Failed
+        StepTo InstallFlow.STEP_CLOSE
+
+        Dim hCaller As LongPtr
+        hCaller = CLngPtr(JsonHelpers.ParseLong(requestJson, "hwnd"))
+        If hCaller <> 0 Then BuildAndInstallJob.QuitCaller(hCaller)
+
+        If Not BuildAndInstallJob.WaitForProcessExit(JsonHelpers.ParseLong(requestJson, "launch_pid"), CALLER_EXIT_MS) Then
+            failPhase = "caller_exit"
+            Return "the Access session that requested this did not exit within " & _
+                CStr(CALLER_EXIT_MS \ 1000) & " seconds, so the add-in is still held open"
+        End If
+
+        If Not BuildAndInstallJob.WaitForLockRelease(heldFile, LOCK_CLEAR_MS) Then
+            failPhase = "lock_wait"
+            Return "the add-in file is still in use after " & CStr(LOCK_CLEAR_MS \ 1000) & _
+                " seconds: " & heldFile
+        End If
+        Return ""
+
+    Failed:
+        failPhase = "launch"
+        Dim strWhy As String
+        strWhy = "error " & CStr(Err.Number) & ": " & Err.Description
+        Err.Clear
+        Return "the Access session could not be closed: " & strWhy
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Back up, install, prove, and reopen when asked. Returns "" or the reason,
+    ' with failPhase set to install or cancelled.
+    ' ---------------------------------------------------------------------------
+    Public Function InstallVerifyOpen(ByVal installFrom As String, ByVal verifyPath As String, _
+        ByVal openAfter As Boolean, ByVal accessPath As String, ByVal statusFile As String, _
+        ByVal buildLog As String, ByVal phaseStarted As String, ByRef failPhase As String) As String
+
+        On Error GoTo Failed
+
+        BackUpInstalled verifyPath
+
+        If Cancelled() Then
+            failPhase = PHASE_CANCELLED
+            Return "Cancelled before installing; nothing was installed."
+        End If
+
+        StepTo InstallFlow.STEP_INSTALL
+        BuildAndInstallJob.ReportStatus statusFile, "installing", "", buildLog, phaseStarted
+
+        Dim dtBefore As Date
+        dtBefore = BuildAndInstallJob.FileWrittenAt(verifyPath)
+
+        ' From here the installation may have changed, whatever happens next.
+        m_blnInstallAttempted = True
+
+        Dim strUnreachable As String
+        Dim lngRunErr As Long
+        Dim strResult As String
+        strResult = BuildAndInstallJob.InstallOverCom(installFrom, strUnreachable, lngRunErr)
+
+        If Len(Trim(strResult)) = 0 Then
+            failPhase = "install"
+            Return "the installer could not be reached: " & strUnreachable
+        End If
+        If Not JsonHelpers.ParseBool(strResult, "success") Then
+            failPhase = "install"
+            Return "the installer reported a failure: " & JsonHelpers.ParseString(strResult, "error")
+        End If
+
+        StepTo InstallFlow.STEP_VERIFY
+        If Not BuildAndInstallJob.InstallProven(dtBefore, BuildAndInstallJob.FileWrittenAt(verifyPath)) Then
+            failPhase = "install"
+            Return "the installer reported success but the add-in was not updated: " & verifyPath
+        End If
+
+        If Cancelled() Then
+            failPhase = PHASE_CANCELLED
+            Return "Cancelled after the add-in was installed."
+        End If
+
+        If openAfter Then
+            StepTo InstallFlow.STEP_OPEN
+            Dim strOpen As String
+            strOpen = OpenInstalledAndWait(verifyPath, accessPath)
+            If strOpen = PHASE_CANCELLED Then
+                failPhase = PHASE_CANCELLED
+                Return "Cancelled while waiting for the installed add-in to close; it is still open in Microsoft Access."
+            End If
+            ' Not reopening is not an install failure: the add-in is installed. It
+            ' is reported with the result instead.
+            m_strOpenNote = strOpen
+        End If
+
+        Return ""
+
+    Failed:
+        failPhase = "install"
+        Dim strWhy As String
+        strWhy = "error " & CStr(Err.Number) & ": " & Err.Description
+        Err.Clear
+        Return "the install could not be completed: " & strWhy
+    End Function
+
+    ' Anything worth adding to a successful result -- why the add-in was not
+    ' reopened, when it was asked to be.
+    Public Function OpenNote() As String
+        Return m_strOpenNote
+    End Function
+
+    ' Keep the installed add-in as one file, under its own name, beside the
+    ' install folder's "backup". Nothing to keep on a first install.
+    Private Sub BackUpInstalled(ByVal installedPath As String)
+        On Error GoTo Failed
+        m_strBackupPath = ""
+
+        Dim oFso As Object
+        Set oFso = CreateObject("Scripting.FileSystemObject")
+        If Not oFso.FileExists(installedPath) Then Exit Sub
+
+        Dim strFolder As String
+        strFolder = oFso.GetParentFolderName(installedPath) & "\backup"
+        Dim strBackup As String
+        strBackup = InstallFlow.BackupPathFor(strFolder, installedPath)
+        If Len(strBackup) = 0 Then Exit Sub
+
+        If Not oFso.FolderExists(strFolder) Then oFso.CreateFolder strFolder
+        oFso.CopyFile installedPath, strBackup, True
+        If oFso.FileExists(strBackup) Then m_strBackupPath = strBackup
+        Exit Sub
+
+    Failed:
+        Err.Clear
+        m_strBackupPath = ""
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' Open the installed add-in in a visible Access with /cmd INSTALLED, and wait
+    ' for that Access to close. No deadline: the trust prompt is the user's to
+    ' answer, in their own time. Cancel ends the WAIT and leaves that Access to
+    ' the user. Returns "", PHASE_CANCELLED, or why it was not reopened.
+    ' ---------------------------------------------------------------------------
+    Private Function OpenInstalledAndWait(ByVal addInPath As String, ByVal accessPath As String) As String
+        On Error GoTo Failed
+
+        If Len(Trim(accessPath)) = 0 Then
+            Return "Microsoft Access's location was not supplied, so the add-in was not reopened."
+        End If
+
+        Dim dblPid As Double
+        dblPid = Shell("""" & accessPath & """ """ & addInPath & """ /cmd INSTALLED", vbNormalFocus)
+        If dblPid = 0 Then Return "Microsoft Access could not be started to reopen the add-in."
+
+        Dim hProc As LongPtr
+        hProc = WorkerProcess.OpenForWait(CLng(dblPid))
+        If hProc = 0 Then Return ""
+
+        Do
+            If WaitForSingleObject(hProc, OPEN_POLL_MS) = WAIT_OBJECT_0 Then Exit Do
+            If Cancelled() Then
+                CloseHandle hProc
+                Return PHASE_CANCELLED
+            End If
+        Loop
+        CloseHandle hProc
+        Return ""
+
+    Failed:
+        Dim strWhy As String
+        strWhy = Err.Description
+        Err.Clear
+        Return "the add-in could not be reopened: " & strWhy
+    End Function
+
+    ' ===========================================================================
+    ' The endings. Each is a no-op without a dialog, so jobs call them
+    ' unconditionally.
+    ' ===========================================================================
+
+    Public Sub EndSuccess(ByVal message As String)
+        On Error Resume Next
+        If Not m_blnDialog Then Exit Sub
+        Dim strMessage As String
+        strMessage = message
+        If Len(m_strOpenNote) > 0 Then strMessage = strMessage & vbCrLf & vbCrLf & m_strOpenNote
+        ProgressDialog.FinishAndWait True, strMessage, False
+        ProgressDialog.CloseDialog
+        m_blnDialog = False
+        Err.Clear
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' A job that did not complete: show why and what to do, and -- once the
+    ' install had started -- offer to restore the previous version. Returns the
+    ' reason for the envelope, with the restore's outcome appended when one ran.
+    ' ---------------------------------------------------------------------------
+    Public Function EndFailure(ByVal phase As String, ByVal reason As String, ByVal advice As String) As String
+        On Error GoTo Failed
+        If Not m_blnDialog Then Return reason
+
+        Dim strBlocked As String
+        strBlocked = InstallFlow.RestoreBlockedReason(m_strBackupPath)
+        Dim strEnding As String
+        strEnding = InstallFlow.RestoreOffer(m_blnInstallAttempted, strBlocked)
+
+        Dim strMessage As String
+        strMessage = reason
+        If Len(advice) > 0 Then strMessage = strMessage & vbCrLf & vbCrLf & advice
+        Select Case strEnding
+            Case InstallFlow.ENDING_OFFER_RESTORE
+                strMessage = strMessage & vbCrLf & vbCrLf & _
+                    "The previous version was kept before installing. Restore it, or keep the new one?"
+            Case InstallFlow.ENDING_KEEP_ONLY
+                strMessage = strMessage & vbCrLf & vbCrLf & _
+                    "The previous version cannot be restored: " & strBlocked & "."
+        End Select
+
+        Dim strChoice As String
+        strChoice = ProgressDialog.FinishAndWait(False, strMessage, strEnding = InstallFlow.ENDING_OFFER_RESTORE)
+
+        Dim strReason As String
+        strReason = reason
+        If strChoice = ProgressDialog.CHOICE_RESTORE Then
+            Dim blnRestored As Boolean
+            Dim strOutcome As String
+            strOutcome = RestorePrevious(blnRestored)
+            ProgressDialog.FinishAndWait blnRestored, strOutcome, False
+            strReason = strReason & "; " & strOutcome
+        End If
+
+        ProgressDialog.CloseDialog
+        m_blnDialog = False
+        Return strReason
+
+    Failed:
+        Err.Clear
+        ProgressDialog.CloseDialog
+        m_blnDialog = False
+        Return reason
+    End Function
+
+    ' Run the kept copy's own installer. A version from before InstallHeadless
+    ' existed has none, which is reported as such rather than as a failure.
+    Private Function RestorePrevious(ByRef restored As Boolean) As String
+        On Error GoTo Failed
+        restored = False
+        ProgressDialog.ShowBusy "Restoring the previous version. Microsoft Access is started in the " & _
+            "background to reinstall it, which can take a minute."
+
+        Dim strUnreachable As String
+        Dim lngRunErr As Long
+        Dim strResult As String
+        strResult = BuildAndInstallJob.InstallOverCom(m_strBackupPath, strUnreachable, lngRunErr)
+
+        ' The user abandoned it from the dialog, which ended the background Access;
+        ' the failure that followed is that, not a fault of the restore.
+        If ProgressDialog.Abandoned() Then
+            Return "The restore was abandoned and its background Microsoft Access was ended. " & _
+                   "The previous version may not be in place: install again if the add-in does not start."
+        End If
+
+        If Len(Trim(strResult)) = 0 Then
+            If InstallFlow.IsMissingInstaller(lngRunErr) Then
+                Return "The previous version cannot reinstall itself (it predates the installer this " & _
+                       "needs), so the new version was kept."
+            End If
+            Return "The previous version could not be restored: " & strUnreachable
+        End If
+        If Not JsonHelpers.ParseBool(strResult, "success") Then
+            Return "The previous version could not be restored: " & JsonHelpers.ParseString(strResult, "error")
+        End If
+
+        restored = True
+        Return "The previous version was restored. Reopen Microsoft Access to use it."
+
+    Failed:
+        Dim strWhy As String
+        strWhy = Err.Description
+        Err.Clear
+        Return "The previous version could not be restored: " & strWhy
+    End Function
+
+End Module

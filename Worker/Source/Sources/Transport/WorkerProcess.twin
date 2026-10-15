@@ -1,0 +1,181 @@
+Module WorkerProcess
+
+    ' ===========================================================================
+    ' Stopping a worker process, when asking it nicely has not worked.
+    '
+    ' Deliberately NOT part of the result-transport interface. Killing a process
+    ' is process management, not result delivery, and it is not the thing that
+    ' would be swapped if the transport mechanism changed.
+    '
+    ' THE ESCALATION, and why each step exists:
+    '
+    '   1. Request cancellation and let the worker exit at its next checkpoint.
+    '      A cooperative exit leaves the Access session it was driving in a
+    '      known state.
+    '
+    '   2. If it has not exited within a grace period, terminate it.
+    '
+    '   3. If it STILL has not died, say so. Report "still_running" rather than
+    '      returning success.
+    '
+    ' Step 3 is not defensive padding. A worker blocked in a COM call to a
+    ' wedged Access may not die promptly, and a termination call that claims
+    ' success while the process is still holding that call would send the caller
+    ' on to clean-up work -- deleting files, starting a replacement -- against a
+    ' process that is still running and still holding Access.
+    '
+    ' Killing before asking is also avoided on purpose: a worker killed in the
+    ' middle of a COM call can leave that call pending on the Access side, which
+    ' is a worse state than having waited a moment longer.
+    ' ===========================================================================
+
+    Private Const PROCESS_TERMINATE          As Long = &H1
+    Private Const PROCESS_QUERY_LIMITED_INFO As Long = &H1000
+    Private Const SYNCHRONIZE                As Long = &H100000
+
+    Private Const WAIT_OBJECT_0 As Long = 0
+    Private Const STILL_ACTIVE  As Long = 259
+
+    Private Const OPERATION_TERMINATE As String = "terminate_worker"
+
+    ' How long to wait for confirmation that a terminated process really died.
+    Private Const CONFIRM_DEATH_MS As Long = 2000
+
+    Private Declare PtrSafe Function OpenProcess Lib "kernel32" _
+        (ByVal dwDesiredAccess As Long, _
+         ByVal bInheritHandle As Long, _
+         ByVal dwProcessId As Long) As LongPtr
+
+    Private Declare PtrSafe Function TerminateProcess Lib "kernel32" _
+        (ByVal hProcess As LongPtr, ByVal uExitCode As Long) As Long
+
+    Private Declare PtrSafe Function WaitForSingleObject Lib "kernel32" _
+        (ByVal hHandle As LongPtr, ByVal dwMilliseconds As Long) As Long
+
+    Private Declare PtrSafe Function GetExitCodeProcess Lib "kernel32" _
+        (ByVal hProcess As LongPtr, ByRef lpExitCode As Long) As Long
+
+    Private Declare PtrSafe Function CloseHandle Lib "kernel32" (ByVal hObject As LongPtr) As Long
+
+    ' ---------------------------------------------------------------------------
+    ' Is this process still running?
+    '
+    ' A pid that cannot be opened is treated as not running. That is the right
+    ' answer for the common case -- the process has exited -- and the wrong
+    ' answer only when the pid belongs to something this user may not touch,
+    ' which a worker this process launched never is.
+    ' ---------------------------------------------------------------------------
+    Public Function IsRunning(ByVal processId As Long) As Boolean
+        On Error GoTo Failed
+
+        If processId = 0 Then Return False
+
+        Dim hProcess As LongPtr
+        hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFO Or SYNCHRONIZE, 0, processId)
+        If hProcess = 0 Then Return False
+
+        Dim lngExitCode As Long
+        Dim blnRunning   As Boolean
+        If GetExitCodeProcess(hProcess, lngExitCode) <> 0 Then
+            blnRunning = (lngExitCode = STILL_ACTIVE)
+        End If
+        CloseHandle(hProcess)
+        Return blnRunning
+
+Failed:
+        Err.Clear
+        Return False
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' A handle suitable for waiting on this process's death, or 0 if the process
+    ' cannot be opened -- which, for a worker this session launched, means it has
+    ' already gone.
+    '
+    ' The caller closes the handle.
+    ' ---------------------------------------------------------------------------
+    Public Function OpenForWait(ByVal processId As Long) As LongPtr
+        On Error GoTo Failed
+        If processId = 0 Then Return 0
+        Return OpenProcess(SYNCHRONIZE Or PROCESS_QUERY_LIMITED_INFO, 0, processId)
+Failed:
+        Err.Clear
+        Return 0
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Terminate a worker, having already asked it to stop.
+    '
+    ' graceMs is how long to wait for a cooperative exit before forcing one.
+    ' Returns an envelope whose "outcome" is:
+    '   "already_exited"    -- it was gone before anything was forced
+    '   "exited_on_request" -- it left within the grace period
+    '   "terminated"        -- it was killed and confirmed dead
+    '   "still_running"     -- it was killed and is STILL there
+    '
+    ' The last of those is the reason this function returns an outcome rather
+    ' than a boolean. A worker blocked in a COM call to an unresponsive Access
+    ' may not die promptly, and reporting success while it is still holding that
+    ' call would send the caller on to clean-up work -- deleting files, starting
+    ' a replacement -- against a process that is still running.
+    ' ---------------------------------------------------------------------------
+    Public Function TerminateWorker(ByVal processId As Long, ByVal graceMs As Long) As String
+        On Error GoTo Failed
+
+        If processId = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_TERMINATE, 0, "no process id was supplied")
+        End If
+
+        If Not IsRunning(processId) Then
+            Return OutcomeEnvelope(True, "already_exited")
+        End If
+
+        Dim hProcess As LongPtr
+        hProcess = OpenProcess(PROCESS_TERMINATE Or SYNCHRONIZE Or PROCESS_QUERY_LIMITED_INFO, 0, processId)
+        If hProcess = 0 Then
+            ' It was running a moment ago and cannot be opened now; the most
+            ' likely explanation is that it exited in between.
+            Return OutcomeEnvelope(True, "already_exited")
+        End If
+
+        ' Give the cooperative exit a chance first. A worker that stops at its
+        ' own checkpoint leaves the Access session it was driving in a known
+        ' state, which killing it mid-call does not.
+        If graceMs > 0 Then
+            If WaitForSingleObject(hProcess, graceMs) = WAIT_OBJECT_0 Then
+                CloseHandle(hProcess)
+                Return OutcomeEnvelope(True, "exited_on_request")
+            End If
+        End If
+
+        TerminateProcess(hProcess, 1)
+
+        ' Confirm rather than assume. This is the whole point of the function.
+        Dim lngConfirm As Long
+        lngConfirm = WaitForSingleObject(hProcess, CONFIRM_DEATH_MS)
+        CloseHandle(hProcess)
+
+        If lngConfirm = WAIT_OBJECT_0 Then
+            Return OutcomeEnvelope(True, "terminated")
+        End If
+
+        Return OutcomeEnvelope(False, "still_running")
+
+Failed:
+        Dim strReason As String
+        strReason = "could not terminate process " & CStr(processId) & ": " & Err.Description
+        Err.Clear
+        Return ErrorBoundary.Failure(OPERATION_TERMINATE, 0, strReason)
+    End Function
+
+    Private Function OutcomeEnvelope(ByVal succeeded As Boolean, ByVal outcome As String) As String
+        If succeeded Then
+            Return ErrorBoundary.Success(OPERATION_TERMINATE, _
+                JsonHelpers.JsonPair("outcome", JsonHelpers.JsonString(outcome)))
+        End If
+        Return JsonHelpers.BuildEnvelopeWith(OPERATION_TERMINATE, False, "runtime_error", _
+            "the process did not die after being terminated", "", _
+            JsonHelpers.JsonPair("outcome", JsonHelpers.JsonString(outcome)))
+    End Function
+
+End Module

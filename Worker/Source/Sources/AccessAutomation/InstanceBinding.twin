@@ -1,0 +1,207 @@
+Module InstanceBinding
+
+    ' ===========================================================================
+    ' Binds to a SPECIFIC Microsoft Access instance, named by the caller.
+    '
+    ' The add-in dispatches this worker and passes its own window handle
+    ' (Application.hWndAccessApp) in the job request. Binding from that handle is
+    ' unambiguous by construction.
+    '
+    ' WHAT MUST NEVER APPEAR HERE: any "get the running Access" call that does not
+    ' name an instance. With two databases open, such a call returns an arbitrary
+    ' one -- measured returning the OLDER of two running instances, not the most
+    ' recent. Every downstream guarantee depends on binding to the intended
+    ' process first: write the scratch module into the right database, watch the
+    ' right windows, invoke in the right session. Bind to the wrong instance and
+    ' all three succeed, against the wrong target, with no error at any step.
+    '
+    ' There is deliberately NO fallback to finding the instance by database path.
+    ' A fallback sounds safer and is not: if the window handle is dead, a path
+    ' lookup can succeed against a DIFFERENT instance that happens to have the
+    ' same database open. When the named instance is gone, failing is correct.
+    '
+    ' The window handle is also what scopes window enumeration to the right
+    ' process, so one identifier drives both the COM channel and the Win32
+    ' channel and they cannot disagree about which instance is meant.
+    ' ===========================================================================
+
+    ' OBJID_NATIVEOM asks a window for the native object model behind it -- for
+    ' Access's main window, the Application object. It is a DWORD; the value below
+    ' is the same bit pattern held in a signed 32-bit integer.
+    Private Const OBJID_NATIVEOM As Long = &HFFFFFFF0
+
+    ' Named locally rather than relying on a built-in, so this module does not
+    ' depend on which type library happens to define a GUID structure.
+    Private Type IIDStruct
+        Data1 As Long
+        Data2 As Integer
+        Data3 As Integer
+        Data4(0 To 7) As Byte
+    End Type
+
+    Private Declare PtrSafe Function AccessibleObjectFromWindow Lib "oleacc" _
+        (ByVal hWnd As LongPtr, _
+         ByVal dwId As Long, _
+         ByRef riid As IIDStruct, _
+         ByRef ppvObject As Object) As Long
+
+    Private Declare PtrSafe Function GetWindowThreadProcessId Lib "user32" _
+        (ByVal hWnd As LongPtr, _
+         ByRef lpdwProcessId As Long) As Long
+
+    Private Declare PtrSafe Function IsWindow Lib "user32" _
+        (ByVal hWnd As LongPtr) As Long
+
+    ' ---------------------------------------------------------------------------
+    ' Bind to the Access instance owning the given window handle.
+    '
+    ' Returns True with outApp set, or False with outError describing why. The
+    ' reason travels back through outError rather than being stashed in a
+    ' module-level "last error": a later caller cannot tell whether such a stored
+    ' reason belongs to its own failure or to somebody else's.
+    ' ---------------------------------------------------------------------------
+    Public Function TryBind(ByVal accessHwnd As LongPtr, _
+                            ByRef outApp As Object, _
+                            ByRef outError As String) As Boolean
+        On Error GoTo Failed
+
+        Set outApp = Nothing
+        outError = ""
+
+        If accessHwnd = 0 Then
+            outError = "no window handle was supplied"
+            Return False
+        End If
+
+        ' Check the window still exists before asking it for anything. An
+        ' instance that has exited leaves a handle that looks plausible.
+        If IsWindow(accessHwnd) = 0 Then
+            outError = "handle " & CStr(accessHwnd) & _
+                       " is not a window; the instance has probably exited"
+            Return False
+        End If
+
+        Dim iid As IIDStruct
+        iid = IID_IDispatch()
+
+        Dim oCandidate As Object
+        Dim lngResult  As Long
+        lngResult = AccessibleObjectFromWindow(accessHwnd, OBJID_NATIVEOM, iid, oCandidate)
+
+        If lngResult <> 0 Then
+            outError = "window " & CStr(accessHwnd) & " returned no object model (hresult 0x" & _
+                       Hex(lngResult) & "); it is probably not a Microsoft Access window"
+            Return False
+        End If
+
+        If oCandidate Is Nothing Then
+            outError = "window " & CStr(accessHwnd) & " reported success but produced no object"
+            Return False
+        End If
+
+        ' Confirm this really is the instance that was asked for before handing
+        ' it back. A wrong instance would work perfectly, on the wrong database.
+        If Not ValidateBoundInstance(oCandidate, accessHwnd, outError) Then
+            Return False
+        End If
+
+        Set outApp = oCandidate
+        Return True
+
+Failed:
+        Set outApp = Nothing
+        outError = "binding to window " & CStr(accessHwnd) & " failed with error " & _
+                   CStr(Err.Number) & ": " & Err.Description
+        Err.Clear   ' see the note in ValidateBoundInstance
+        Return False
+    End Function
+
+    ' The interface identifier for IDispatch, {00020400-0000-0000-C000-000000000046},
+    ' built field by field so this module needs no type library to supply it.
+    Private Function IID_IDispatch() As IIDStruct
+        Dim iid As IIDStruct
+        iid.Data1 = &H20400
+        iid.Data2 = 0
+        iid.Data3 = 0
+        iid.Data4(0) = &HC0
+        iid.Data4(1) = &H0
+        iid.Data4(2) = &H0
+        iid.Data4(3) = &H0
+        iid.Data4(4) = &H0
+        iid.Data4(5) = &H0
+        iid.Data4(6) = &H0
+        iid.Data4(7) = &H46
+        Return iid
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Confirm a bound object really is the instance that was asked for.
+    '
+    ' This is a ROUND TRIP, not a liveness check: the bound object's own
+    ' hWndAccessApp must equal the handle it was obtained from. Merely probing
+    ' that the object responds would be satisfied by the WRONG instance just as
+    ' happily as by the right one.
+    '
+    ' Reading the property is also what detects a dead proxy, which raises rather
+    ' than returning a value.
+    ' ---------------------------------------------------------------------------
+    Public Function ValidateBoundInstance(ByRef app As Object, _
+                                          ByVal expectedHwnd As LongPtr, _
+                                          ByRef outError As String) As Boolean
+        On Error GoTo Failed
+
+        outError = ""
+
+        If app Is Nothing Then
+            outError = "there is no bound object to validate"
+            Return False
+        End If
+
+        ' Reading the property does double duty: it returns the identity to
+        ' compare, and it is what a dead proxy fails on.
+        Dim actualHwnd As LongPtr
+        actualHwnd = app.hWndAccessApp
+
+        If actualHwnd <> expectedHwnd Then
+            ' Name both handles. Without them the reader cannot tell what was
+            ' bound apart from what was asked for.
+            outError = "bound the wrong instance: expected window " & CStr(expectedHwnd) & _
+                       " but the object reports window " & CStr(actualHwnd)
+            Return False
+        End If
+
+        Return True
+
+Failed:
+        outError = "the bound object did not answer (error " & CStr(Err.Number) & ": " & _
+                   Err.Description & "); the instance has probably exited"
+        ' Clear after reading. The reason has been captured into outError, and
+        ' leaving Err populated hands a stale error to the next caller, which
+        ' then reports a failure that was never its own.
+        Err.Clear
+        Return False
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The process that owns a window, or 0 if the handle is not a window.
+    '
+    ' Deriving this from the same handle used for binding is the point of using a
+    ' window handle as the token: window enumeration and COM then agree about
+    ' which process is meant, with no second lookup that could disagree.
+    ' ---------------------------------------------------------------------------
+    Public Function ProcessIdForWindow(ByVal accessHwnd As LongPtr) As Long
+        On Error GoTo Failed
+
+        If accessHwnd = 0 Then Return 0
+        If IsWindow(accessHwnd) = 0 Then Return 0
+
+        Dim lngProcessId As Long
+        GetWindowThreadProcessId(accessHwnd, lngProcessId)
+        Return lngProcessId
+
+Failed:
+        Err.Clear   ' see the note in ValidateBoundInstance
+        Return 0
+    End Function
+
+End Module

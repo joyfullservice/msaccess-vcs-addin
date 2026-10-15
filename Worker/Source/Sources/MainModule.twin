@@ -1,0 +1,950 @@
+Module MainModule
+
+    ' ===========================================================================
+    ' Entry point for the version-control add-in's background worker.
+    '
+    ' Invocation:
+    '   MSAccessVCSWorker_win64.exe --job "<path to request.json>"
+    '
+    ' The worker is a console application: results and diagnostics go to stdout
+    ' as JSON, and the exit code is 0 for success, non-zero for failure, so a
+    ' caller can branch without parsing.
+    ' ===========================================================================
+
+    Private Const EXIT_SUCCESS      As Long = 0
+    Private Const EXIT_FAILURE      As Long = 1
+    Private Const OPERATION_STARTUP As String = "startup"
+    Private Const OPERATION_BINDPROBE As String = "bind_probe"
+    Private Const OPERATION_MODEPROBE As String = "mode_probe"
+    Private Const OPERATION_SCRATCHPROBE As String = "scratch_probe"
+    Private Const OPERATION_RUNPROBE As String = "run_probe"
+    Private Const OPERATION_CLEARBREAK As String = "clear_break"
+    Private Const OPERATION_GUARDPROBE As String = "guard_probe"
+
+    ' Command-line switches, named rather than repeated as literals so a typo in
+    ' one place cannot disagree with another.
+    Private Const SWITCH_JOB                 As String = "--job"
+    Private Const SWITCH_SELFTEST_UNHANDLED  As String = "--selftest-unhandled"
+    Private Const SWITCH_SELFTEST_TRAP       As String = "--selftest-trap"
+    Private Const SWITCH_BINDPROBE           As String = "--bindprobe"
+    Private Const SWITCH_SCRATCHPROBE        As String = "--scratchprobe"
+    Private Const SWITCH_RUNPROBE            As String = "--runprobe"
+    ' The code comes from a FILE, never from the command line.
+    '
+    ' VBA source routinely contains double quotes, and a command line cannot
+    ' carry those through a shell intact -- an earlier version of this switch
+    ' took the code inline and a PowerShell caller silently turned
+    '   MCP_TempFunction = "x"
+    ' into
+    '   MCP_TempFunction =
+    ' which wrote a syntax error into the module and then looked like Access
+    ' refusing to resolve the procedure. The worker's own job protocol already
+    ' passes payloads as files for exactly this reason.
+    Private Const SWITCH_CODEFILE            As String = "--codefile"
+    ' The scratch companion's file, which the probes find and call by.
+    Private Const SWITCH_COMPANION           As String = "--companion"
+    Private Const SWITCH_MODULE              As String = "--module"
+
+    ' The companion's one module. Repeated here rather than shared, because the
+    ' probe must be able to ask for a DIFFERENT name to exercise the not-found
+    ' path.
+    Private Const DEFAULT_SCRATCH_MODULE     As String = "modVcsScratch"
+    Private Const SWITCH_MODEPROBE           As String = "--modeprobe"
+    Private Const SWITCH_CLEARBREAK          As String = "--clearbreak"
+    Private Const SWITCH_FINDPROBE           As String = "--findprobe"
+    Private Const SWITCH_GUARDPROBE          As String = "--guardprobe"
+    Private Const SWITCH_DISMISSPROBE        As String = "--dismissprobe"
+
+    ' A dispatched job's state and its answer, for any consumer.
+    ' Both read files and use Win32 only, so both answer while Access is busy or
+    ' wedged -- which is exactly when they are needed.
+    Private Const SWITCH_COLLECT             As String = "--collect"
+    Private Const SWITCH_ANSWER              As String = "--answer"
+    Private Const SWITCH_FINGERPRINT         As String = "--fingerprint"
+    Private Const SWITCH_CONTROL             As String = "--control"
+
+    ' The double-quote character. Written this way because a literal quote inside
+    ' a quoted string needs doubling, which is easy to miscount.
+    Private Const QUOTE As String = """"
+
+    Private Declare PtrSafe Sub ExitProcess Lib "kernel32" (ByVal uExitCode As Long)
+
+    Public Sub Main()
+        ' Install the process-wide error trap first, before anything else can
+        ' fail. It is the only source of a callstack when an error reaches the
+        ' top of the stack unhandled.
+        ErrorBoundary.InstallGlobalTrap()
+
+        Dim strCommand As String
+        strCommand = Command()
+
+        ' --selftest-unhandled: raise an error with NO handler active, so the
+        ' process-wide trap is the only thing that can catch it.
+        '
+        ' This check sits deliberately ABOVE the "On Error GoTo" below, and the
+        ' placement is the whole point. The trap acts only when no handler is
+        ' waiting for the error; run this probe underneath an active handler and
+        ' the handler catches it, the trap declines to act, and the probe reports
+        ' success while having proved nothing. That mistake was made here once
+        ' already -- do not move this block below the handler.
+        If IsSelfTestUnhandledCommand(strCommand) Then
+            RaiseUnhandledForSelfTest()
+            Exit Sub
+        End If
+
+        On Error GoTo Failed
+
+        ' --selftest-trap: raise an error and catch it LOCALLY, then report what
+        ' the trap observed. This measures whether the trap is consulted for
+        ' errors a handler already deals with -- "no active handler" is only one
+        ' of several states it can be called with. The answer decides whether a
+        ' callstack can be attached to ordinary handled failures, or only to
+        ' unhandled ones.
+        If IsSelfTestTrapCommand(strCommand) Then
+            Console.WriteLine(RunTrapDiagnostic())
+            Exit Sub
+        End If
+
+        ' --bindprobe <hwnd>: bind to the Access instance owning that window and
+        ' report what came back.
+        '
+        ' Kept out of --test deliberately. The unit suite must run with no Access
+        ' present, so anything needing a live instance is a separate command
+        ' driven by a harness that can arrange the instances first.
+        If Len(ParseSwitchValue(strCommand, SWITCH_BINDPROBE)) > 0 Then
+            Console.WriteLine(RunBindProbe(strCommand))
+            Exit Sub
+        End If
+
+        ' --modeprobe <hwnd>: report the VBA execution mode of that instance.
+        ' --clearbreak <hwnd>: issue the VBE Reset, then report the mode again.
+        '
+        ' Both kept out of --test for the same reason as --bindprobe: the unit
+        ' suite must run with no Access present. These exist because the only
+        ' honest test of a COM channel is a live one -- a fake proves the
+        ' caller's logic, never that VBProject.Mode answers what we think.
+        If Len(ParseSwitchValue(strCommand, SWITCH_MODEPROBE)) > 0 Then
+            Console.WriteLine(RunModeProbe(strCommand))
+            Exit Sub
+        End If
+
+        If Len(ParseSwitchValue(strCommand, SWITCH_CLEARBREAK)) > 0 Then
+            Console.WriteLine(RunClearBreak(strCommand))
+            Exit Sub
+        End If
+
+        ' --scratchprobe <hwnd>: resolve the add-in's project and its scratch
+        ' module in that instance, and report what was found.
+        '
+        ' Kept out of --test for the same reason as the probes above, and it
+        ' exists for a sharper one: the unit suite drives ScratchModule against
+        ' doubles, so it proves the logic and nothing about the VBIDE. A harness
+        ' can compare what this reports against what it independently observes
+        ' through the same Access instance -- which is the only way to catch this
+        ' code agreeing with its own fakes while disagreeing with Access.
+        If Len(ParseSwitchValue(strCommand, SWITCH_SCRATCHPROBE)) > 0 Then
+            Console.WriteLine(RunScratchProbe(strCommand))
+            Exit Sub
+        End If
+
+        ' --runprobe <hwnd> --companion "<path>" --codefile "<path>" [--module <name>]
+        '
+        ' The whole chain against a live instance: find the module, write the
+        ' payload into it, reach the canary, invoke it, report what came back.
+        '
+        ' DELIBERATELY SEPARATE FROM --scratchprobe, which only reads. This one
+        ' MODIFIES the companion's payload procedure, so it must never be
+        ' something a caller reaches by accident while looking at state. The
+        ' caller works on a copy of the companion it owns.
+        If Len(ParseSwitchValue(strCommand, SWITCH_RUNPROBE)) > 0 Then
+            Console.WriteLine(RunRunProbe(strCommand))
+            Exit Sub
+        End If
+
+        ' --collect <job id | result path>: the job's state -- done (with its
+        ' result), running, wedged (with the dialog's report), died, never_launched.
+        If Len(ParseSwitchValue(strCommand, SWITCH_COLLECT)) > 0 Then
+            Console.WriteLine(JobStatus.Collect(ParseSwitchValue(strCommand, SWITCH_COLLECT)))
+            Exit Sub
+        End If
+
+        ' --answer <job id | result path> --fingerprint <fp> [--control <id>]: press a
+        ' control on the job's dialog -- the named one, or the catalogued default --
+        ' only if the dialog on screen is still the one the fingerprint describes.
+        If Len(ParseSwitchValue(strCommand, SWITCH_ANSWER)) > 0 Then
+            Console.WriteLine(JobStatus.Answer(ParseSwitchValue(strCommand, SWITCH_ANSWER), _
+                ParseSwitchValue(strCommand, SWITCH_FINGERPRINT), _
+                CLng(Val(ParseSwitchValue(strCommand, SWITCH_CONTROL)))))
+            Exit Sub
+        End If
+
+        ' --findprobe <pid>: report what dialog, if any, that process owns.
+        '
+        ' Exists so PID scoping can be tested across two REAL processes. The
+        ' unit suite can only prove the negative -- that a made-up process id
+        ' finds nothing -- and the property that matters is that a dialog
+        ' belonging to a different real process is excluded while the target's
+        ' own is found. Win32 only, so it answers even against a busy instance.
+        If Len(ParseSwitchValue(strCommand, SWITCH_FINDPROBE)) > 0 Then
+            Console.WriteLine(WindowProbe.FindDialogForProcess( _
+                CLng(Val(ParseSwitchValue(strCommand, SWITCH_FINDPROBE)))))
+            Exit Sub
+        End If
+
+        ' --guardprobe <hwnd>: arm the watchdog against that instance, start the
+        ' REAL observer thread, block this thread for a few seconds, then report
+        ' what the observer did while we were blocked.
+        '
+        ' This is the only thing that exercises the thread at all. Every unit
+        ' test drives ObserveOnce directly on the main thread, because there is
+        ' no blocked caller to arrange inside a test and no way to step a thread
+        ' that only runs during a hang. Here the block is real: raise a dialog in
+        ' the target while this sleeps, and the observer must dismiss it without
+        ' this thread doing anything.
+        If Len(ParseSwitchValue(strCommand, SWITCH_GUARDPROBE)) > 0 Then
+            Console.WriteLine(RunGuardProbe(strCommand))
+            Exit Sub
+        End If
+
+        ' --dismissprobe <pid>: find that process's dialog and dismiss it FROM
+        ' THIS THREAD, using exactly the same code path the observer uses.
+        '
+        ' A control experiment. When a dismissal fails on the observer thread
+        ' there are two candidate causes -- the activation mechanism itself, or
+        ' the fact that it ran on a CreateThread worker rather than a normal
+        ' main thread -- and they call for completely different fixes. This runs
+        ' the identical call from the main thread, so whichever result it gives
+        ' eliminates one of them.
+        If Len(ParseSwitchValue(strCommand, SWITCH_DISMISSPROBE)) > 0 Then
+            Console.WriteLine(RunDismissProbe(strCommand))
+            Exit Sub
+        End If
+
+        ' --selftest-unhandled: deliberately raise an error with no handler, so
+        ' the process-wide trap can be verified from outside.
+        '
+        ' This cannot be checked by a unit test. The trap only fires for an error
+        ' no handler was waiting for, so a test with an active "On Error"
+        ' suppresses the very thing it means to observe, and a test without one
+        ' does not survive to assert. The trap also ends the process, so the
+        ' observation has to be made by whatever launched it: expect a failure
+        ' envelope on stdout whose message contains a callstack, and a non-zero
+        ' exit code.
+        If IsSelfTestUnhandledCommand(strCommand) Then
+            RaiseUnhandledForSelfTest()
+            Exit Sub
+        End If
+
+        Dim strJobPath As String
+        strJobPath = ParseJobPath(strCommand)
+
+        If Len(strJobPath) = 0 Then
+            ' No recognised command. Report it as data and name what was received,
+            ' so a caller that mistyped can see what actually arrived.
+            Console.WriteLine(ErrorBoundary.Failure(OPERATION_STARTUP, 0, _
+                "no recognised command; expected --job <path> or --test, received: " & strCommand))
+            ExitProcess(EXIT_FAILURE)
+            Exit Sub
+        End If
+
+        ' RECORD THE TRANSITIONS, so a worker that dies partway leaves evidence.
+        '
+        ' Workers were observed writing their .started marker and then vanishing
+        ' without publishing: the caller waited out its whole timeout for an answer
+        ' that no longer existed, and nothing on disk said why. Everything this
+        ' process reports goes to stdout, and a DISPATCHED job has nobody reading
+        ' stdout by the time there is anything to say -- so the death was silent.
+        ' These notes go to a file instead. The result path is read from the request
+        ' here so a failure inside dispatch is still attributable to a job.
+        Dim strLogTarget As String
+        strLogTarget = ResultPathFromJobFile(strJobPath)
+        ExitLog.Note(strLogTarget, "start", "command=" & strCommand)
+
+        Dim strJobResult As String
+        strJobResult = CommandDispatch.DispatchJobFile(strJobPath)
+
+        ' The work is DONE at this point but not yet delivered. A job whose last
+        ' logged stage is this one died in the gap between doing and delivering,
+        ' which is precisely the failure under investigation.
+        ExitLog.Note(strLogTarget, "dispatched", "result_len=" & CStr(Len(strJobResult)))
+
+        ' Always print the result: stdout is what a person running the worker by
+        ' hand reads, and what every probe in this project reads.
+        Console.WriteLine(strJobResult)
+
+        ' AND publish it, when the request asked for a file.
+        '
+        ' Printing alone is not delivery. A caller that dispatched this job and
+        ' returned -- which the add-in must do, because waiting would hold a VBA
+        ' frame on the stack while the scratch module is edited, and that resets
+        ' project state -- has no stdout to read by the time the answer exists.
+        ' The result has to outlive this process, which is what the transport is
+        ' for. A job whose request names no result_file still just prints.
+        PublishJobResult(strJobPath, strJobResult)
+
+        ' Reaching here means the result is on disk and this process is about to
+        ' end normally. A job with this line completed; a job without it did not.
+        ExitLog.Note(strLogTarget, "published", "")
+
+        Exit Sub
+
+Failed:
+        ' Last resort. Ending the process is correct HERE -- it is the worker's
+        ' own process. The companion in-process library must never do this,
+        ' because there it would terminate Microsoft Access.
+        '
+        ' Logged BEFORE the console write and before exiting: this is the path a
+        ' silently dying worker most plausibly takes, and stdout is exactly what
+        ' nobody is reading when it does.
+        ExitLog.Note(strLogTarget, "fatal", "err=" & CStr(Err.Number) & " " & Err.Description)
+        Console.WriteLine(ErrorBoundary.Failure(OPERATION_STARTUP, Err.Number, Err.Description))
+        ExitProcess(EXIT_FAILURE)
+    End Sub
+
+    ' True when the command line asks for the deliberate-unhandled-error probe.
+    Public Function IsSelfTestUnhandledCommand(ByVal commandLine As String) As Boolean
+        On Error GoTo Failed
+        Return Trim(commandLine) = SWITCH_SELFTEST_UNHANDLED
+Failed:
+        Return False
+    End Function
+
+    ' True when the command line asks for the trap-state diagnostic.
+    Public Function IsSelfTestTrapCommand(ByVal commandLine As String) As Boolean
+        On Error GoTo Failed
+        Return Trim(commandLine) = SWITCH_SELFTEST_TRAP
+Failed:
+        Return False
+    End Function
+
+    ' Raises an error with no handler anywhere above it, so the process-wide trap
+    ' is the only thing that can catch it. Deliberately carries no error handler
+    ' of its own -- one here would defeat the purpose.
+    Private Sub RaiseUnhandledForSelfTest()
+        Err.Raise 5, "MainModule.RaiseUnhandledForSelfTest", _
+            "deliberate unhandled error for trap verification"
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' Raise an error, catch it locally, and report what the trap saw.
+    '
+    ' The trap is called with a state describing what is waiting for the error;
+    ' "no active handler" is only one of those states. If it is also called when
+    ' a handler IS active, then a callstack is available for ordinary handled
+    ' failures too -- not just for the unhandled ones that end the process. This
+    ' reports the raw numbers rather than asserting, because the expected answer
+    ' is not known in advance and a guess dressed as an assertion would be worse
+    ' than a measurement.
+    ' ---------------------------------------------------------------------------
+    Private Function RunTrapDiagnostic() As String
+        On Error GoTo Failed
+
+        ErrorBoundary.ResetTrapDiagnostics()
+        RaiseAndHandleLocally()
+
+        Return "{""trap_entries"":" & CStr(ErrorBoundary.TrapEntryCount()) & "," & _
+               """last_state"":" & CStr(ErrorBoundary.LastTrapState()) & "," & _
+               """callstack"":" & JsonHelpers.JsonString(ErrorBoundary.LastTrapCallstack()) & "}"
+
+Failed:
+        Return ErrorBoundary.Failure("trap_diagnostic", Err.Number, Err.Description)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Bind to the Access instance owning a given window and report what came
+    ' back: the handle it round-trips, its process, and the database it has open.
+    '
+    ' Those three facts are what a caller needs to prove the binding hit the
+    ' intended instance rather than merely *an* instance. With two sessions
+    ' running, the wrong one answers just as readily as the right one.
+    ' ---------------------------------------------------------------------------
+    ' Report the VBA execution mode of the instance owning that window, plus the
+    ' VBE caption -- which is recorded for a human to read and is deliberately
+    ' not consulted by anything.
+    Private Declare PtrSafe Sub SleepMain Lib "kernel32" Alias "Sleep" (ByVal dwMilliseconds As Long)
+
+    ' How long the main thread stays blocked. Long enough for a person to raise
+    ' a dialog in the target instance after starting the probe.
+    Private Const GUARDPROBE_BLOCK_MS As Long = 12000
+
+    ' Dismiss a dialog from THIS thread, reporting each step separately so a
+    ' failure can be attributed rather than guessed at.
+    Private Function RunDismissProbe(ByVal commandLine As String) As String
+        On Error GoTo Failed
+
+        Dim lngPid As Long
+        lngPid = CLng(Val(ParseSwitchValue(commandLine, SWITCH_DISMISSPROBE)))
+
+        Dim strFound As String
+        strFound = WindowProbe.FindDialogForProcess(lngPid)
+
+        If Not JsonHelpers.ParseBool(strFound, "dialog_found") Then
+            Return ErrorBoundary.Failure(OPERATION_GUARDPROBE, 0, _
+                "no dialog found for pid " & CStr(lngPid))
+        End If
+
+        Dim strKind As String
+        strKind = DialogPolicy.ClassifyDialog(JsonHelpers.ParseRawValue(strFound, "control_ids"))
+
+        Dim lngControl As Long
+        lngControl = DialogPolicy.ControlToActivate(strKind)
+
+        Dim hDialog As LongPtr
+        hDialog = CLngPtr(Val(JsonHelpers.ParseString(strFound, "hwnd")))
+
+        Dim strResult As String
+        strResult = WindowProbe.ActivateControl(hDialog, lngControl, 2000)
+
+        Return ErrorBoundary.Success(OPERATION_GUARDPROBE, _
+            JsonHelpers.JsonPair("ran_on", JsonHelpers.JsonString("main_thread")) & "," & _
+            JsonHelpers.JsonPair("dialog_kind", JsonHelpers.JsonString(strKind)) & "," & _
+            JsonHelpers.JsonPair("control_chosen", JsonHelpers.JsonLong(lngControl)) & "," & _
+            JsonHelpers.JsonPair("delivered", JsonHelpers.JsonBool(JsonHelpers.ParseBool(strResult, "delivered"))) & "," & _
+            JsonHelpers.JsonPair("closed", JsonHelpers.JsonBool(JsonHelpers.ParseBool(strResult, "closed"))) & "," & _
+            JsonHelpers.JsonPair("send_ms", JsonHelpers.JsonLong(JsonHelpers.ParseLong(strResult, "send_ms"))) & "," & _
+            JsonHelpers.JsonPair("total_ms", JsonHelpers.JsonLong(JsonHelpers.ParseLong(strResult, "total_ms"))) & "," & _
+            JsonHelpers.JsonPair("activation_reason", JsonHelpers.JsonString(JsonHelpers.ParseString(strResult, "reason"))))
+
+    Failed:
+        Return ErrorBoundary.Failure(OPERATION_GUARDPROBE, Err.Number, Err.Description)
+    End Function
+
+    ' Publish a finished job's result to the file its request named, so it
+    ' outlives this process for a caller that dispatched and returned.
+    '
+    ' The request is re-read rather than having the path threaded back out of the
+    ' dispatcher. That keeps the dispatcher's contract unchanged -- it answers
+    ' with a result, not with delivery instructions -- and the request file is
+    ' still on disk and cheap to read. A request naming no result_file is not an
+    ' error: it means the caller wanted stdout, which is how every probe and
+    ' every hand-run of this worker behaves.
+    ' ---------------------------------------------------------------------------
+    ' The result path a job file names, read WITHOUT running the job.
+    '
+    ' Needed before dispatch so a worker that dies INSIDE dispatch can still be
+    ' attributed to the job it was running. PublishJobResult reads the same field
+    ' afterwards for its own purposes; this is deliberately a separate, read-only
+    ' look rather than a value threaded through, because it has to work even when
+    ' everything after it fails.
+    '
+    ' Returns an empty string for anything unreadable, which the logger treats as
+    ' 'no destination' rather than an error -- a job naming no result_file is a job
+    ' nobody is polling for.
+    ' ---------------------------------------------------------------------------
+    Private Function ResultPathFromJobFile(ByVal jobPath As String) As String
+        On Error GoTo Failed
+
+        If Not JobHelpers.FileIsPresent(jobPath) Then Return ""
+
+        Dim strRequest As String
+        strRequest = JobHelpers.ReadAllText(jobPath)
+        If Len(strRequest) = 0 Then Return ""
+
+        Return JsonHelpers.ParseString(strRequest, "result_file")
+
+    Failed:
+        Err.Clear
+        Return ""
+    End Function
+
+    Private Sub PublishJobResult(ByVal jobPath As String, ByVal resultJson As String)
+        On Error GoTo Failed
+
+        ' JobHelpers.ReadAllText is used rather than a local reader: it opens with
+        ' the same charset the transport writes with, so the request and the
+        ' result are read and written through one convention rather than two.
+        If Not JobHelpers.FileIsPresent(jobPath) Then Exit Sub
+
+        Dim strRequest As String
+        strRequest = JobHelpers.ReadAllText(jobPath)
+        If Len(strRequest) = 0 Then Exit Sub
+
+        Dim strResultPath As String
+        strResultPath = JsonHelpers.ParseString(strRequest, "result_file")
+        If Len(strResultPath) = 0 Then Exit Sub
+
+        ' Publish REQUIRES an event name and refuses without one -- it returns a
+        ' failure envelope and writes nothing. A caller that only polls for the
+        ' file still needs a name supplied, so one is derived from the result
+        ' path when the request does not carry its own. The name has to be unique
+        ' per job for the same reason the transport insists on it: a shared name
+        ' leaves an event signalled from a previous run, and the next waiter
+        ' returns instantly with somebody else's answer.
+        Dim strEventName As String
+        strEventName = JsonHelpers.ParseString(strRequest, "event_name")
+        If Len(strEventName) = 0 Then
+            strEventName = "Local\MSAccessVCSJob_" & _
+                Mid(strResultPath, InStrRev(strResultPath, "\") + 1)
+        End If
+
+        Dim oTransport As IResultTransport
+        Set oTransport = New NamedEventTransport
+
+        ' The publish result is CHECKED, not discarded. A silent failure here is
+        ' how a job that ran perfectly well reports nothing at all to a caller
+        ' that dispatched and returned.
+        Dim strPublished As String
+        strPublished = oTransport.Publish(strResultPath, strEventName, resultJson)
+
+        If Not JsonHelpers.ParseBool(strPublished, "success") Then
+            ' To the log as well as the console. A publish failure is the exact
+            ' shape of the defect being hunted -- the job ran, the answer existed,
+            ' and the caller never saw it -- and reporting it only to stdout is why
+            ' it left no trace the first three times.
+            ExitLog.Note(strResultPath, "publish-failed", _
+                JsonHelpers.ParseString(strPublished, "error_message"))
+            Console.WriteLine(ErrorBoundary.Failure(OPERATION_STARTUP, 0, _
+                "the job ran but its result could not be published: " & _
+                JsonHelpers.ParseString(strPublished, "error_message")))
+        End If
+
+        Exit Sub
+
+Failed:
+        ' A failure to publish must not change the exit path of the job itself.
+        ' The result was already printed; losing the file is worth reporting and
+        ' not worth crashing over.
+        Console.WriteLine(ErrorBoundary.Failure(OPERATION_STARTUP, Err.Number, _
+            "the job ran but its result could not be published: " & Err.Description))
+    End Sub
+
+    Private Function RunGuardProbe(ByVal commandLine As String) As String
+        On Error GoTo Failed
+
+        Dim strHandle As String
+        strHandle = ParseSwitchValue(commandLine, SWITCH_GUARDPROBE)
+        If Len(strHandle) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_GUARDPROBE, 0, _
+                "no window handle supplied; expected --guardprobe <hwnd>")
+        End If
+
+        Dim strReason As String
+        If Not WatchdogGuard.Arm(CLngPtr(Val(strHandle)), strReason) Then
+            Return ErrorBoundary.Failure(OPERATION_GUARDPROBE, 0, strReason)
+        End If
+
+        Dim hThread As LongPtr
+        hThread = WatchdogGuard.StartObserver()
+
+        If hThread = 0 Then
+            WatchdogGuard.Disarm()
+            Return ErrorBoundary.Failure(OPERATION_GUARDPROBE, 0, _
+                "the observer thread did not start")
+        End If
+
+        ' THE BLOCK. This thread does nothing at all from here until the sleep
+        ' ends -- no polling, no pumping, no dismissing. Anything the result
+        ' reports below was done by the observer thread while this one was
+        ' unavailable, which is the entire property being demonstrated.
+        SleepMain(GUARDPROBE_BLOCK_MS)
+
+        ' Stop and JOIN before reading the record, so what is reported cannot be
+        ' a half-written observation from a thread still running.
+        Dim blnStopped As Boolean
+        blnStopped = WatchdogGuard.StopObserver(hThread, 5000)
+
+        Dim strEnvelope As String
+        strEnvelope = ErrorBoundary.Success(OPERATION_GUARDPROBE, _
+            JsonHelpers.JsonPair("thread_started", JsonHelpers.JsonBool(True)) & "," & _
+            JsonHelpers.JsonPair("thread_stopped_cleanly", JsonHelpers.JsonBool(blnStopped)) & "," & _
+            JsonHelpers.JsonPair("outcome", JsonHelpers.JsonString(WatchdogGuard.Outcome())) & "," & _
+            JsonHelpers.JsonPair("observed_count", JsonHelpers.JsonLong(WatchdogGuard.ObservedCount())) & "," & _
+            JsonHelpers.JsonPair("dismissed_count", JsonHelpers.JsonLong(WatchdogGuard.DismissedCount())) & "," & _
+            """observations"":" & WatchdogGuard.ObservationsJson() & "," & _
+            """window_dump"":" & WatchdogGuard.LastDumpJson())
+
+        WatchdogGuard.Disarm()
+        Return strEnvelope
+
+    Failed:
+        WatchdogGuard.Disarm()
+        Return ErrorBoundary.Failure(OPERATION_GUARDPROBE, Err.Number, Err.Description)
+    End Function
+
+    ' --scratchprobe <hwnd> --companion "<path>" [--module <name>]
+    '
+    ' Runs the real ScratchModule against a live instance and reports what it
+    ' found in the scratch companion. The point is comparison: a harness observes
+    ' the same instance independently and checks the two answers agree. The unit
+    ' suite can only show this code is consistent with its own doubles.
+    '
+    ' Reports rather than asserts. Deciding what the answers SHOULD be is the
+    ' harness's job -- this end must not also be the judge of its own output.
+    Private Function RunScratchProbe(ByVal commandLine As String) As String
+        On Error GoTo Failed
+
+        Dim oApp     As Object
+        Dim strError As String
+        If Not BindFromSwitch(commandLine, SWITCH_SCRATCHPROBE, oApp, strError) Then
+            Return ErrorBoundary.Failure(OPERATION_SCRATCHPROBE, 0, strError)
+        End If
+
+        Dim strCompanion As String
+        strCompanion = ParseSwitchValue(commandLine, SWITCH_COMPANION)
+        If Len(strCompanion) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_SCRATCHPROBE, 0, _
+                "no companion path supplied; expected " & SWITCH_COMPANION & " ""<path>""")
+        End If
+
+        Dim strModule As String
+        strModule = ParseSwitchValue(commandLine, SWITCH_MODULE)
+        If Len(strModule) = 0 Then strModule = DEFAULT_SCRATCH_MODULE
+
+        Dim finder As ScratchModule
+        Set finder = New ScratchModule
+
+        ' "Which project" and "which module" fail for different reasons, so
+        ' each is reported on its own.
+        Dim oProj As Object
+        Set oProj = finder.FindProjectByFile(oApp.VBE, strCompanion)
+
+        Dim strProjFile As String
+        Dim lngComponents As Long
+        lngComponents = -1
+        If Not (oProj Is Nothing) Then
+            On Error Resume Next
+            strProjFile = oProj.FileName
+            lngComponents = oProj.VBComponents.Count
+            Err.Clear
+            On Error GoTo Failed
+        End If
+
+        Dim oComp As Object
+        Set oComp = finder.FindScratch(oApp.VBE, strCompanion, strModule)
+
+        ' The line readings the write depends on, reported raw: WritePayload
+        ' replaces from ProcBodyLine to ProcStartLine + ProcCountLines - 1, which
+        ' is right only if ProcCountLines counts from ProcStartLine. That is a
+        ' property of the VBIDE no double can establish.
+        Dim lngLines     As Long
+        Dim lngBodyLine  As Long
+        Dim lngStartLine As Long
+        Dim lngProcLines As Long
+        lngLines = -1
+        lngBodyLine = -1
+        lngStartLine = -1
+        lngProcLines = -1
+        If Not (oComp Is Nothing) Then
+            On Error Resume Next
+            lngLines = oComp.CodeModule.CountOfLines
+            lngBodyLine = oComp.CodeModule.ProcBodyLine(PayloadWriter.COMPANION_PROC_NAME, PayloadWriter.VBEXT_PK_PROC)
+            lngStartLine = oComp.CodeModule.ProcStartLine(PayloadWriter.COMPANION_PROC_NAME, PayloadWriter.VBEXT_PK_PROC)
+            lngProcLines = oComp.CodeModule.ProcCountLines(PayloadWriter.COMPANION_PROC_NAME, PayloadWriter.VBEXT_PK_PROC)
+            Err.Clear
+            On Error GoTo Failed
+        End If
+
+        Return ErrorBoundary.Success(OPERATION_SCRATCHPROBE, _
+            JsonHelpers.JsonPair("project_found", JsonHelpers.JsonBool(Not (oProj Is Nothing))) & "," & _
+            JsonHelpers.JsonPair("project_file", JsonHelpers.JsonString(strProjFile)) & "," & _
+            JsonHelpers.JsonPair("components", JsonHelpers.JsonLong(lngComponents)) & "," & _
+            JsonHelpers.JsonPair("module_found", JsonHelpers.JsonBool(Not (oComp Is Nothing))) & "," & _
+            JsonHelpers.JsonPair("module_lines", JsonHelpers.JsonLong(lngLines)) & "," & _
+            JsonHelpers.JsonPair("proc_body_line", JsonHelpers.JsonLong(lngBodyLine)) & "," & _
+            JsonHelpers.JsonPair("proc_start_line", JsonHelpers.JsonLong(lngStartLine)) & "," & _
+            JsonHelpers.JsonPair("proc_count_lines", JsonHelpers.JsonLong(lngProcLines)) & "," & _
+            JsonHelpers.JsonPair("last_error", JsonHelpers.JsonString(finder.LastError)))
+
+Failed:
+        Return ErrorBoundary.Failure(OPERATION_SCRATCHPROBE, Err.Number, Err.Description)
+    End Function
+
+
+    ' --runprobe <hwnd> --companion "<path>" --codefile "<path>" [--module <name>]
+    '
+    ' Runs the whole chain on the scratch companion against a live instance and
+    ' reports each step separately: find, write, reach, invoke. The steps fail for
+    ' unrelated reasons, and a caller that cannot tell "the module was not found"
+    ' from "the payload raised" has to guess. Binding the companion to the host
+    ' (the reference) is the caller's: the probe that drives this does it.
+    Private Function RunRunProbe(ByVal commandLine As String) As String
+        On Error GoTo Failed
+
+        Dim oApp     As Object
+        Dim strError As String
+        If Not BindFromSwitch(commandLine, SWITCH_RUNPROBE, oApp, strError) Then
+            Return ErrorBoundary.Failure(OPERATION_RUNPROBE, 0, strError)
+        End If
+
+        Dim strCompanion As String
+        strCompanion = ParseSwitchValue(commandLine, SWITCH_COMPANION)
+        If Len(strCompanion) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_RUNPROBE, 0, _
+                "no companion path supplied; expected " & SWITCH_COMPANION & " ""<path>""")
+        End If
+
+        Dim strCodeFile As String
+        strCodeFile = ParseSwitchValue(commandLine, SWITCH_CODEFILE)
+        If Len(strCodeFile) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_RUNPROBE, 0, _
+                "no code file supplied; expected " & SWITCH_CODEFILE & " ""<path>""")
+        End If
+
+        Dim strCode As String
+        strCode = JobHelpers.ReadAllText(strCodeFile)
+        If Len(strCode) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_RUNPROBE, 0, _
+                "the code file was empty or could not be read: " & strCodeFile)
+        End If
+
+        Dim strModule As String
+        strModule = ParseSwitchValue(commandLine, SWITCH_MODULE)
+        If Len(strModule) = 0 Then strModule = DEFAULT_SCRATCH_MODULE
+
+        ' Step 1 -- find. Never created: a missing companion or module is an
+        ' install problem, reported.
+        Dim finder As ScratchModule
+        Set finder = New ScratchModule
+        Dim oComp As Object
+        Set oComp = finder.FindScratch(oApp.VBE, strCompanion, strModule)
+        If oComp Is Nothing Then
+            Return ErrorBoundary.Failure(OPERATION_RUNPROBE, 0, finder.LastError)
+        End If
+
+        ' The file the VBE reports for the project found is the one to qualify
+        ' calls with -- not the caller's spelling of it.
+        Dim strProjFile As String
+        On Error Resume Next
+        strProjFile = finder.FindProjectByFile(oApp.VBE, strCompanion).FileName
+        Err.Clear
+        On Error GoTo Failed
+
+        ' Step 2 -- write (break mode cleared first).
+        Dim strWrite As String
+        strWrite = PayloadWriter.WritePayload(oApp, oComp, strCode)
+        If InStr(strWrite, """success"":true") = 0 Then
+            Return ErrorBoundary.Success(OPERATION_RUNPROBE, _
+                JsonHelpers.JsonPair("wrote", JsonHelpers.JsonBool(False)) & "," & _
+                JsonHelpers.JsonPair("code_received", JsonHelpers.JsonString(strCode)) & "," & _
+                JsonHelpers.JsonPair("write_result", strWrite))
+        End If
+
+        ' Step 3 -- reach: the canary, before anything with side effects.
+        Dim strReachReason As String
+        Dim blnReachable As Boolean
+        blnReachable = ScratchInvoker.CanReachCompanion(oApp, strProjFile, strReachReason)
+
+        ' Step 4 -- invoke.
+        Dim strInvoke As String
+        If blnReachable Then strInvoke = ScratchInvoker.InvokeCompanion(oApp, strProjFile)
+
+        Return ErrorBoundary.Success(OPERATION_RUNPROBE, _
+            JsonHelpers.JsonPair("wrote", JsonHelpers.JsonBool(True)) & "," & _
+            JsonHelpers.JsonPair("code_received", JsonHelpers.JsonString(strCode)) & "," & _
+            JsonHelpers.JsonPair("project_file", JsonHelpers.JsonString(strProjFile)) & "," & _
+            JsonHelpers.JsonPair("reachable", JsonHelpers.JsonBool(blnReachable)) & "," & _
+            JsonHelpers.JsonPair("reach_reason", JsonHelpers.JsonString(strReachReason)) & "," & _
+            JsonHelpers.JsonPair("invoke_result", IIf(Len(strInvoke) = 0, JsonHelpers.JsonNull(), strInvoke)))
+
+Failed:
+        Return ErrorBoundary.Failure(OPERATION_RUNPROBE, Err.Number, Err.Description)
+    End Function
+
+
+    Private Function RunModeProbe(ByVal commandLine As String) As String
+        On Error GoTo Failed
+
+        Dim oApp     As Object
+        Dim strError As String
+        If Not BindFromSwitch(commandLine, SWITCH_MODEPROBE, oApp, strError) Then
+            Return ErrorBoundary.Failure(OPERATION_MODEPROBE, 0, strError)
+        End If
+
+        Dim lngMode   As Long
+        Dim strReason As String
+        If Not VbeMode.TryReadMode(oApp, lngMode, strReason) Then
+            Return ErrorBoundary.Failure(OPERATION_MODEPROBE, 0, strReason)
+        End If
+
+        Return ErrorBoundary.Success(OPERATION_MODEPROBE, _
+            JsonHelpers.JsonPair("mode", JsonHelpers.JsonLong(lngMode)) & "," & _
+            JsonHelpers.JsonPair("needs_recovery", JsonHelpers.JsonBool(VbeMode.ModeNeedsRecovery(lngMode))) & "," & _
+            JsonHelpers.JsonPair("vbe_caption", JsonHelpers.JsonString(VbeMode.CaptionForDiagnostics(oApp))))
+
+Failed:
+        Return ErrorBoundary.Failure(OPERATION_MODEPROBE, Err.Number, Err.Description)
+    End Function
+
+    ' Issue the VBE Reset, then read the mode BACK and report both.
+    '
+    ' Reporting the mode afterwards is the point of the command, not a
+    ' convenience: "the Reset was issued" and "the project is no longer
+    ' suspended" are different claims, and only the second one matters to a
+    ' caller. Anything that reported only the first would be believed.
+    Private Function RunClearBreak(ByVal commandLine As String) As String
+        On Error GoTo Failed
+
+        Dim oApp     As Object
+        Dim strError As String
+        If Not BindFromSwitch(commandLine, SWITCH_CLEARBREAK, oApp, strError) Then
+            Return ErrorBoundary.Failure(OPERATION_CLEARBREAK, 0, strError)
+        End If
+
+        Dim lngBefore   As Long
+        Dim strReadFail As String
+        VbeMode.TryReadMode(oApp, lngBefore, strReadFail)
+
+        Dim strClearReason As String
+        Dim blnIssued      As Boolean
+        blnIssued = VbeMode.TryClearBreakMode(oApp, strClearReason)
+
+        Dim lngAfter As Long
+        VbeMode.TryReadMode(oApp, lngAfter, strReadFail)
+
+        Return ErrorBoundary.Success(OPERATION_CLEARBREAK, _
+            JsonHelpers.JsonPair("reset_issued", JsonHelpers.JsonBool(blnIssued)) & "," & _
+            JsonHelpers.JsonPair("issue_error", JsonHelpers.JsonString(strClearReason)) & "," & _
+            JsonHelpers.JsonPair("mode_before", JsonHelpers.JsonLong(lngBefore)) & "," & _
+            JsonHelpers.JsonPair("mode_after", JsonHelpers.JsonLong(lngAfter)) & "," & _
+            JsonHelpers.JsonPair("still_needs_recovery", JsonHelpers.JsonBool(VbeMode.ModeNeedsRecovery(lngAfter))))
+
+Failed:
+        Return ErrorBoundary.Failure(OPERATION_CLEARBREAK, Err.Number, Err.Description)
+    End Function
+
+    ' Shared by both probes above: pull the handle off the switch and bind.
+    Private Function BindFromSwitch(ByVal commandLine As String, _
+                                    ByVal switchName As String, _
+                                    ByRef outApp As Object, _
+                                    ByRef outError As String) As Boolean
+        Dim strHandle As String
+        strHandle = ParseSwitchValue(commandLine, switchName)
+        If Len(strHandle) = 0 Then
+            outError = "no window handle supplied; expected " & switchName & " <hwnd>"
+            Return False
+        End If
+
+        Return InstanceBinding.TryBind(CLngPtr(Val(strHandle)), outApp, outError)
+    End Function
+
+    Private Function RunBindProbe(ByVal commandLine As String) As String
+        On Error GoTo Failed
+
+        Dim strHandle As String
+        strHandle = ParseSwitchValue(commandLine, SWITCH_BINDPROBE)
+        If Len(strHandle) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_BINDPROBE, 0, _
+                "no window handle supplied; expected --bindprobe <hwnd>")
+        End If
+
+        Dim hAccess As LongPtr
+        hAccess = CLngPtr(Val(strHandle))
+
+        Dim oApp     As Object
+        Dim strError As String
+        If Not InstanceBinding.TryBind(hAccess, oApp, strError) Then
+            Return ErrorBoundary.Failure(OPERATION_BINDPROBE, 0, strError)
+        End If
+
+        ' Handles are reported as strings rather than numbers: a 64-bit handle
+        ' does not reliably fit the JSON integer helper.
+        Return ErrorBoundary.Success(OPERATION_BINDPROBE, _
+            JsonHelpers.JsonPair("requested_hwnd", JsonHelpers.JsonString(CStr(hAccess))) & "," & _
+            JsonHelpers.JsonPair("roundtrip_hwnd", JsonHelpers.JsonString(CStr(RoundTripHandle(oApp)))) & "," & _
+            JsonHelpers.JsonPair("pid", JsonHelpers.JsonLong(InstanceBinding.ProcessIdForWindow(hAccess))) & "," & _
+            JsonHelpers.JsonPair("current_db", JsonHelpers.JsonString(CurrentDatabasePath(oApp))))
+
+Failed:
+        Return ErrorBoundary.Failure(OPERATION_BINDPROBE, Err.Number, Err.Description)
+    End Function
+
+    Private Function RoundTripHandle(ByRef app As Object) As LongPtr
+        On Error Resume Next
+        Dim h As LongPtr
+        h = app.hWndAccessApp
+        If Err.Number <> 0 Then
+            Err.Clear
+            Return 0
+        End If
+        Return h
+    End Function
+
+    ' The database this instance has open, or "" if it cannot be read. Reported
+    ' so a caller with two sessions can confirm each token reached a different
+    ' one -- matching handles alone would not prove that.
+    Private Function CurrentDatabasePath(ByRef app As Object) As String
+        On Error Resume Next
+        Dim strPath As String
+        strPath = app.CurrentProject.FullName
+        If Err.Number <> 0 Then
+            Err.Clear
+            Return ""
+        End If
+        Return strPath
+    End Function
+
+    ' Raises and catches in the same frame, so the error is definitely handled.
+    Private Sub RaiseAndHandleLocally()
+        On Error GoTo Caught
+        Err.Raise 5, "MainModule.RaiseAndHandleLocally", _
+            "deliberate handled error for trap diagnostic"
+        Exit Sub
+Caught:
+        Err.Clear
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' Extract the value following --job, with surrounding double quotes stripped.
+    ' Returns "" when --job is absent or has no value.
+    '
+    ' Quoted paths must work: the install location under the user's roaming
+    ' profile can contain spaces, and so can any path the caller chooses.
+    ' ---------------------------------------------------------------------------
+    Public Function ParseJobPath(ByVal commandLine As String) As String
+        Return ParseSwitchValue(commandLine, SWITCH_JOB)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Extract the value following a named switch, with surrounding double quotes
+    ' stripped. Returns "" when the switch is absent or has no value.
+    '
+    ' Quoted values must work: the install location under the user's roaming
+    ' profile can contain spaces, and so can any path a caller chooses.
+    ' ---------------------------------------------------------------------------
+    Public Function ParseSwitchValue(ByVal commandLine As String, _
+                                     ByVal switchName As String) As String
+        On Error GoTo Failed
+
+        Dim strLine As String
+        strLine = Trim(commandLine)
+
+        Dim lngSwitchPos As Long
+        lngSwitchPos = InStr(1, strLine, switchName, vbTextCompare)
+        If lngSwitchPos = 0 Then Return ""
+
+        Dim strRest As String
+        strRest = Trim(Mid(strLine, lngSwitchPos + Len(switchName)))
+        If Len(strRest) = 0 Then Return ""
+
+        Dim strValue As String
+
+        If Left(strRest, 1) = QUOTE Then
+            ' Quoted value: everything up to the closing quote, so a value
+            ' containing spaces survives intact.
+            Dim lngClose As Long
+            lngClose = InStr(2, strRest, QUOTE)
+            If lngClose = 0 Then Return ""      ' unterminated quote
+            strValue = Mid(strRest, 2, lngClose - 2)
+        Else
+            ' Unquoted value: everything up to the next space.
+            Dim lngSpace As Long
+            lngSpace = InStr(1, strRest, " ")
+            If lngSpace = 0 Then
+                strValue = strRest
+            Else
+                strValue = Left(strRest, lngSpace - 1)
+            End If
+        End If
+
+        ' A value that is itself a switch means this one was given nothing.
+        ' Returning it would send the worker looking for a file called
+        ' "--verbose" and report a missing file the caller never asked for.
+        If Left(strValue, 2) = "--" Then Return ""
+
+        Return strValue
+
+Failed:
+        Return ""
+    End Function
+
+End Module

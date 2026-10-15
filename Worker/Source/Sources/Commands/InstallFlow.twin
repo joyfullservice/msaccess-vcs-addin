@@ -1,0 +1,159 @@
+Module InstallFlow
+
+    ' ===========================================================================
+    ' The install / rebuild / uninstall flow's decisions, free of I/O.
+    '
+    ' ONE ROUTINE, THREE JOBS. The Install button and the rebuild install through
+    ' the same steps and the same dialog; the rebuild only adds build and compile
+    ' in front. Uninstall shares the dialog and the first step. Everything here is
+    ' a decision from plain values, so the suite can judge it without Access or a
+    ' window (InstallFlowTests); InstallRoutine does the work.
+    ' ===========================================================================
+
+    Public Const KIND_INSTALL   As String = "install"
+    Public Const KIND_REBUILD   As String = "rebuild"
+    Public Const KIND_UNINSTALL As String = "uninstall"
+
+    Public Const STEP_CLOSE   As String = "close"
+    Public Const STEP_BUILD   As String = "build"
+    Public Const STEP_COMPILE As String = "compile"
+    Public Const STEP_INSTALL As String = "install"
+    Public Const STEP_VERIFY  As String = "verify"
+    Public Const STEP_OPEN    As String = "open"
+    Public Const STEP_REMOVE  As String = "remove"
+
+    Public Const ENDING_NONE          As String = "none"
+    Public Const ENDING_OFFER_RESTORE As String = "offer_restore"
+    Public Const ENDING_KEEP_ONLY     As String = "keep_only"
+
+    ' The add-in installs itself only under this name (InstallVCSAddin checks it),
+    ' so a backup must keep it to be restorable.
+    Private Const ADDIN_BASENAME As String = "Version Control"
+
+    ' ---------------------------------------------------------------------------
+    ' The steps a job shows, comma-separated, in order.
+    '
+    ' "Open after install" adds the last step. The rebuild's caller always asks
+    ' for it and the Install button passes the user's choice, but the
+    ' routine honours whatever it is given. Uninstall has nothing to open.
+    ' ---------------------------------------------------------------------------
+    Public Function StepsFor(ByVal kind As String, ByVal openAfter As Boolean) As String
+        Dim strOpen As String
+        If openAfter Then strOpen = "," & STEP_OPEN
+
+        Select Case kind
+            Case KIND_INSTALL
+                Return STEP_CLOSE & "," & STEP_INSTALL & "," & STEP_VERIFY & strOpen
+            Case KIND_REBUILD
+                Return STEP_CLOSE & "," & STEP_BUILD & "," & STEP_COMPILE & "," & _
+                       STEP_INSTALL & "," & STEP_VERIFY & strOpen
+            Case KIND_UNINSTALL
+                Return STEP_CLOSE & "," & STEP_REMOVE
+            Case Else
+                Return ""
+        End Select
+    End Function
+
+    ' What the dialog says while a step runs. The reopen waits on the user --
+    ' the trust prompt is theirs to answer -- so it says so, or it looks hung.
+    Public Function StepCaption(ByVal stepId As String) As String
+        Select Case stepId
+            Case STEP_CLOSE:   Return "Closing Microsoft Access."
+            Case STEP_BUILD:   Return "Building the add-in from its source files."
+            Case STEP_COMPILE: Return "Compiling the rebuilt add-in."
+            Case STEP_INSTALL: Return "Installing the add-in."
+            Case STEP_VERIFY:  Return "Checking the installation."
+            Case STEP_OPEN:    Return "Opening the installed add-in. If Access asks, click " & _
+                                      "Enable Content to trust it; it closes by itself."
+            Case STEP_REMOVE:  Return "Removing the add-in."
+            Case Else:         Return ""
+        End Select
+    End Function
+
+    ' The bar's position at the START of a step, so it never claims a step is
+    ' done before it is. One past the last step is "done": 100. Out of range in
+    ' either direction is clamped, never a raise.
+    Public Function StepPercent(ByVal stepIndex As Long, ByVal stepCount As Long) As Long
+        If stepCount <= 0 Then Return 0
+        If stepIndex < 1 Then Return 0
+        If stepIndex > stepCount Then Return 100
+        Return ((stepIndex - 1) * 100) \ stepCount
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' How a cancelled or failed job may end.
+    '
+    ' KEYED ON "INSTALL ATTEMPTED", NOT "INSTALL PROVEN". InstallVCSAddin deletes
+    ' the installed add-in before copying, so a failed install can leave nothing
+    ' at all -- which is exactly when a restore is most needed. Before the install
+    ' step nothing installed has been touched, so there is nothing to restore.
+    ' ---------------------------------------------------------------------------
+    Public Function RestoreOffer(ByVal installAttempted As Boolean, _
+                                 ByVal restoreBlockedReason As String) As String
+        If Not installAttempted Then Return ENDING_NONE
+        If Len(restoreBlockedReason) > 0 Then Return ENDING_KEEP_ONLY
+        Return ENDING_OFFER_RESTORE
+    End Function
+
+    ' A previous version with no InstallHeadless -- any version from before it
+    ' was added -- cannot reinstall itself: 438 when the method is missing,
+    ' 2517 when Application.Run cannot find the procedure.
+    Public Function IsMissingInstaller(ByVal errNumber As Long) As Boolean
+        Return (errNumber = 438 Or errNumber = 2517)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Where the previous version is kept before an install.
+    '
+    ' THE FILE KEEPS ITS NAME, because the installer refuses any other, and it is
+    ' NEVER the install folder itself, because the installer refuses to install a
+    ' file over itself -- a backup there could never be restored.
+    ' ---------------------------------------------------------------------------
+    Public Function BackupPathFor(ByVal backupFolder As String, _
+                                  ByVal installedPath As String) As String
+        Dim strFolder As String
+        strFolder = Trim(backupFolder)
+        Dim strInstalled As String
+        strInstalled = Trim(installedPath)
+        If Len(strFolder) = 0 Or Len(strInstalled) = 0 Then Return ""
+        If Right(strFolder, 1) = "\" Then strFolder = Left(strFolder, Len(strFolder) - 1)
+
+        Dim lngSlash As Long
+        lngSlash = InStrRev(strInstalled, "\")
+        If lngSlash = 0 Then Return ""
+        If StrComp(strFolder, Left(strInstalled, lngSlash - 1), vbTextCompare) = 0 Then Return ""
+
+        Return strFolder & "\" & Mid(strInstalled, lngSlash + 1)
+    End Function
+
+    ' "" when a backup can install itself back, otherwise why not -- in words the
+    ' dialog can show.
+    Public Function RestoreBlockedReason(ByVal backupPath As String) As String
+        Dim strPath As String
+        strPath = Trim(backupPath)
+        If Len(strPath) = 0 Then Return "there is no copy of the previous version"
+
+        Dim strName As String
+        strName = Mid(strPath, InStrRev(strPath, "\") + 1)
+        Dim lngDot As Long
+        lngDot = InStrRev(strName, ".")
+        Dim strExt As String
+        Dim strBase As String
+        If lngDot > 0 Then
+            strExt = LCase(Mid(strName, lngDot))
+            strBase = Left(strName, lngDot - 1)
+        Else
+            strBase = strName
+        End If
+
+        If strExt = ".accde" Then
+            Return "the previous version was a compiled (.accde) install, which cannot reinstall itself"
+        End If
+        If strExt <> ".accda" Or StrComp(strBase, ADDIN_BASENAME, vbTextCompare) <> 0 Then
+            Return "the copy of the previous version is not named " & ADDIN_BASENAME & _
+                   ".accda, so it cannot install itself"
+        End If
+        Return ""
+    End Function
+
+End Module

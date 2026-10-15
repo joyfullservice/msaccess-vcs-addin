@@ -1,0 +1,158 @@
+Module ScratchInvoker
+
+    ' ===========================================================================
+    ' Calls the scratch companion and brings back what the payload did.
+    '
+    ' EVERY CALL IS QUALIFIED BY THE COMPANION'S FILE: Application.Run
+    ' "<file without extension>.<procedure>". A project NAME is not unique among
+    ' loaded projects -- another copy of the companion, loaded from elsewhere,
+    ' carries the same one -- and a name-qualified call resolves against
+    ' whichever Access picks. The procedure exists in both copies, so a
+    ' misdirected call SUCCEEDS with the wrong answer. A file path names exactly
+    ' one project, so the question does not arise. There is deliberately no
+    ' fallback to the name form.
+    '
+    ' THE CANARY, THEN THE PAYLOAD, THEN ITS ERROR. VcsScratchPing proves the
+    ' companion resolves before anything with side effects runs -- call it only
+    ' once the payload has compiled, because calling into a module whose payload
+    ' does not compile compiles it in a running context (break mode). Then
+    ' MCP_TempFunction, then VcsScratchError for what the payload's wrapper
+    ' recorded. The result is one envelope built here.
+    ' ===========================================================================
+
+    Private Const OPERATION_INVOKE As String = "scratch_invoke"
+
+    ' ---------------------------------------------------------------------------
+    ' The qualifier: the project's own file WITHOUT its extension, then the
+    ' procedure.
+    '
+    '     C:\...\MSAccessVCS\MSAccessVCSScratch.accda
+    '  -> C:\...\MSAccessVCS\MSAccessVCSScratch.MCP_TempFunction
+    '
+    ' Dropping the extension is what Access expects, and only a dot in the FILE
+    ' NAME is dropped: a folder further up the path may contain one.
+    ' ---------------------------------------------------------------------------
+    Public Function PathQualifiedName(ByVal projectFile As String, ByVal procName As String) As String
+
+        If Len(projectFile) = 0 Then Return ""
+
+        Dim lastDot   As Long
+        Dim lastSlash As Long
+        lastDot = InStrRev(projectFile, ".")
+        lastSlash = InStrRev(projectFile, "\")
+
+        Dim baseName As String
+        If lastDot > lastSlash AndAlso lastDot > 0 Then
+            baseName = Left(projectFile, lastDot - 1)
+        Else
+            baseName = projectFile
+        End If
+
+        Return baseName & "." & procName
+    End Function
+
+    ' Calls one procedure, qualified by projectFile. False with a reason when the
+    ' call raised; the reason names the qualified target, so a caller can see
+    ' exactly what was asked for.
+    Private Function TryRun(ByVal accessApp As Object, _
+                            ByVal projectFile As String, ByVal procName As String, _
+                            ByRef outResult As Variant, ByRef outReason As String) As Boolean
+
+        outReason = ""
+
+        If Len(projectFile) = 0 Then
+            outReason = "no project file was supplied, so the target cannot be named unambiguously"
+            Return False
+        End If
+
+        Dim target As String
+        target = PathQualifiedName(projectFile, procName)
+
+        On Error Resume Next
+        outResult = accessApp.Run(target)
+        If Err.Number <> 0 Then
+            outReason = "could not resolve " & target & ": " & CStr(Err.Number) & " " & Err.Description
+            Err.Clear
+            On Error GoTo 0
+            Return False
+        End If
+        On Error GoTo 0
+        Return True
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The canary on the companion: VcsScratchPing, by the companion's path.
+    ' ---------------------------------------------------------------------------
+    Public Function CanReachCompanion(ByVal accessApp As Object, ByVal companionFile As String, _
+                                      ByRef outReason As String) As Boolean
+        outReason = ""
+        If accessApp Is Nothing Then
+            outReason = "no Access instance was supplied"
+            Return False
+        End If
+        Dim result As Variant
+        Return TryRun(accessApp, companionFile, PayloadWriter.COMPANION_PING_PROC, result, outReason)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Runs MCP_TempFunction, then reads VcsScratchError, and returns ONE
+    ' envelope: value (null, with returned_nothing, when the payload assigned
+    ' nothing -- an empty string is a value), err_num, err_desc, err_line, and
+    ' resolved_by. A call that could not be made is a failed envelope; an error
+    ' INSIDE the payload is a successful call carrying err_num, because the two
+    ' answer different questions and a caller deciding whether to retry needs
+    ' to tell them apart.
+    ' ---------------------------------------------------------------------------
+    Public Function InvokeCompanion(ByVal accessApp As Object, ByVal companionFile As String) As String
+
+        If accessApp Is Nothing Then
+            Return ErrorBoundary.Failure(OPERATION_INVOKE, 0, "no Access instance was supplied")
+        End If
+
+        Dim result As Variant
+        Dim reason As String
+        If Not TryRun(accessApp, companionFile, PayloadWriter.COMPANION_PROC_NAME, result, reason) Then
+            Return ErrorBoundary.Failure(OPERATION_INVOKE, 0, reason)
+        End If
+
+        Dim recorded As Variant
+        If Not TryRun(accessApp, companionFile, PayloadWriter.COMPANION_ERROR_PROC, recorded, reason) Then
+            Return ErrorBoundary.Failure(OPERATION_INVOKE, 0, reason)
+        End If
+
+        Dim errNum  As Long
+        Dim errDesc As String
+        Dim errLine As Long
+        On Error Resume Next
+        If IsArray(recorded) Then
+            errNum = CLng(recorded(0))
+            errDesc = CStr(recorded(1))
+            errLine = CLng(recorded(2))
+        End If
+        Err.Clear
+
+        ' Empty or Null: the payload never assigned its result. A value Access
+        ' cannot turn into text (an object) is reported as nothing too, rather
+        ' than raising here.
+        Dim blnNothing As Boolean
+        Dim strValue   As String
+        blnNothing = (IsEmpty(result) OrElse IsNull(result))
+        If Not blnNothing Then
+            strValue = CStr(result)
+            If Err.Number <> 0 Then
+                blnNothing = True
+                Err.Clear
+            End If
+        End If
+        On Error GoTo 0
+
+        Return ErrorBoundary.Success(OPERATION_INVOKE, _
+            JsonHelpers.JsonPair("value", IIf(blnNothing, JsonHelpers.JsonNull(), JsonHelpers.JsonString(strValue))) & "," & _
+            JsonHelpers.JsonPair("returned_nothing", JsonHelpers.JsonBool(blnNothing)) & "," & _
+            JsonHelpers.JsonPair("err_num", JsonHelpers.JsonLong(errNum)) & "," & _
+            JsonHelpers.JsonPair("err_desc", JsonHelpers.JsonString(errDesc)) & "," & _
+            JsonHelpers.JsonPair("err_line", JsonHelpers.JsonLong(errLine)) & "," & _
+            JsonHelpers.JsonPair("resolved_by", JsonHelpers.JsonString("file_path")))
+    End Function
+
+End Module

@@ -1,0 +1,139 @@
+Module DbAccessProbe
+
+    ' ===========================================================================
+    ' Can an external client open this database file?
+    '
+    ' WHY THIS LIVES IN THE WORKER AND NOT IN VBA. The JET/ACE engine does not
+    ' expose its engine-level lock state -- the 3734 that blocks connections
+    ' after a build or merge changes schema -- to a caller in the same process.
+    ' The only reliable test is to open the file from outside the instance that
+    ' holds it, so the check cannot be performed by the Access session asking
+    ' the question: that session is the lock.
+    '
+    ' This module is therefore a MEASUREMENT PRIMITIVE, not action logic. It
+    ' takes a path and reports what happened when it tried to open it. It does
+    ' not decide what the caller should do about the answer, and it must not
+    ' attach to Access to produce one -- the attach is a dependency taken out
+    ' purely in order to speak, and it is the one that cannot succeed when the
+    ' caller's current database is the add-in itself.
+    '
+    ' THREE OUTCOMES, NOT TWO, AND THE THIRD IS THE ONE THAT MATTERS.
+    '   accessible      -- the engine opened it
+    '   not accessible  -- the engine refused it, and we know why
+    '   UNKNOWN         -- we could not find out
+    ' Unknown is reported as `accessible: null` with a reason, never as false.
+    ' During a build the database is briefly renamed aside, and a path that
+    ' resolves to nothing is not an answer: calling it "not accessible" would
+    ' hand the caller a definite verdict it would act on, costing it a reopen it
+    ' does not need. The caller collapses unknown to false at its own policy
+    ' boundary, where the decision is visible and logged; that collapse is not
+    ' this module's to make.
+    ' ===========================================================================
+
+    Public Const OPERATION_DB_ACCESS As String = "check_db_accessible"
+
+    ' DAO rather than ADO, and out of process, because this is the only
+    ' combination that observes the engine-level lock. Late-bound: a twinBASIC
+    ' reference pins an absolute path to a type library, and this binary ships
+    ' to machines whose Office layouts differ.
+    Private Const PROGID_DBENGINE  As String = "DAO.DBEngine.120"
+    Private Const PROGID_FILESYSTEM As String = "Scripting.FileSystemObject"
+
+    ' ---------------------------------------------------------------------------
+    ' Open the file and report what happened.
+    '
+    ' The order of the checks is the contract, not a style choice: each one that
+    ' comes first removes a way of producing a WRONG verdict rather than no
+    ' verdict. A missing path checked after the open would surface as "the engine
+    ' refused it", which is a definite answer to a question that was never asked.
+    ' ---------------------------------------------------------------------------
+    Public Function Probe(ByVal databasePath As String) As String
+        On Error GoTo Failed
+
+        ' 1. A caller error is not a verdict about the database. Refused as a
+        '    FAILED envelope rather than reported as unknown: unknown means "we
+        '    tried and could not tell", and nothing was tried here.
+        If Len(Trim(databasePath)) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_DB_ACCESS, 0, _
+                "no database path was supplied")
+        End If
+
+        ' 2. Absent is UNKNOWN, and this is the case the shipped VBScript guards
+        '    for a reason: during a full build the database is renamed aside for
+        '    a moment. Reporting false here would tell the caller the file is
+        '    locked when it is merely not there yet.
+        Dim oFso As Object
+        Set oFso = CreateObject(PROGID_FILESYSTEM)
+        If Not oFso.FileExists(databasePath) Then
+            Return UnknownEnvelope("the database file was not found at " & databasePath)
+        End If
+
+        ' 3. The measurement itself. Read-only and non-exclusive: this asks
+        '    "could a client open this", and opening it any other way would
+        '    change the answer for everyone else while asking.
+        Dim oEngine As Object
+        Set oEngine = CreateObject(PROGID_DBENGINE)
+
+        Dim oDb As Object
+        On Error Resume Next
+        Set oDb = oEngine.OpenDatabase(databasePath, False, True)
+        Dim lngErr  As Long
+        Dim strDesc As String
+        lngErr = Err.Number
+        strDesc = Err.Description
+        Err.Clear
+        On Error GoTo Failed
+
+        If lngErr = 0 Then
+            ' Close what was opened. A probe that left a handle open would be
+            ' holding the very lock it exists to detect, and the next call would
+            ' measure this one.
+            On Error Resume Next
+            oDb.Close
+            Err.Clear
+            On Error GoTo Failed
+            Return VerdictEnvelope(True, "")
+        End If
+
+        ' A refusal IS a verdict: the engine answered, and the answer is no.
+        ' The number travels with it because 3734 (the engine-level lock this
+        ' probe exists for) and a corrupt file are both "not accessible" to the
+        ' caller but very different to someone reading a log.
+        Return VerdictEnvelope(False, "error " & CStr(lngErr) & ": " & strDesc)
+
+Failed:
+        ' Anything unanticipated is UNKNOWN, never false. A probe that could not
+        ' run is not evidence that the database is locked, and reporting it as
+        ' such would be the one wrong answer this design is built to avoid.
+        Dim strWhy As String
+        strWhy = "the probe could not run: error " & CStr(Err.Number) & ": " & Err.Description
+        Err.Clear
+        Return UnknownEnvelope(strWhy)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' A definite verdict: the engine answered, one way or the other.
+    ' ---------------------------------------------------------------------------
+    Public Function VerdictEnvelope(ByVal accessible As Boolean, _
+                                    ByVal reason As String) As String
+        Return ErrorBoundary.Success(OPERATION_DB_ACCESS, _
+            JsonHelpers.JsonPair("accessible", JsonHelpers.JsonBool(accessible)) & "," & _
+            JsonHelpers.JsonPair("reason", JsonHelpers.JsonString(reason)))
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' We could not find out.
+    '
+    ' Separate from VerdictEnvelope rather than a flag on it, because the two
+    ' must never be able to produce the same JSON: the whole contract is that a
+    ' caller can tell "no" from "no answer". Both are success at the TRANSPORT
+    ' level -- the job ran and produced an envelope -- so the difference has to
+    ' live in the accessible field, which is null here and never null there.
+    ' ---------------------------------------------------------------------------
+    Public Function UnknownEnvelope(ByVal reason As String) As String
+        Return ErrorBoundary.Success(OPERATION_DB_ACCESS, _
+            JsonHelpers.JsonPair("accessible", JsonHelpers.JsonNull()) & "," & _
+            JsonHelpers.JsonPair("reason", JsonHelpers.JsonString(reason)))
+    End Function
+
+End Module

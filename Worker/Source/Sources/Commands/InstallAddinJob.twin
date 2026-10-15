@@ -1,0 +1,155 @@
+Module InstallAddinJob
+
+    ' ===========================================================================
+    ' The Install button's install, run by the worker.
+    '
+    ' THE SAME ROUTINE AS THE REBUILD, minus building and compiling: close the
+    ' session that asked, wait until the file to install from is free, keep the
+    ' previous version, install over COM, prove it by timestamp, and reopen the
+    ' installed add-in when the user ticked "open after install" -- with the same
+    ' dialog, the same Cancel and the same Restore / Keep ending (InstallRoutine).
+    '
+    ' WHY THE INSTALL LEAVES THE SESSION THAT ASKED FOR IT. That session has the
+    ' file being installed open as its current database, and before the worker
+    ' it finished the install by quitting itself -- the add-in ending its own
+    ' host, which crashes Access -- and by writing a .cmd to reopen the
+    ' add-in afterwards. The worker closes it from outside, by window
+    ' handle, as the rebuild does.
+    '
+    ' Request shape:
+    '   {"job_type":"install_addin","payload":"<the .accda to install from>",
+    '    "verify_path":"<the installed add-in>","open_after_install":true|false,
+    '    "hwnd":<n>,"launch_pid":<n>,"access_path":"<MSACCESS.EXE>",
+    '    "status_file":"<path>","phase_started":"<stamp>","unattended":false,
+    '    "result_file":"<path>"}
+    ' ===========================================================================
+
+    Public Const OPERATION_INSTALL_ADDIN As String = "install_addin"
+
+    ' ---------------------------------------------------------------------------
+    ' "" when the request can be run, otherwise why not. Checked BEFORE the
+    ' caller's session is closed: closing a user's Access and then finding there
+    ' was nothing to install is the worst available order.
+    ' ---------------------------------------------------------------------------
+    Public Function ValidateRequest(ByVal requestJson As String) As String
+        On Error GoTo Failed
+
+        Dim strPayload As String
+        strPayload = Trim(JsonHelpers.ParseString(requestJson, "payload"))
+        If Len(strPayload) = 0 Then Return "the request named no add-in to install from"
+
+        Dim strExt As String
+        If InStrRev(strPayload, ".") > 0 Then strExt = LCase(Mid(strPayload, InStrRev(strPayload, ".")))
+        If strExt <> ".accda" And strExt <> ".accde" Then
+            Return "only an add-in installs itself, and this is not one: " & strPayload
+        End If
+
+        If Len(Trim(JsonHelpers.ParseString(requestJson, "verify_path"))) = 0 Then
+            Return "the request named no verify_path, so a successful install could not be " & _
+                   "told from a failed one"
+        End If
+        Return ""
+
+    Failed:
+        Dim strWhy As String
+        strWhy = Err.Description
+        Err.Clear
+        Return "the request could not be read: " & strWhy
+    End Function
+
+    Public Function Run(ByVal requestJson As String) As String
+        On Error GoTo Failed
+
+        Dim strProblem As String
+        strProblem = ValidateRequest(requestJson)
+        If Len(strProblem) > 0 Then
+            Return ErrorBoundary.Failure(OPERATION_INSTALL_ADDIN, 0, strProblem)
+        End If
+
+        Dim strPayload As String
+        strPayload = JsonHelpers.ParseString(requestJson, "payload")
+        Dim strInstalled As String
+        strInstalled = JsonHelpers.ParseString(requestJson, "verify_path")
+        Dim blnUnattended As Boolean
+        blnUnattended = JsonHelpers.ParseBool(requestJson, "unattended")
+        ' Nobody can answer a trust prompt on an unattended install.
+        Dim blnOpenAfter As Boolean
+        blnOpenAfter = JsonHelpers.ParseBool(requestJson, "open_after_install") And Not blnUnattended
+        Dim strStatusFile As String
+        strStatusFile = JsonHelpers.ParseString(requestJson, "status_file")
+        Dim strPhaseStarted As String
+        strPhaseStarted = JsonHelpers.ParseString(requestJson, "phase_started")
+
+        ' THE HANDOFF: the caller wrote "launched" and waits for anything else.
+        BuildAndInstallJob.ReportStatus strStatusFile, "installing", "", "", strPhaseStarted
+
+        InstallRoutine.Begin InstallFlow.KIND_INSTALL, blnOpenAfter, blnUnattended, _
+            JsonHelpers.ParseString(requestJson, "result_file")
+
+        Dim strFailPhase As String
+        Dim strReason As String
+        strReason = InstallRoutine.CloseCaller(requestJson, strPayload, strFailPhase)
+        If Len(strReason) > 0 Then
+            Return Fail(strStatusFile, strFailPhase, strReason, strPhaseStarted)
+        End If
+
+        If InstallRoutine.Cancelled() Then
+            Return Fail(strStatusFile, InstallRoutine.PHASE_CANCELLED, _
+                "Cancelled before installing; nothing was installed.", strPhaseStarted)
+        End If
+
+        strReason = InstallRoutine.InstallVerifyOpen(strPayload, strInstalled, blnOpenAfter, _
+            JsonHelpers.ParseString(requestJson, "access_path"), strStatusFile, "", strPhaseStarted, strFailPhase)
+        If Len(strReason) > 0 Then
+            Return Fail(strStatusFile, strFailPhase, strReason, strPhaseStarted)
+        End If
+
+        BuildAndInstallJob.ReportStatus strStatusFile, "complete", "", "", strPhaseStarted
+        InstallRoutine.EndSuccess "The Version Control add-in has been installed." & vbCrLf & vbCrLf & _
+            strInstalled & vbCrLf & vbCrLf & _
+            "Please reopen any instances of Microsoft Access before using the add-in."
+
+        Return ErrorBoundary.Success(OPERATION_INSTALL_ADDIN, _
+            JsonHelpers.JsonPair("installed", JsonHelpers.JsonBool(True)) & "," & _
+            JsonHelpers.JsonPair("phase", JsonHelpers.JsonString("complete")) & "," & _
+            JsonHelpers.JsonPair("installed_path", JsonHelpers.JsonString(strInstalled)))
+
+    Failed:
+        Dim strWhy As String
+        strWhy = "error " & CStr(Err.Number) & ": " & Err.Description
+        Err.Clear
+        Return Fail("", "launch", "the install could not run: " & strWhy, "")
+    End Function
+
+    ' Report, end the dialog (offering the restore once the install had
+    ' started), and answer with a verdict. Like the rebuild, a refused install is
+    ' a job that ran and produced a verdict, so it is a Success envelope.
+    Private Function Fail(ByVal statusFile As String, ByVal phase As String, _
+                          ByVal reason As String, ByVal phaseStarted As String) As String
+        On Error Resume Next
+        BuildAndInstallJob.ReportStatus statusFile, BuildAndInstallJob.StatusForPhase(phase), _
+            reason, "", phaseStarted
+        Dim strReason As String
+        strReason = InstallRoutine.EndFailure(phase, reason, AdviceFor(phase))
+        Return ErrorBoundary.Success(OPERATION_INSTALL_ADDIN, _
+            JsonHelpers.JsonPair("installed", JsonHelpers.JsonBool(False)) & "," & _
+            JsonHelpers.JsonPair("phase", JsonHelpers.JsonString(phase)) & "," & _
+            JsonHelpers.JsonPair("reason", JsonHelpers.JsonString(strReason)))
+    End Function
+
+    ' What to do next, for the Install button's wording.
+    Public Function AdviceFor(ByVal phase As String) As String
+        Select Case phase
+            Case "caller_exit", "lock_wait"
+                Return "Close every open Microsoft Access session and install again."
+            Case "install"
+                Return "Check that the install folder is writable and that no other Access " & _
+                       "session is using the add-in, then install again."
+            Case InstallRoutine.PHASE_CANCELLED
+                Return "Reopen Microsoft Access to carry on working."
+            Case Else
+                Return "Open the add-in file and install again."
+        End Select
+    End Function
+
+End Module

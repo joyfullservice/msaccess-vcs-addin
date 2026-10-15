@@ -1,0 +1,105 @@
+Module StartedMarker
+
+    ' ===========================================================================
+    ' Records that a job started, and which process is doing it.
+    '
+    ' THE PROBLEM. A caller collecting a job asks the file system one question --
+    ' does the result exist? -- and absence answers "not ready, come back later"
+    ' for four different states at once: never launched, running, died mid-flight,
+    ' and published-then-removed. So a worker that crashed costs the caller its
+    ' entire timeout and is then reported as no answer, indistinguishable from a
+    ' slow one. The observable symptom of a crashed job is a slow build, never an
+    ' error.
+    '
+    ' This module writes the marker. It does NOT read it back, and that asymmetry
+    ' is deliberate: the party that needs the answer is the one collecting, which
+    ' runs in a later turn and usually in a different process. A reader here would
+    ' be unreachable by anyone who asks the question.
+    '
+    ' WRITTEN ON ENTRY, BEFORE ANY JOB RUNS. A marker written after the work began
+    ' would be absent for exactly the crashes it exists to detect.
+    '
+    ' WRITTEN FOR EVERY JOB, including the ones nobody collects. Uninstall and
+    ' BuildAndInstall verify their own work by observed effect -- files gone, or
+    ' an installed file whose timestamp moved -- so in normal operation nothing
+    ' reads their marker. It still earns its place there for the one case their
+    ' own checks cannot cover: the worker itself dying. If that happens its
+    ' observation never runs, and its status file cannot help because the worker
+    ' writes that too. The marker is then the only artefact saying that something
+    ' started here and stopped.
+    '
+    ' CLEANUP IS NOT THIS MODULE'S JOB. The add-in deletes a job's files --
+    ' request, reservation, marker, result -- once it has collected a clean
+    ' result, and keeps them when the job failed, as evidence. Nothing here
+    ' invents a lifetime for the marker.
+    ' ===========================================================================
+
+    ' The marker sits beside the result, sharing its name. Derived rather than
+    ' passed separately so the writer here and the reader elsewhere cannot
+    ' disagree about where it is: the reader holds only the job id, and if the two
+    ' computed different paths every job would read as never launched.
+    Public Const MARKER_SUFFIX As String = ".started"
+
+    Private Const PROGID_FILESYSTEM As String = "Scripting.FileSystemObject"
+
+    Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+
+    ' ---------------------------------------------------------------------------
+    ' The marker path for a job, derived from its result path.
+    '
+    ' Appends rather than replacing the extension. Replacing would collide with
+    ' the transport's own staging file if a job's result were ever named with a
+    ' different extension, and appending keeps the job id -- which is the result
+    ' file's base name -- visible in the marker's name for anyone reading the
+    ' folder by eye.
+    '
+    ' An empty input produces an empty output rather than a bare suffix: a marker
+    ' called ".started" in whatever directory the process happens to be in is
+    ' worse than no marker at all.
+    ' ---------------------------------------------------------------------------
+    Public Function PathFor(ByVal resultPath As String) As String
+        If Len(Trim(resultPath)) = 0 Then Return ""
+        Return resultPath & MARKER_SUFFIX
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Write the marker for a job, recording this process's id.
+    '
+    ' Returns False if it could not be written. The caller does NOT abandon the
+    ' job over that: a missing marker costs a collector its ability to tell
+    ' "running" from "died", which is exactly the state of affairs before this
+    ' existed -- strictly no worse. Refusing to run the job would be worse.
+    '
+    ' The file is CREATED, not appended. A job that is retried writes the marker
+    ' again, and a marker holding two process ids cannot be read as either.
+    '
+    ' Nothing raises out of here. This runs before every job, including jobs
+    ' nobody is waiting on, and an error escaping would fail work that has not
+    ' started yet for the sake of a diagnostic file.
+    ' ---------------------------------------------------------------------------
+    Public Function Write(ByVal resultPath As String) As Boolean
+        On Error GoTo Failed
+
+        Dim strPath As String
+        strPath = PathFor(resultPath)
+        If Len(strPath) = 0 Then Return False
+
+        Dim oFso As Object
+        Set oFso = CreateObject(PROGID_FILESYSTEM)
+
+        Dim oStream As Object
+        ' CreateTextFile with overwrite:=True -- the second argument. A retried
+        ' job must replace its marker, not add to it.
+        Set oStream = oFso.CreateTextFile(strPath, True)
+        oStream.Write CStr(GetCurrentProcessId())
+        oStream.Close
+
+        Return True
+
+Failed:
+        ' Reported, never raised. See the note above.
+        Err.Clear
+        Return False
+    End Function
+
+End Module

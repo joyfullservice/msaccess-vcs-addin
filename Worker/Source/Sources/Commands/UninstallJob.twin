@@ -1,0 +1,487 @@
+Module UninstallJob
+
+    ' ===========================================================================
+    ' Removes the add-in's files, after closing the session holding them open.
+    '
+    ' WHY THIS CANNOT BE DONE BY THE ADD-IN ITSELF. The files being deleted are
+    ' the ones currently executing. Access holds its add-in open for as long as
+    ' it is loaded, so the delete cannot succeed until the session ends -- and
+    ' once the session ends there is no VBA left to do the deleting. Something
+    ' outside the process has to outlive it and finish the job.
+    '
+    ' THIS JOB IS ITS OWN COLLECTOR, and that is unusual here. Every other job
+    ' publishes a result and a live session reads it. This one CLOSES the
+    ' session that asked, so by the time there is an answer the asker is gone.
+    ' It therefore decides its own verdict by watching the filesystem: the file
+    ' is either there or it is not, and that observation needs nobody's report.
+    '
+    ' WHICH MAKES REPORTING THE PROBLEM. A failure here -- a second Access
+    ' instance still holding the add-in -- leaves the install half removed, and
+    ' with the caller closed there is no process left with a user to tell. The
+    ' request therefore carries whether this job may speak for itself, and the
+    ' DEFAULT IS SILENT so that an automated caller on a machine with no
+    ' interactive user never meets a modal dialog. A dialog there does not fail
+    ' the job; it HANGS it, and hangs whatever waits on the result.
+    '
+    ' The distinction the flag draws is "uninstall me" against "uninstall that":
+    ' a caller removing ITSELF cannot receive the answer by construction, while
+    ' a caller removing some other installation survives and collects normally.
+    ' Only the first needs to borrow the worker's voice.
+    '
+    ' THE ENVELOPE IS WRITTEN EITHER WAY. A dialog is in addition to the record,
+    ' never instead of it: a failure that only ever appeared on screen leaves
+    ' nothing behind for the next session, or a support request, to find.
+    ' ===========================================================================
+
+    Public Const OPERATION_UNINSTALL As String = "uninstall"
+
+    ' How long to keep trying, and how long to wait between attempts. Access
+    ' releases its files as it exits, and exiting is not instant, so the first
+    ' attempt routinely fails on a perfectly healthy uninstall.
+    '
+    ' BOUNDED ON PURPOSE. A file that genuinely cannot be deleted is the failure
+    ' this job exists to report; an unbounded loop would instead hang, and a
+    ' hung uninstall is worse than a reported one because nothing is left to say
+    ' what happened.
+    Private Const DEFAULT_MAX_ATTEMPTS As Long = 10
+    Private Const DEFAULT_PAUSE_MS As Long = 1000
+
+    ' File-system access goes through late binding rather than a library
+    ' reference. A twinBASIC reference pins an absolute path to a type library,
+    ' and this binary ships to machines whose Office and system layouts differ.
+    ' Declared per module: a Private Const is not visible across modules.
+    Private Const PROGID_FILESYSTEM As String = "Scripting.FileSystemObject"
+
+    ' MsgBox flags, written out rather than passed as bare numbers.
+    Private Const MB_ICONEXCLAMATION As Long = 48
+    Private Const MB_ICONINFORMATION As Long = 64
+    ' The fallback box, when the progress dialog could not be shown: TOPMOST
+    ' (system modal) and foreground, or it lands behind the user's window under
+    ' the foreground lock.
+    Private Const MB_IN_FRONT As Long = &H1000 Or &H10000
+
+    ' ---------------------------------------------------------------------------
+    ' Run the job.
+    '
+    ' ORDER IS THE CONTRACT. The request is validated BEFORE the caller's Access
+    ' is closed, because closing a user's session and then discovering there was
+    ' nothing to uninstall is the worst available order -- the damage is done and
+    ' the work never starts.
+    ' ---------------------------------------------------------------------------
+    Public Function Run(ByVal requestJson As String) As String
+        On Error GoTo Failed
+
+        ' 1. What is being removed. Refused rather than guessed: a job that
+        '    defaulted to some likely path would delete a file nobody named.
+        Dim strAddIn As String
+        strAddIn = JsonHelpers.ParseString(requestJson, "payload")
+        If Len(Trim(strAddIn)) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_UNINSTALL, 0, _
+                "the request named no add-in file, so there is nothing to remove")
+        End If
+
+        ' 2. The lock file, derived now so a bad extension is caught before the
+        '    caller is closed rather than after.
+        Dim strLock As String
+        strLock = LockFileFor(strAddIn)
+        If Len(strLock) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_UNINSTALL, 0, _
+                "not a recognised add-in file, so no lock file can be derived: " & strAddIn)
+        End If
+
+        Dim blnNotify As Boolean
+        blnNotify = ShouldNotify(requestJson)
+
+        ' The progress dialog when the caller says someone is there.
+        ' Uninstall offers no restore: nothing is installed, so nothing is kept.
+        InstallRoutine.Begin InstallFlow.KIND_UNINSTALL, False, Not blnNotify, _
+            JsonHelpers.ParseString(requestJson, "result_file")
+        InstallRoutine.StepTo InstallFlow.STEP_CLOSE
+
+        ' 3. Close the caller, if one was named. From here there is nobody left
+        '    to read what this job returns.
+        '
+        '    A handle that no longer resolves is NOT an error: the session may
+        '    have closed itself already, and that is the state being aimed at.
+        Dim hAccess As LongPtr
+        hAccess = CLngPtr(JsonHelpers.ParseLong(requestJson, "hwnd"))
+        If hAccess = 0 Then
+            hAccess = CLngPtr(Val(JsonHelpers.ParseString(requestJson, "hwnd")))
+        End If
+        If hAccess <> 0 Then QuitCaller(hAccess)
+
+        ' Cancel, checked before anything is removed. After this point it is too
+        ' late: a half-removed install is worse than either whole one.
+        If InstallRoutine.Cancelled() Then
+            Dim strCancelled As String
+            strCancelled = InstallRoutine.EndFailure(InstallRoutine.PHASE_CANCELLED, _
+                "Cancelled; nothing was removed.", "Reopen Microsoft Access to carry on working.")
+            Return UninstalledEnvelope(False, strCancelled, 0)
+        End If
+        InstallRoutine.StepTo InstallFlow.STEP_REMOVE
+
+        ' 4. The lock file first, and a LOADED ADD-IN NORMALLY HAS ONE.
+        '
+        '    Observed on a live installation: a .laccdb sits beside the add-in
+        '    while Access has it loaded, 64 bytes -- one connected-user record.
+        '    It appears because the add-in is loaded THROUGH THE ADD-IN
+        '    MECHANISM, which connects as a user, rather than merely opened as
+        '    a file. Opening the same file as an ordinary database, even shared
+        '    and even after writing to it, produces no lock file at all.
+        '
+        '    THE PRESENT STATE IS THEREFORE NOT ONE THING, and all four of
+        '    these reach this line:
+        '      - not loaded at all        -> no lock file, add-in deletable
+        '      - loaded exclusively       -> no lock file, add-in held
+        '      - loaded shared            -> lock file present, both held
+        '      - Access crashed           -> lock file ORPHANED, nothing held
+        '
+        '    The orphan is why the lock file is removed by the same retrying
+        '    delete as the add-in rather than by a bare existence check: after
+        '    a crash it is a stale file nobody owns, and leaving it behind is
+        '    the half-removed install this work exists to prevent. Its removal
+        '    is not the verdict, though -- the add-in's is. A lock file that
+        '    will not go while the add-in did is a leftover; the reverse is a
+        '    failed uninstall.
+        Dim strLockOutcome As String
+        strLockOutcome = RemoveWithRetry(strLock, DEFAULT_MAX_ATTEMPTS, DEFAULT_PAUSE_MS)
+
+        ' 5. The add-in. THIS is the verdict -- the lock file is bookkeeping.
+        Dim strOutcome As String
+        strOutcome = RemoveWithRetry(strAddIn, DEFAULT_MAX_ATTEMPTS, DEFAULT_PAUSE_MS)
+
+        Dim blnRemoved As Boolean
+        blnRemoved = JsonHelpers.ParseBool(strOutcome, "removed")
+
+        Dim strReason As String
+        strReason = JsonHelpers.ParseString(strOutcome, "reason")
+
+        Dim lngAttempts As Long
+        lngAttempts = JsonHelpers.ParseLong(strOutcome, "attempts")
+
+        ' 6. Report, if and only if the caller said it could not report for
+        '    itself. Success is announced here rather than before the work
+        '    started: the mechanism this replaces had no choice about that --
+        '    its last chance to speak came before the files were gone -- so it
+        '    announced an outcome it could not yet know. This one can wait.
+        Dim strLeftover As String
+        If blnRemoved Then strLeftover = RemoveWorkers(strAddIn)
+
+        If InstallRoutine.DialogShown() Then
+            If blnRemoved Then
+                Dim strDone As String
+                strDone = "The Version Control add-in has been uninstalled."
+                If Len(strLeftover) > 0 Then
+                    strDone = strDone & vbCrLf & vbCrLf & _
+                        "These files could not be removed; delete them once Access is closed:" & strLeftover
+                End If
+                InstallRoutine.EndSuccess strDone
+            Else
+                InstallRoutine.EndFailure "remove", _
+                    "The add-in could not be removed: " & strAddIn & vbCrLf & strReason, _
+                    "It may still be open in another Microsoft Access session. Delete the file once Access is closed."
+            End If
+        ElseIf blnNotify Then
+            NotifyUser(blnRemoved, strAddIn, strReason)
+        End If
+
+        Return UninstalledEnvelope(blnRemoved, strReason, lngAttempts)
+
+Failed:
+        Dim strWhy As String
+        strWhy = "the uninstall job failed: error " & CStr(Err.Number) & ": " & Err.Description
+        Err.Clear
+        Return ErrorBoundary.Failure(OPERATION_UNINSTALL, 0, strWhy)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The lock file beside an add-in, or an empty string if this is not one.
+    '
+    ' THE EXTENSION CHANGES SHAPE RATHER THAN GAINING A LETTER. An add-in is
+    ' .accda or .accde, but its lock file is .laccdb -- never .laccda. Access
+    ' names the lock after the database ENGINE, not after the file it locks.
+    ' Deriving it as .laccda would delete the add-in and leave the lock behind
+    ' forever, which is exactly the half-removed install this job prevents.
+    '
+    ' REWRITTEN ONLY AT THE END, and only when the whole extension matches. A
+    ' folder named after an extension is ordinary -- an install under C:\accda\
+    ' is perfectly normal -- and a blind replace would rewrite the directory and
+    ' name a file in a folder that does not exist.
+    ' ---------------------------------------------------------------------------
+    Public Function LockFileFor(ByVal addInPath As String) As String
+        If Len(Trim(addInPath)) = 0 Then Return ""
+
+        Dim strStem As String
+
+        If HasExtension(addInPath, ".accda") Then
+            strStem = Left(addInPath, Len(addInPath) - Len(".accda"))
+        ElseIf HasExtension(addInPath, ".accde") Then
+            strStem = Left(addInPath, Len(addInPath) - Len(".accde"))
+        Else
+            ' Not an add-in. Guessing a lock file name here would name an
+            ' arbitrary path and then delete it.
+            Return ""
+        End If
+
+        Return strStem & ".laccdb"
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The files an uninstall removes, "|"-separated, in the order it removes them.
+    '
+    ' The lock file before the add-in, as it always has been (see Run). Then the
+    ' installed workers, both builds since Office may have changed bitness: the
+    ' job now runs from a STAGED copy, so the installed executables are
+    ' ordinary files it can delete. "" for anything that is not an add-in.
+    ' ---------------------------------------------------------------------------
+    Public Function FilesToRemove(ByVal addInPath As String) As String
+        Dim strLock As String
+        strLock = LockFileFor(addInPath)
+        If Len(strLock) = 0 Then Return ""
+
+        Dim strFolder As String
+        strFolder = Left(addInPath, InStrRev(addInPath, "\"))
+        ' The first two positions are fixed: the add-in's lock file, then the
+        ' add-in (the verdict). Everything after them is removed best-effort by
+        ' RemoveWorkers: both workers, and the scratch companion -- its lock file
+        ' first, as for the add-in -- which the installer put beside the add-in.
+        Return strLock & "|" & addInPath & "|" & _
+               strFolder & "MSAccessVCSWorker_win32.exe" & "|" & _
+               strFolder & "MSAccessVCSWorker_win64.exe" & "|" & _
+               strFolder & "MSAccessVCSScratch.laccdb" & "|" & _
+               strFolder & "MSAccessVCSScratch.accda"
+    End Function
+
+    ' Remove the installed workers and the scratch companion named by FilesToRemove. Best effort -- the
+    ' add-in is the verdict -- and never this process's own file, which cannot
+    ' be deleted while it runs. Returns what was left, one path per line.
+    Private Function RemoveWorkers(ByVal addInPath As String) As String
+        On Error Resume Next
+        Dim parts() As String = Split(FilesToRemove(addInPath), "|")
+        Dim strOwn As String
+        strOwn = LCase(ModuleIdentity.OwnModulePath())
+        Dim strLeft As String
+        Dim i As Long
+        For i = 2 To UBound(parts)
+            If LCase(parts(i)) = strOwn Then
+                strLeft = strLeft & vbCrLf & parts(i)
+            ElseIf Not JsonHelpers.ParseBool(RemoveWithRetry(parts(i), 3, 500), "removed") Then
+                strLeft = strLeft & vbCrLf & parts(i)
+            End If
+        Next
+        Err.Clear
+        Return strLeft
+    End Function
+
+    ' Does this path end with that extension? Case-insensitive, because the path
+    ' arrives from a registry value written by an installer rather than from a
+    ' literal in this codebase.
+    Private Function HasExtension(ByVal path As String, ByVal extension As String) As Boolean
+        If Len(path) < Len(extension) Then Return False
+        Return (StrComp(Right(path, Len(extension)), extension, vbTextCompare) = 0)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' May this job report on screen?
+    '
+    ' ABSENT MEANS SILENT, and that direction is deliberate. A request that
+    ' forgot to say gets no dialog, so the failure mode of forgetting is a
+    ' missing message rather than a hung process on a machine with no user to
+    ' dismiss it.
+    ' ---------------------------------------------------------------------------
+    Public Function ShouldNotify(ByVal requestJson As String) As Boolean
+        On Error Resume Next
+        Dim blnNotify As Boolean
+        blnNotify = JsonHelpers.ParseBool(requestJson, "notify")
+        If Err.Number <> 0 Then
+            Err.Clear
+            Return False
+        End If
+        Return blnNotify
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Delete a file, retrying while something still holds it.
+    '
+    ' AN ABSENT FILE IS SUCCESS WITH NO ATTEMPTS, and the two are reported
+    ' separately because they are not the same event. Both end with nothing on
+    ' disk, so "the file is gone" cannot tell them apart -- but a job claiming
+    ' to have removed a file that was never there is claiming work it did not
+    ' do, and that difference matters when reading back what happened.
+    '
+    ' The pause is a parameter so the tests can drive the loop at zero cost. It
+    ' is NOT a fixed wait standing in for a condition: the condition here really
+    ' is the filesystem's answer, which is checked every time round.
+    ' ---------------------------------------------------------------------------
+    Public Function RemoveWithRetry(ByVal path As String, _
+                                    ByVal maxAttempts As Long, _
+                                    ByVal pauseMs As Long) As String
+        On Error Resume Next
+
+        If Len(Trim(path)) = 0 Then
+            Return RemovalOutcome(False, "no path was given", 0)
+        End If
+
+        Dim oFso As Object
+        Set oFso = CreateObject(PROGID_FILESYSTEM)
+        If Err.Number <> 0 Then
+            Dim strFsoError As String
+            strFsoError = Err.Description
+            Err.Clear
+            Return RemovalOutcome(False, "no file system access: " & strFsoError, 0)
+        End If
+
+        ' Nothing to do. Reported as removed -- the caller wanted the file gone
+        ' and it is -- but with no attempts, so the reading stays honest.
+        If Not oFso.FileExists(path) Then
+            Err.Clear
+            Return RemovalOutcome(True, "", 0)
+        End If
+
+        Dim lngAttempt As Long
+        Dim strLastError As String
+        strLastError = ""
+
+        For lngAttempt = 1 To maxAttempts
+            Err.Clear
+            oFso.DeleteFile path
+
+            If Err.Number <> 0 Then
+                strLastError = "error " & CStr(Err.Number) & ": " & Err.Description
+                Err.Clear
+            End If
+
+            ' THE VERDICT IS THE FILESYSTEM, NOT THE ERROR. DeleteFile can raise
+            ' on a file that is nonetheless gone, and can return quietly on one
+            ' that is not. Asking again is the only reading that settles it.
+            If Not oFso.FileExists(path) Then
+                Err.Clear
+                Return RemovalOutcome(True, "", lngAttempt)
+            End If
+
+            ' Do not pay for a pause after the last attempt: nothing follows it.
+            If lngAttempt < maxAttempts AndAlso pauseMs > 0 Then PauseFor(pauseMs)
+        Next
+
+        Err.Clear
+
+        If Len(strLastError) = 0 Then
+            strLastError = "the file could not be deleted and no reason was reported"
+        End If
+
+        Return RemovalOutcome(False, _
+            "could not remove " & path & " after " & CStr(maxAttempts) & _
+            " attempts; it may be open in another Access instance (" & strLastError & ")", _
+            maxAttempts)
+    End Function
+
+    ' The outcome of one removal: whether the file ended up gone, why not, and
+    ' how many attempts it cost.
+    Private Function RemovalOutcome(ByVal removed As Boolean, _
+                                    ByVal reason As String, _
+                                    ByVal attempts As Long) As String
+        Return "{" & _
+            JsonHelpers.JsonPair("removed", JsonHelpers.JsonBool(removed)) & "," & _
+            JsonHelpers.JsonPair("reason", JsonHelpers.JsonString(reason)) & "," & _
+            JsonHelpers.JsonPair("attempts", JsonHelpers.JsonLong(attempts)) & "}"
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The job's envelope.
+    '
+    ' A FAILED REMOVAL IS STILL A SUCCESSFUL JOB. The request was delivered and
+    ' understood perfectly; what it found was a file it could not delete.
+    ' Reporting a transport failure would invite a caller to retry a request
+    ' that arrived exactly as intended.
+    ' ---------------------------------------------------------------------------
+    Public Function UninstalledEnvelope(ByVal removed As Boolean, _
+                                        ByVal reason As String, _
+                                        ByVal attempts As Long) As String
+        Return ErrorBoundary.Success(OPERATION_UNINSTALL, _
+            JsonHelpers.JsonPair("removed", JsonHelpers.JsonBool(removed)) & "," & _
+            JsonHelpers.JsonPair("reason", JsonHelpers.JsonString(reason)) & "," & _
+            JsonHelpers.JsonPair("attempts", JsonHelpers.JsonLong(attempts)))
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Close the session that asked for this.
+    '
+    ' Nothing here raises to the caller. A handle that no longer resolves means
+    ' the session has already gone, which is the state being aimed at -- failing
+    ' the job over it would report a problem where the goal was met early.
+    ' ---------------------------------------------------------------------------
+    Private Sub QuitCaller(ByVal hAccess As LongPtr)
+        On Error Resume Next
+
+        Dim oApp As Object
+        Dim strBindError As String
+        If Not InstanceBinding.TryBind(hAccess, oApp, strBindError) Then
+            Err.Clear
+            Exit Sub
+        End If
+
+        oApp.Quit
+        Err.Clear
+        Set oApp = Nothing
+        Err.Clear
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' Tell the user, because the process that would normally do it is gone.
+    '
+    ' REACHED ONLY WHEN THE REQUEST ASKED FOR IT. This is the one place a worker
+    ' job puts something on screen, and it does so on the caller's explicit
+    ' instruction rather than on its own judgement -- the caller being the only
+    ' party that knows whether anybody is watching.
+    '
+    ' THIS IS NOT ERROR REPORTING, AND THE DISTINCTION IS WORTH HOLDING ONTO.
+    ' An error boundary must never show a dialog: it exists to turn a failure
+    ' into a well-formed result its caller can read, and a dialog delivers
+    ' nothing to a caller while blocking the process that owed it an answer.
+    ' That rule is untouched here -- this job returns its envelope through the
+    ' ordinary channel whether or not a dialog was shown, and a failure is
+    ' reported there either way.
+    '
+    ' What this is instead: a message to a PERSON, delivered on behalf of a
+    ' caller that asked for it and then ceased to exist. The envelope goes to
+    ' the caller; the dialog goes to the user. They are different recipients
+    ' with different needs, and in this one job the first of them is gone.
+    '
+    ' Never raises. A dialog that failed to appear must not also fail the
+    ' uninstall it was reporting on.
+    ' ---------------------------------------------------------------------------
+    Private Sub NotifyUser(ByVal removed As Boolean, _
+                           ByVal addInPath As String, _
+                           ByVal reason As String)
+        On Error Resume Next
+
+        If removed Then
+            MsgBox "Version Control System has been uninstalled.", _
+                   MB_ICONINFORMATION Or MB_IN_FRONT, "Uninstall Complete"
+        Else
+            MsgBox "The add-in could not be removed:" & vbCrLf & vbCrLf & _
+                   addInPath & vbCrLf & vbCrLf & _
+                   "It may still be open in another instance of Microsoft Access. " & _
+                   "You can delete the file manually once Access is closed." & _
+                   vbCrLf & vbCrLf & reason, _
+                   MB_ICONEXCLAMATION Or MB_IN_FRONT, "Uninstall Incomplete"
+        End If
+
+        Err.Clear
+    End Sub
+
+    ' A pause that does not depend on a script host. Sleep is declared locally
+    ' rather than reached for through a shell object, which would mean starting
+    ' a process to do nothing for a second.
+    ' Aliased rather than declared under its own name, as every other module
+    ' here does: a bare Sleep collides with names already in scope, and the
+    ' alias keeps the declaration local to the module that needs it.
+    Private Declare PtrSafe Sub SleepRetry Lib "kernel32" Alias "Sleep" (ByVal dwMilliseconds As Long)
+
+    Private Sub PauseFor(ByVal milliseconds As Long)
+        On Error Resume Next
+        SleepRetry milliseconds
+        Err.Clear
+    End Sub
+
+End Module

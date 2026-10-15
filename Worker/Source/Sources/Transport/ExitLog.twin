@@ -1,0 +1,162 @@
+Module ExitLog
+
+    ' ===========================================================================
+    ' A DURABLE RECORD OF WHAT EACH WORKER PROCESS DID, written beside the job it
+    ' was given.
+    '
+    ' WHY THIS EXISTS. Worker processes were observed starting and then dying
+    ' without publishing: the .started marker was on disk, the .result file stayed
+    ' zero bytes, and the caller spent its entire timeout waiting for an answer
+    ' that was never coming. Nothing about that was diagnosable after the fact,
+    ' because everything this process says goes to Console.WriteLine -- and a job
+    ' that was DISPATCHED has no one reading stdout by the time it speaks. The
+    ' process died silently and left the question open.
+    '
+    ' So this writes to a file instead. It is not a general logging facility and
+    ' should not become one: it records the few transitions that distinguish a
+    ' worker that finished from one that stopped partway.
+    '
+    ' APPEND, NOT OVERWRITE, and one file per day rather than per job. The
+    ' failures are intermittent and rare -- three in thirty-seven -- so the
+    ' record has to survive the dozens of successful runs between them. A
+    ' per-job file would be deleted with its job; a single overwritten file would
+    ' hold only the last run, which is never the interesting one.
+    '
+    ' NOTHING HERE MAY RAISE OR BLOCK. It runs on the worker's only thread, on
+    ' the path a real job takes, including the failure path. A diagnostic that
+    ' threw while recording a death would destroy the evidence it exists to
+    ' capture, and one that blocked on a locked file would turn a fast job into
+    ' a hang. Every entry point swallows its own errors and returns.
+    ' ===========================================================================
+
+    ' Declared here rather than shared: every module that needs the pid declares
+    ' its own Private copy, which is the existing convention in this project
+    ' (StartedMarker and WindowProbe both do). Following it rather than
+    ' introducing a second pattern for one caller.
+    Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+
+    Private Const PROGID_FILESYSTEM As String = "Scripting.FileSystemObject"
+
+    ' ForAppending = 8. Named rather than repeated, because the literal 8 next to
+    ' a file open reads as a size or a mode number to anyone who has not memorised
+    ' the FSO constants.
+    Private Const FOR_APPENDING As Long = 8
+
+    ' ---------------------------------------------------------------------------
+    ' Record one transition for a job.
+    '
+    ' The stage is a short fixed token -- "start", "dispatched", "published",
+    ' "publish-failed", "fatal" -- so a reader can follow one job's line through
+    ' the file without parsing prose. A job that reaches "published" is complete;
+    ' a job whose last line is "dispatched" died between doing the work and
+    ' delivering it, which is exactly the case under investigation.
+    ' ---------------------------------------------------------------------------
+    Public Sub Note(ByVal resultPath As String, ByVal stage As String, _
+                    ByVal detail As String)
+        On Error GoTo Failed
+
+        Dim strLog As String
+        strLog = LogPathFor(resultPath)
+        If Len(strLog) = 0 Then Exit Sub
+
+        Dim oFso As Object
+        Set oFso = CreateObject(PROGID_FILESYSTEM)
+
+        ' OpenTextFile(path, ForAppending, create:=True). The create flag matters:
+        ' the first worker of the day would otherwise have nothing to append to
+        ' and would record nothing at all.
+        Dim oStream As Object
+        Set oStream = oFso.OpenTextFile(strLog, FOR_APPENDING, True)
+
+        oStream.WriteLine Timestamp() & vbTab & _
+            "pid=" & CStr(GetCurrentProcessId()) & vbTab & _
+            "stage=" & stage & vbTab & _
+            "job=" & JobNameFor(resultPath) & vbTab & _
+            detail
+
+        oStream.Close
+
+        Exit Sub
+
+    Failed:
+        ' Swallowed deliberately. A worker must not fail because it could not
+        ' write a diagnostic -- and if the log is unwritable, the job's own
+        ' result is the thing that still has to get through.
+        Err.Clear
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' The log lives beside the job files, one per day.
+    '
+    ' Beside the jobs because that is the folder a person already opens when a
+    ' job misbehaves, and because it needs no new configuration to find. Per day
+    ' so the file stays readable while still spanning the many runs between two
+    ' intermittent failures.
+    ' ---------------------------------------------------------------------------
+    Public Function LogPathFor(ByVal resultPath As String) As String
+        On Error GoTo Failed
+
+        If Len(Trim(resultPath)) = 0 Then Return ""
+
+        Dim lngSlash As Long
+        lngSlash = InStrRev(resultPath, "\")
+        If lngSlash = 0 Then Return ""
+
+        Return Left(resultPath, lngSlash) & "worker-" & DateStamp() & ".log"
+
+    Failed:
+        Err.Clear
+        Return ""
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The job's own name, so one job's lines can be followed through a file that
+    ' holds many. The result path's file name is already unique per job -- it is
+    ' the reservation that guarantees two processes cannot share one.
+    ' ---------------------------------------------------------------------------
+    Public Function JobNameFor(ByVal resultPath As String) As String
+        On Error GoTo Failed
+
+        If Len(Trim(resultPath)) = 0 Then Return "(none)"
+
+        Dim lngSlash As Long
+        lngSlash = InStrRev(resultPath, "\")
+        If lngSlash = 0 Then Return resultPath
+
+        Return Mid(resultPath, lngSlash + 1)
+
+    Failed:
+        Err.Clear
+        Return "(unreadable)"
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Sortable, fixed-width, and locale-independent.
+    '
+    ' Format$ with a locale-dependent picture would produce a different shape on
+    ' a machine with different regional settings, and these lines are compared by
+    ' eye and by simple text tools. Built from the parts instead.
+    ' ---------------------------------------------------------------------------
+    Public Function Timestamp() As String
+        On Error GoTo Failed
+        Return DateStamp() & " " & _
+            Pad2(Hour(Now)) & ":" & Pad2(Minute(Now)) & ":" & Pad2(Second(Now))
+    Failed:
+        Err.Clear
+        Return "(no timestamp)"
+    End Function
+
+    Public Function DateStamp() As String
+        On Error GoTo Failed
+        Return CStr(Year(Now)) & Pad2(Month(Now)) & Pad2(Day(Now))
+    Failed:
+        Err.Clear
+        Return "00000000"
+    End Function
+
+    Private Function Pad2(ByVal value As Long) As String
+        If value < 10 Then Return "0" & CStr(value)
+        Return CStr(value)
+    End Function
+
+End Module

@@ -1,0 +1,327 @@
+Module SaveVbaProjectJob
+
+    ' ===========================================================================
+    ' Saves the caller's VBA project, from outside the stack being saved.
+    '
+    ' WHY IT CANNOT BE DONE IN PROCESS. Executing the VBE's Save command from
+    ' inside the VBA stack that is being saved reports success and saves nothing.
+    ' Upstream measured that, tried three other mechanisms, and documented all of
+    ' them as dropped: saving individual modules cannot save form and report class
+    ' modules at all; acCmdSaveAllModules raises unless a module window is active
+    ' and is widely reported to do nothing when it does run; and resetting the
+    ' project first broke export. Running the same command from another process is
+    ' what works, and that is the whole reason this job exists.
+    '
+    ' WHICH PROJECT, AND WHY IT IS NOT OBVIOUS. The caller's session has several
+    ' projects loaded -- its own database and the add-in at least -- and the VBE's
+    ' ActiveVBProject is whichever the user last touched. Saving that one would
+    ' report success while leaving the caller's work unsaved. The project is
+    ' therefore resolved by FILE NAME against the caller's current database.
+    '
+    ' MATCHED BY FILE NAME, NEVER BY PROJECT NAME: two projects routinely share a
+    ' name -- an add-in loaded beside a copy of itself is the standard case -- and
+    ' a name match returns whichever the collection yields first, which is not a
+    ' decision anybody made.
+    '
+    ' BOUND BY WINDOW HANDLE, not by a file moniker. The mechanism this replaces
+    ' used GetObject(<database path>), which identifies a FILE: with two sessions
+    ' holding the same database it resolves to whichever the moniker picks, and it
+    ' cannot bind at all when the caller's current database is the add-in itself
+    ' -- taking about twenty seconds to say so. A handle names one window, and the
+    ' binding round-trips hWndAccessApp to prove it got the session it asked for.
+    '
+    ' A MAPPED NETWORK DRIVE IS NORMALISED BEFORE MATCHING. The VBE reports
+    ' project file names as UNC, so a caller whose database is at Z:\db.accdb has
+    ' a project reporting \\server\share\db.accdb and the raw paths never compare
+    ' equal. The database path is therefore converted to its UNC form first, in
+    ' the same direction the mechanism this replaces used: normalise the CALLER's
+    ' path, then compare against the project's name as the VBE reports it.
+    ' ===========================================================================
+
+    Public Const OPERATION_SAVE_VBA As String = "save_vba_project"
+
+    ' The VBE's Save command on the Standard command bar, by id. Captions are
+    ' localised; an id is not.
+    Private Const VBE_CONTROL_SAVE As Long = 3
+
+    ' Scripting.FileSystemObject's DriveType for a mapped network drive. Written
+    ' out because a bare 3 beside a bare 3 for the Save control id is two
+    ' different meanings wearing the same face.
+    Private Const DRIVE_TYPE_REMOTE As Long = 3
+
+    ' File-system access goes through late binding rather than a library
+    ' reference. A twinBASIC reference pins an absolute path to a type library,
+    ' and this binary ships to machines whose Office and system layouts differ.
+    ' Declared per module, as every other module here does: a Private Const is
+    ' not visible across modules, and the compiler says so plainly.
+    Private Const PROGID_FILESYSTEM As String = "Scripting.FileSystemObject"
+
+    ' ---------------------------------------------------------------------------
+    ' Run the job: bind the caller's session, find its project, save it.
+    '
+    ' The order of the checks is the contract, not a style choice: each one that
+    ' comes first removes a way of acting on the WRONG session or the wrong
+    ' project, which is the failure this job's whole design is arranged against.
+    ' ---------------------------------------------------------------------------
+    Public Function Run(ByVal requestJson As String) As String
+        On Error GoTo Failed
+
+        ' 1. The handle. Refused rather than defaulted: a job that guessed which
+        '    session to act on could save somebody else's project and report
+        '    success for it.
+        '
+        '    READ AS A NUMBER FIRST, THEN AS A STRING. A handle is a number and a
+        '    JSON serialiser writes it bare, but ParseString returns empty for any
+        '    non-string value -- so reading it as a string alone reported 'no
+        '    window handle' for a request that plainly carried one. Both forms are
+        '    accepted because both are produced: this add-in builds its request
+        '    through a serialiser (bare number), while a caller assembling JSON by
+        '    hand tends to quote everything.
+        Dim hAccess As LongPtr
+        hAccess = CLngPtr(JsonHelpers.ParseLong(requestJson, "hwnd"))
+        If hAccess = 0 Then
+            hAccess = CLngPtr(Val(JsonHelpers.ParseString(requestJson, "hwnd")))
+        End If
+
+        If hAccess = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_SAVE_VBA, 0, _
+                "the request carried no usable window handle; there is no session to save")
+        End If
+        ' 2. The subject database. Without it there is nothing to match a project
+        '    against, and falling back to whatever the VBE had active is exactly
+        '    the mistake the matching rule exists to prevent.
+        Dim strDatabase As String
+        strDatabase = JsonHelpers.ParseString(requestJson, "payload")
+        If Len(Trim(strDatabase)) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_SAVE_VBA, 0, _
+                "the request named no database, so no project can be identified")
+        End If
+
+        ' 3. Bind. The handle is named in the failure because a caller that sent a
+        '    stale one cannot correct a message that does not say which it was.
+        Dim oApp As Object
+        Dim strBindError As String
+        If Not InstanceBinding.TryBind(hAccess, oApp, strBindError) Then
+            Return ErrorBoundary.Failure(OPERATION_SAVE_VBA, 0, _
+                "could not bind to window " & CStr(hAccess) & ": " & strBindError)
+        End If
+
+        ' 4. Find the caller's project among everything the session has loaded.
+        '
+        '    The path is normalised to UNC first. A mapped drive letter is a
+        '    per-session alias; the VBE reports what the file really is. Comparing
+        '    the caller's Z:\ against the project's \\server\share\ would find
+        '    nothing and report 'no matching project' for a database plainly open.
+        Dim strSubject As String
+        strSubject = ToUncPath(strDatabase)
+
+        Dim oProject As Object
+        Set oProject = FindProject(oApp, strSubject)
+        If oProject Is Nothing Then
+            ' Reported as a job that RAN and could not save, not as a transport
+            ' failure: the request was delivered and understood perfectly.
+            Return SavedEnvelope(False, _
+                "no loaded VBA project matches " & strSubject)
+        End If
+
+        ' 5. Save, but only if there is anything to save. Executing the command on
+        '    a clean project is not harmful, but it is also not free, and the
+        '    saved state is the answer either way.
+        Dim blnAlreadySaved As Boolean
+        blnAlreadySaved = ProjectIsSaved(oProject)
+        If blnAlreadySaved Then Return SavedEnvelope(True, "")
+
+        Dim strSaveError As String
+        If Not ExecuteSave(oApp, oProject, strSaveError) Then
+            Return SavedEnvelope(False, strSaveError)
+        End If
+
+        ' The verdict is the project's OWN state afterwards, not whether the
+        ' command was dispatched. The command reporting success while saving
+        ' nothing is the entire reason this job exists, so believing it here
+        ' would reproduce the defect in a new place.
+        Return SavedEnvelope(ProjectIsSaved(oProject), "")
+
+Failed:
+        Dim strWhy As String
+        strWhy = "the save job failed: error " & CStr(Err.Number) & ": " & Err.Description
+        Err.Clear
+        Return ErrorBoundary.Failure(OPERATION_SAVE_VBA, 0, strWhy)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Is this VBE project the one for that database?
+    '
+    ' Split out so the rule can be asserted without a live session. Comparison is
+    ' case-insensitive because the VBE reports FileName in upper case whatever
+    ' case the caller wrote, and an absent name on either side is never a match.
+    ' ---------------------------------------------------------------------------
+    Public Function IsProjectForDatabase(ByVal projectFileName As String, _
+                                         ByVal databasePath As String) As Boolean
+        If Len(Trim(projectFileName)) = 0 Then Return False
+        If Len(Trim(databasePath)) = 0 Then Return False
+        Return (StrComp(Trim(projectFileName), Trim(databasePath), vbTextCompare) = 0)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The verdict envelope: whether the project ended up saved, and why not.
+    '
+    ' A job that could not save is still a job that RAN, so this is a success
+    ' envelope carrying saved:false. Reporting a transport failure would have the
+    ' caller retry a request that was delivered perfectly.
+    ' ---------------------------------------------------------------------------
+    Public Function SavedEnvelope(ByVal saved As Boolean, ByVal reason As String) As String
+        Return ErrorBoundary.Success(OPERATION_SAVE_VBA, _
+            JsonHelpers.JsonPair("saved", JsonHelpers.JsonBool(saved)) & "," & _
+            JsonHelpers.JsonPair("reason", JsonHelpers.JsonString(reason)))
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' A path as the VBE would report it: a mapped drive letter resolved to the
+    ' share it points at.
+    '
+    ' WHY THIS IS NEEDED AT ALL. A drive letter is an alias belonging to one
+    ' logon session. The VBE does not report aliases -- it reports the file. So a
+    ' caller whose current database is Z:\db.accdb has a project whose FileName
+    ' is \\server\share\db.accdb, and a raw comparison finds nothing.
+    '
+    ' Anything that is not a remote drive is returned unchanged: a local path is
+    ' already what the VBE reports, and rewriting it would break the ordinary
+    ' case to serve the rare one.
+    '
+    ' Nothing raises. A path naming a drive that does not exist is a question
+    ' about a database that is not there, and the caller learns that from the
+    ' search finding no project -- not from an error about drive letters.
+    ' ---------------------------------------------------------------------------
+    Private Function ToUncPath(ByVal path As String) As String
+        On Error Resume Next
+
+        ToUncPath = path
+        If Len(Trim(path)) = 0 Then Exit Function
+
+        ' Already UNC. GetDriveName would return \\server\share here, and asking
+        ' GetDrive about it works, but there is nothing to translate.
+        If Left(path, 2) = "\\" Then Exit Function
+
+        Dim oFso As Object
+        Set oFso = CreateObject(PROGID_FILESYSTEM)
+
+        Dim strDriveName As String
+        strDriveName = oFso.GetDriveName(path)
+        If Err.Number <> 0 Or Len(strDriveName) = 0 Then
+            Err.Clear
+            Exit Function
+        End If
+
+        Dim oDrive As Object
+        Set oDrive = oFso.GetDrive(strDriveName)
+        If Err.Number <> 0 Or oDrive Is Nothing Then
+            Err.Clear
+            Exit Function
+        End If
+
+        ' 3 = Remote. Only a mapped network drive has a share behind it.
+        If oDrive.DriveType <> DRIVE_TYPE_REMOTE Then
+            Err.Clear
+            Exit Function
+        End If
+
+        Dim strShare As String
+        strShare = oDrive.ShareName
+        If Err.Number <> 0 Or Len(strShare) = 0 Then
+            Err.Clear
+            Exit Function
+        End If
+
+        ' Replace the drive letter only, and only at the START. A path can contain
+        ' its own drive letter again as ordinary text further along.
+        ToUncPath = strShare & Mid(path, Len(strDriveName) + 1)
+        Err.Clear
+
+    End Function
+
+
+    ' ---------------------------------------------------------------------------
+    ' The loaded project whose file is this database, or Nothing.
+    '
+    ' Reading a project's FileName can raise -- an unsaved or protected project
+    ' has none -- so each is read defensively. One unreadable project must not
+    ' stop the search: the one being looked for may be the next in the collection.
+    ' ---------------------------------------------------------------------------
+    Private Function FindProject(ByVal accessApp As Object, _
+                                 ByVal databasePath As String) As Object
+        On Error Resume Next
+
+        Dim oProject As Object
+        For Each oProject In accessApp.VBE.VBProjects
+            Dim strFileName As String
+            strFileName = ""
+            strFileName = oProject.FileName
+            Err.Clear
+
+            If IsProjectForDatabase(strFileName, databasePath) Then
+                Err.Clear
+                Return oProject
+            End If
+        Next
+
+        Err.Clear
+        Return Nothing
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' A project's saved state, read defensively. An unreadable state is reported
+    ' as NOT saved: claiming a project is clean when that could not be confirmed
+    ' would tell a caller its work is safe on no evidence.
+    ' ---------------------------------------------------------------------------
+    Private Function ProjectIsSaved(ByVal project As Object) As Boolean
+        On Error Resume Next
+        Dim blnSaved As Boolean
+        blnSaved = project.Saved
+        If Err.Number <> 0 Then
+            Err.Clear
+            Return False
+        End If
+        Return blnSaved
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Execute the VBE Save command against a project.
+    '
+    ' The project must be made ACTIVE first: the command acts on whatever the VBE
+    ' considers current, so without this it would save a different project and
+    ' report success for it.
+    ' ---------------------------------------------------------------------------
+    Private Function ExecuteSave(ByVal accessApp As Object, _
+                                 ByVal project As Object, _
+                                 ByRef outError As String) As Boolean
+        On Error Resume Next
+        outError = ""
+
+        Set accessApp.VBE.ActiveVBProject = project
+        If Err.Number <> 0 Then
+            outError = "the project could not be made active: " & Err.Description
+            Err.Clear
+            Return False
+        End If
+
+        Dim oControl As Object
+        Set oControl = accessApp.VBE.CommandBars.FindControl(, VBE_CONTROL_SAVE)
+        If Err.Number <> 0 Or oControl Is Nothing Then
+            outError = "the VBE Save control was not found"
+            Err.Clear
+            Return False
+        End If
+
+        oControl.Execute
+        If Err.Number <> 0 Then
+            outError = "the VBE Save command failed: " & Err.Description
+            Err.Clear
+            Return False
+        End If
+
+        Err.Clear
+        Return True
+    End Function
+
+End Module

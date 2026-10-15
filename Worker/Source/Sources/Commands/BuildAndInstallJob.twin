@@ -1,0 +1,1311 @@
+Module BuildAndInstallJob
+
+    ' ===========================================================================
+    ' Rebuild the add-in from source and install the result.
+    '
+    ' Waits for the calling Access to exit, builds the add-in from source in a
+    ' hidden instance, confirms it compiles, installs it, and reports which phase
+    ' stopped it if anything did -- with no window and no helper script. Three
+    ' things it turns on, each measured rather than assumed:
+    '
+    '   1. THE BUILD IS BuildHeadless, THROUGH THE API DISPATCHER. It is a method
+    '      on clsVersionControl, so Run "<lib>.BuildHeadless" fails with "cannot
+    '      find the procedure". The module-level API dispatcher is what
+    '      Application.Run can see.
+    '
+    '   2. THERE ARE TWO SUCCESS GATES. BuildHeadless returned
+    '      {"success":true,"errorCount":0} for a source tree containing an
+    '      undefined identifier under Option Explicit, and shipped the broken
+    '      code into the .accda. errorCount counts IMPORT errors. A build that
+    '      imports cleanly and does not compile is the case that would otherwise
+    '      be installed.
+    '
+    '   3. NO WINDOW. What this replaces is a .cmd written by
+    '      modInstall.OpenAddinFile -- ping as a sleep, a step counter instead of
+    '      a deadline, ECHO lines telling the user to wait -- launched with
+    '      Shell(..., vbNormalFocus). The worker has no window and polls
+    '      silently.
+    ' ===========================================================================
+
+    Public Const OPERATION_BUILD_INSTALL As String = "build_and_install"
+
+    ' The dispatcher that Application.Run can actually see, and the method name
+    ' it forwards to. Separated because the first is a path and the second is a
+    ' constant -- a caller builds one from its own library path and passes the
+    ' other through unchanged.
+    Private Const API_DISPATCHER As String = ".API"
+    Private Const BUILD_METHOD As String = "BuildHeadless"
+
+    ' The install's own door, bypassing the dispatcher -- see InstallEntryPoint
+    ' for why it cannot share the build's.
+    Private Const INSTALL_PROCEDURE As String = ".InstallHeadless"
+
+    ' Declared here rather than shared: every module needing the file system
+    ' declares its own, which is the existing convention in this project.
+    Private Const PROGID_FILESYSTEM As String = "Scripting.FileSystemObject"
+
+    ' ---------------------------------------------------------------------------
+    ' The Application.Run target for the build. NOT "<lib>.BuildHeadless".
+    '
+    ' BuildHeadless is a METHOD on clsVersionControl. Application.Run resolves
+    ' MODULE procedures, so asking it for the method by name fails with "cannot
+    ' find the procedure" -- measured, and it cost a probe run. modAPI.API is a
+    ' module function that reaches the method through CallByName, so the method
+    ' name travels as an ARGUMENT rather than as part of the target.
+    ' ---------------------------------------------------------------------------
+    Public Function BuildEntryPoint(ByVal installedLibPath As String) As String
+        On Error GoTo Failed
+        If Len(Trim(installedLibPath)) = 0 Then Return ""
+        Return installedLibPath & API_DISPATCHER
+    Failed:
+        Err.Clear
+        Return ""
+    End Function
+
+    Public Function BuildMethodName() As String
+        Return BUILD_METHOD
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The Application.Run target for the install. NOT "<lib>.API".
+    '
+    ' THE BUILD AND THE INSTALL GO THROUGH DIFFERENT DOORS, and the difference is
+    ' the whole reason this is a separate function rather than BuildEntryPoint
+    ' with another argument.
+    '
+    ' The build goes through modAPI.API because BuildHeadless is a METHOD, and
+    ' Application.Run cannot see methods. That is fine there: the build runs in
+    ' the installed add-in's code by design.
+    '
+    ' The install cannot. API redirects a call made from a database running its
+    ' own code to the INSTALLED add-in, and install is the one operation that must
+    ' run inside the file being installed -- InstallVCSAddin copies
+    ' CodeProject.FullName to the install folder. Sent through API, the call
+    ' reached the old installed add-in and raised 438 for a method it did not have;
+    ' with the method present it would instead install that file over itself and be
+    ' refused by the source-equals-destination guard. Both failures come from the
+    ' redirect, not from the install.
+    '
+    ' So the add-in exposes InstallHeadless as a MODULE procedure as well, which
+    ' Application.Run resolves by name -- and reaching it by name is what avoids
+    ' the dispatcher and its redirect.
+    ' ---------------------------------------------------------------------------
+    Public Function InstallEntryPoint(ByVal repoLibPath As String) As String
+        On Error GoTo Failed
+        If Len(Trim(repoLibPath)) = 0 Then Return ""
+        Return repoLibPath & INSTALL_PROCEDURE
+    Failed:
+        Err.Clear
+        Return ""
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Did the build pass its own gate?
+    '
+    ' Reads the structured result rather than matching English in a log. What
+    ' this replaces: polling a logs folder for a file containing "TOTAL
+    ' RUNTIME:", then testing for "Done. (" and the absence of "CRITICAL:" --
+    ' three substrings of English prose deciding whether a release proceeds.
+    '
+    ' `success` IS THE ARTEFACT SIGNAL, AND `errorCount` IS NOT. modBuild sets
+    ' `success` to `blnSuccess And (Operation.ErrorLevel <> eelCritical)`, where
+    ' blnSuccess is assigned only once the build has completed its work. The
+    ' severity ladder is explicit: eelWarning is "logged to file", eelError is
+    ' "displayed and logged" and the build CONTINUES, and only eelCritical
+    ' cancels the operation. So `success` already distinguishes "the build
+    ' produced something" from "something was logged along the way".
+    '
+    ' `errorCount` IS A TALLY OF EVERYTHING LOGGED, FROM ANY SOURCE, and is
+    ' deliberately not consulted here. Measured on the first real run of this
+    ' job: the build reported {"success":true,"errorCount":1} because the
+    ' accessibility probe timed out during it. That is orchestration noise -- it
+    ' says nothing about whether the source imported -- and refusing the install
+    ' over it was a false negative rather than a safety margin. The count
+    ' travels in the envelope for a human to read; it does not decide anything.
+    '
+    ' THE ARTEFACT CHECK THAT MATTERS IS THE COMPILE GATE, and it catches what a
+    ' count provably misses: a build that imports every source file cleanly and
+    ' produces code that does not compile, which errorCount reports as 0.
+    '
+    ' AN UNREADABLE ANSWER IS NOT A PASS. A build whose result cannot be parsed
+    ' is exactly as uninstallable as one that failed, and defaulting to success
+    ' would reinstate the failure this job exists to remove.
+    ' ---------------------------------------------------------------------------
+    Public Function BuildSucceeded(ByVal buildResultJson As String) As Boolean
+        On Error GoTo Failed
+
+        If Len(Trim(buildResultJson)) = 0 Then Return False
+
+        ' Cheap shape check before the parser, matching how job results are read
+        ' elsewhere: a value that is not an object cannot carry these fields, and
+        ' letting the parser raise on it would make a malformed answer look like
+        ' a defect rather than a refusal.
+        If Left(Trim(buildResultJson), 1) <> "{" Then Return False
+
+        Return JsonHelpers.ParseBool(buildResultJson, "success")
+
+    Failed:
+        Err.Clear
+        Return False
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Which gate stopped the job, given what passed.
+    '
+    ' The phase is the whole diagnostic value of the envelope. A caller that
+    ' cannot tell a build failure from a compile failure from an install failure
+    ' is back to a single opaque timeout, which is what this job replaces, and the
+    ' three want different responses: fix the source, fix the code, retry.
+    '
+    ' The order of the tests is the order of the gates, so the FIRST thing that
+    ' failed is what gets named -- not the last, which would report install for
+    ' a job that never reached it.
+    ' ---------------------------------------------------------------------------
+    Public Function PhaseFor(ByVal builtOk As Boolean, ByVal compiledOk As Boolean, _
+        ByVal installedOk As Boolean) As String
+
+        If Not builtOk Then Return "build"
+        If Not compiledOk Then Return "compile"
+        If Not installedOk Then Return "install"
+        Return "complete"
+
+    End Function
+
+    ' Install runs only when BOTH gates passed. Stated as its own function rather
+    ' than inlined, because "did we get far enough to install" is the question
+    ' the caller asks and the answer must not drift from PhaseFor's.
+    Public Function WouldInstall(ByVal builtOk As Boolean, ByVal compiledOk As Boolean) As Boolean
+        Return builtOk And compiledOk
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Does this phase leave the build instance open?
+    '
+    ' ONLY A COMPILE FAILURE DOES, and deliberately: the developer needs the
+    ' instance to run Debug > Compile and find the error, and closing it would
+    ' leave them with a failure message and nothing to inspect. This is the one
+    ' place the job does not clean up after itself, which is why it is a named
+    ' function with a test rather than a branch buried in the flow.
+    '
+    ' A BUILD failure does not qualify. Its errors are in the structured result
+    ' already, and the instance has nothing further to show.
+    ' ---------------------------------------------------------------------------
+    Public Function KeepsInstanceOpen(ByVal phase As String) As Boolean
+        Return (phase = "compile")
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Proof by observed effect.
+    '
+    ' A command exiting zero has reported that it RAN, not that it installed.
+    ' The installed file being written after the moment recorded before the
+    ' install is the evidence, and it is the same shape of proof the save job
+    ' uses -- a verdict the operation cannot fake by returning early.
+    '
+    ' STRICTLY AFTER, not "at or after". An unchanged timestamp means nothing was
+    ' written, which is the exact failure this guards: an installer that ran,
+    ' reported success and copied nothing.
+    ' ---------------------------------------------------------------------------
+    Public Function InstallProven(ByVal beforeUtc As Date, ByVal afterUtc As Date) As Boolean
+        On Error GoTo Failed
+        Return (afterUtc > beforeUtc)
+    Failed:
+        Err.Clear
+        Return False
+    End Function
+    ' False, permanently. A member rather than an absence, so the fact is
+    ' asserted by a test instead of being something a future reader has to infer
+    ' from the lack of code.
+    Public Function UsesBatchFile() As Boolean
+        Return False
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The envelopes.
+    '
+    ' One verdict field per job type -- accessible / saved / removed / installed
+    ' -- so a collector keyed by job id reads the right one and a well-formed
+    ' answer for the wrong job cannot be mistaken for this one.
+    '
+    ' The build's own result travels NESTED rather than flattened: it is the
+    ' add-in's JSON, and re-serialising its fields into this envelope would mean
+    ' maintaining a copy of a shape this job does not own.
+    ' ---------------------------------------------------------------------------
+    Public Function CompletedEnvelope(ByVal installed As Boolean, ByVal phase As String, _
+        ByVal buildResultJson As String, ByVal installedPath As String) As String
+
+        On Error GoTo Failed
+
+        Dim strBuild As String
+        strBuild = Trim(buildResultJson)
+        If Len(strBuild) = 0 Then strBuild = "null"
+        If Left(strBuild, 1) <> "{" Then strBuild = "null"
+
+        Return ErrorBoundary.Success(OPERATION_BUILD_INSTALL, _
+            JsonHelpers.JsonPair("installed", JsonHelpers.JsonBool(installed)) & "," & _
+            JsonHelpers.JsonPair("phase", JsonHelpers.JsonString(phase)) & "," & _
+            JsonHelpers.JsonPair("build", strBuild) & "," & _
+            JsonHelpers.JsonPair("installed_path", JsonHelpers.JsonString(installedPath)))
+
+    Failed:
+        Return ErrorBoundary.Failure(OPERATION_BUILD_INSTALL, Err.Number, _
+            "the job finished but its result could not be serialised: " & Err.Description)
+    End Function
+
+    ' A failure is still a well-formed answer. It names the phase that stopped
+    ' the job and carries a reason, because a caller that cannot tell WHY is in
+    ' the position this job exists to get callers out of.
+    '
+    ' Reported through Success, not Failure: the JOB ran correctly and produced a
+    ' verdict. `installed: false` is the verdict. A transport-level failure means
+    ' something else entirely -- that the job could not run at all -- and
+    ' conflating the two would make a refused install indistinguishable from a
+    ' worker that crashed.
+    Public Function FailedEnvelope(ByVal phase As String, ByVal reason As String) As String
+
+        On Error GoTo Failed
+
+        Return ErrorBoundary.Success(OPERATION_BUILD_INSTALL, _
+            JsonHelpers.JsonPair("installed", JsonHelpers.JsonBool(False)) & "," & _
+            JsonHelpers.JsonPair("phase", JsonHelpers.JsonString(phase)) & "," & _
+            JsonHelpers.JsonPair("reason", JsonHelpers.JsonString(reason)))
+
+    Failed:
+        Return ErrorBoundary.Failure(OPERATION_BUILD_INSTALL, Err.Number, _
+            "the job failed and its failure could not be serialised: " & Err.Description)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Fail, and tell the caller's status file about it.
+    '
+    ' REPORTED IN ONE PLACE RATHER THAN AT EVERY EXIT. Run has eighteen failure
+    ' returns, and a terminal status missing from any one of them leaves the
+    ' caller watching a file that never changes again -- which it cannot tell
+    ' from a rebuild still in progress. Patching eighteen call sites is exactly
+    ' the kind of edit where one gets missed, so the reporting lives here and
+    ' every exit goes through it.
+    '
+    ' The phase is translated to the vocabulary the add-in already writes and
+    ' reads -- build-failed, compile-failed, install-failed -- rather than
+    ' inventing a second set of names for the same states.
+    ' ---------------------------------------------------------------------------
+    ' ---------------------------------------------------------------------------
+    ' What the user should DO about a failure in this phase.
+    '
+    ' A message that only says what broke leaves the user where the status file
+    ' already left them. Each phase has a different next move, and the one that
+    ' matters most is the compile case: the instance is still open and the error
+    ' is findable in it, which is worth saying because the window looks like a
+    ' leftover rather than a deliberate handover.
+    '
+    ' Pure, and separate from the showing, so the WORDING can be asserted without
+    ' a test suite raising a modal dialog -- which in a headless process does not
+    ' fail a run, it hangs it.
+    ' ---------------------------------------------------------------------------
+    Public Function SuggestedActionFor(ByVal phase As String) As String
+        Select Case phase
+            Case "compile"
+                Return "Microsoft Access has been left open on the rebuilt file. " & _
+                       "Use Debug > Compile in the VBA editor to find the error, fix the " & _
+                       "source files, and run the rebuild again."
+            Case "build"
+                Return "Check the build log for the failing object, fix the source files, " & _
+                       "and run the rebuild again."
+            Case "install"
+                Return "The add-in was built and compiled, but installing it did not " & _
+                       "succeed. Check that the install folder is writable and that no " & _
+                       "other Access session is using the add-in, then run the rebuild again."
+            Case "caller_exit", "lock_wait"
+                Return "Close every open Microsoft Access session and run the rebuild again."
+            Case InstallRoutine.PHASE_CANCELLED
+                Return "Reopen Microsoft Access to carry on working."
+            Case Else
+                Return "The rebuild did not get as far as building. Check that Microsoft " & _
+                       "Access can be started and that the source folder is reachable, " & _
+                       "then run the rebuild again."
+        End Select
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The text of the failure dialog.
+    '
+    ' THE COUNTERPART TO THE SUCCESS MESSAGE, and it exists because its absence
+    ' was a real gap: a compile failure reported itself perfectly to the status
+    ' file and said NOTHING to the person sitting in front of it, who saw a build
+    ' run, a worker vanish and an Access window that looked stranded. The status
+    ' file is the right channel for an unattended caller and the wrong one for a
+    ' person.
+    ' ---------------------------------------------------------------------------
+    Public Function FailureMessage(ByVal phase As String, ByVal reason As String) As String
+        Return "The Version Control add-in could not be rebuilt." & vbCrLf & vbCrLf & _
+               reason & vbCrLf & vbCrLf & _
+               SuggestedActionFor(phase)
+    End Function
+
+    Public Function FailAndReport(ByVal statusFile As String, ByVal phase As String, _
+        ByVal reason As String, ByVal buildLog As String, ByVal phaseStarted As String, _
+        ByVal unattended As Boolean) As String
+
+        ' STATUS FIRST, DIALOG SECOND -- the same ordering the success path uses,
+        ' and for the same reason: a watcher polling the status file must never be
+        ' held up behind a modal dialog nobody has dismissed yet.
+        ReportStatus statusFile, StatusForPhase(phase), reason, buildLog, phaseStarted
+        NotifyFailed unattended, phase, reason
+        Return FailedEnvelope(phase, reason)
+
+    End Function
+
+    ' Show the failure, under the same attended-only rule as the success message.
+    ' Never raises: a failure that could not be announced is still a failure, and
+    ' the envelope and the status file both already carry it.
+    Private Sub NotifyFailed(ByVal unattended As Boolean, ByVal phase As String, _
+        ByVal reason As String)
+
+        On Error Resume Next
+
+        If Not ShouldNotify(unattended) Then Exit Sub
+
+        ' THE DIALOG REPORTS when one is up, and offers the restore once
+        ' the install had started. The message box remains only for when the
+        ' dialog could not be shown, and it is TOPMOST: a plain one lands behind
+        ' the user's window under the foreground lock.
+        If InstallRoutine.DialogShown() Then
+            InstallRoutine.EndFailure phase, reason, SuggestedActionFor(phase)
+        Else
+            MsgBox FailureMessage(phase, reason), _
+                vbExclamation Or vbSystemModal Or vbMsgBoxSetForeground, "Rebuild Failed"
+        End If
+
+        Err.Clear
+    End Sub
+
+    ' The add-in's status vocabulary for a given phase. Anything that failed
+    ' before the build began is a launch failure as far as the caller is
+    ' concerned -- it never got as far as building.
+    Public Function StatusForPhase(ByVal phase As String) As String
+        Select Case phase
+            Case "build":    Return "build-failed"
+            Case "compile":  Return "compile-failed"
+            Case "install":  Return "install-failed"
+            Case "cancelled": Return "cancelled"
+            Case Else:       Return "launch-failed"
+        End Select
+    End Function
+
+    ' ===========================================================================
+    ' THE ORCHESTRATION.
+    '
+    ' Everything above is decision logic, unit-tested and free of I/O. This part
+    ' does the process work, and it is separated for the reason that separation
+    ' always earns here: the decisions can be tested in milliseconds without
+    ' spawning Access, and the orchestration can then be read as a sequence of
+    ' named steps rather than a wall of branching.
+    '
+    ' THE SEQUENCE, and every step can refuse:
+    '   1. wait for the caller to exit        -- a KEPT handle, not a WMI poll
+    '   2. wait for its lock files to clear   -- a condition, not a sleep
+    '   3. spawn Access and open the repo     -- the build target, not the add-in
+    '   4. build via BuildHeadless            -- through the API dispatcher
+    '   5. compile the result                 -- the second gate
+    '   6. quit the build instance
+    '   7. keep the installed add-in, then install over COM in a hidden Access
+    '   8. prove the install by timestamp     -- observed effect, not exit code
+    '   9. reopen the installed add-in        -- attended only, so it can be trusted
+    '
+    ' Steps 7 to 9 are InstallRoutine's, the same routine the Install button uses.
+    '
+    ' WHAT STAYS IN VBA: what to build and how. The worker owns the process
+    ' choreography, which is the part VBA cannot do while it is the process being
+    ' closed and reopened.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function WaitForSingleObject Lib "kernel32" ( _
+        ByVal hHandle As LongPtr, ByVal dwMilliseconds As Long) As Long
+    Private Declare PtrSafe Function CloseHandle Lib "kernel32" (ByVal hObject As LongPtr) As Long
+
+    ' Opening with sharing DENIED is the only way to ask whether anything else
+    ' holds a file, and CreateFile is the only call here that takes a share mode.
+    Private Declare PtrSafe Function CreateFileW Lib "kernel32" ( _
+        ByVal lpFileName As LongPtr, _
+        ByVal dwDesiredAccess As Long, _
+        ByVal dwShareMode As Long, _
+        ByVal lpSecurityAttributes As LongPtr, _
+        ByVal dwCreationDisposition As Long, _
+        ByVal dwFlagsAndAttributes As Long, _
+        ByVal hTemplateFile As LongPtr) As LongPtr
+
+    Private Const GENERIC_READ As Long = &H80000000
+    Private Const GENERIC_WRITE As Long = &H40000000
+    Private Const OPEN_EXISTING As Long = 3
+    Private Const FILE_ATTRIBUTE_NORMAL As Long = &H80
+    Private Const INVALID_HANDLE_VALUE As LongPtr = -1
+    Private Declare PtrSafe Sub SleepBuild Lib "kernel32" Alias "Sleep" (ByVal dwMilliseconds As Long)
+
+    Private Const WAIT_OBJECT_0 As Long = 0
+
+    ' How long each wait may take before the job gives up and says which one.
+    ' Generous rather than tight: Access readiness was measured varying
+    ' 5.1-8.9 s on an IDLE machine, so a margin sized to a fast case is a coin
+    ' flip on a busy one. A deadline that is never reached costs nothing; one
+    ' reached early costs a false failure on a build that was still working.
+    Private Const CALLER_EXIT_MS As Long = 60000
+    Private Const LOCK_CLEAR_MS As Long = 30000
+    Private Const READY_MS As Long = 60000
+    Private Const POLL_MS As Long = 250
+
+    ' ---------------------------------------------------------------------------
+    ' Wait for a process to exit, by a handle opened while it was alive and KEPT.
+    '
+    ' NOT `Win32_Process WHERE ProcessId = <pid>` once a second, which is what
+    ' this replaces. That form is pid-reuse-vulnerable -- Windows recycles
+    ' process ids, so the query can return true for an unrelated process that
+    ' inherited the number, and the job then waits for a stranger to exit. A
+    ' handle opened before the wait refers to THAT process and nothing else, for
+    ' as long as it is held.
+    '
+    ' A pid that cannot be opened has already gone, which is the state being
+    ' waited for, so it is success rather than failure.
+    ' ---------------------------------------------------------------------------
+    Public Function WaitForProcessExit(ByVal processId As Long, ByVal timeoutMs As Long) As Boolean
+        On Error GoTo Failed
+
+        If processId = 0 Then Return True
+
+        Dim hProc As LongPtr
+        hProc = WorkerProcess.OpenForWait(processId)
+        If hProc = 0 Then Return True
+
+        Dim lngResult As Long
+        lngResult = WaitForSingleObject(hProc, timeoutMs)
+        CloseHandle hProc
+
+        Return (lngResult = WAIT_OBJECT_0)
+
+    Failed:
+        Err.Clear
+        Return False
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Wait until the build target can actually be written.
+    '
+    ' ASKED OF THE DATABASE, NOT OF THE LOCK FILE, and that distinction is the
+    ' whole of this function. An earlier version waited for the `.laccdb` to
+    ' DISAPPEAR, which sounds equivalent and is not: **Access routinely leaves an
+    ' orphaned lock file behind**, and nobody ever deletes it. Measured on a real
+    ' rebuild -- no Access running, the `.accda` opening exclusively without
+    ' complaint, and a 64-byte `.laccdb` sitting beside it from a session that
+    ' ended minutes earlier. The job waited its full thirty seconds and refused a
+    ' build that could have started immediately.
+    '
+    ' The four states a lock file cannot distinguish are the same ones the
+    ' uninstall job documents: not open, open exclusively, open shared, and
+    ' crashed leaving an orphan. Two of those are byte-identical on disk. The
+    ' only reading that separates them is trying to OPEN the database with
+    ' sharing denied -- if that succeeds, nothing holds it, whatever files are
+    ' lying around.
+    '
+    ' A CONDITION, not a duration, which is the half that was right: what this
+    ' replaces is `WScript.Sleep 1000` ten times over, too long when the lock
+    ' clears at once and too short when it does not.
+    ' ---------------------------------------------------------------------------
+    Public Function WaitForLockRelease(ByVal databasePath As String, ByVal timeoutMs As Long) As Boolean
+        On Error GoTo Failed
+
+        If Len(Trim(databasePath)) = 0 Then Return True
+
+        Dim lngWaited As Long
+        Do While lngWaited < timeoutMs
+            If Not IsFileHeld(databasePath) Then Return True
+            SleepBuild POLL_MS
+            lngWaited = lngWaited + POLL_MS
+        Loop
+
+        Return Not IsFileHeld(databasePath)
+
+    Failed:
+        Err.Clear
+        Return False
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Is anything holding this file open?
+    '
+    ' Opening with sharing DENIED is the only way to ask. A file-system object
+    ' opens a held file quite happily -- measured while establishing this -- so
+    ' FileExists, GetFile and an ordinary read all answer a different question
+    ' than the one being asked. CreateFile is the only call here that takes a
+    ' share mode.
+    '
+    ' A file that is NOT THERE is not held. That is the right answer for a first
+    ' build, where the target does not exist yet.
+    ' ---------------------------------------------------------------------------
+    Public Function IsFileHeld(ByVal path As String) As Boolean
+        On Error GoTo Failed
+
+        If Len(Trim(path)) = 0 Then Return False
+
+        Dim oFso As Object
+        Set oFso = CreateObject(PROGID_FILESYSTEM)
+        If Not oFso.FileExists(path) Then Return False
+
+        Dim hFile As LongPtr
+        hFile = CreateFileW(StrPtr(path), GENERIC_READ Or GENERIC_WRITE, _
+            0, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0)
+
+        If hFile = INVALID_HANDLE_VALUE Then Return True
+
+        CloseHandle hFile
+        Return False
+
+    Failed:
+        Err.Clear
+        ' Could not tell. Reported as NOT held so an unreadable answer does not
+        ' block a build that would have worked -- the build itself fails loudly
+        ' enough if the file really is locked.
+        Return False
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Is this Access instance ready to be driven?
+    '
+    ' READINESS IS A CONDITION, and the script this job replaced did not check it
+    ' at all -- it slept a fixed two seconds and hoped. Full readiness was measured
+    ' varying 5.1-8.9 s on an idle machine, so that sleep was a coin flip rather
+    ' than a margin.
+    '
+    ' Asked by using the instance, not by asking whether it exists: a COM
+    ' reference can answer while the instance is still too early to drive. The
+    ' VBProjects collection is the reading that matters, because that is what
+    ' the build call needs, and it is the last thing to come up.
+    ' ---------------------------------------------------------------------------
+    Public Function WaitForReady(ByVal accessApp As Object, ByVal timeoutMs As Long) As Boolean
+        On Error GoTo Failed
+
+        If accessApp Is Nothing Then Return False
+
+        Dim lngWaited As Long
+        Dim lngCount As Long
+
+        Do While lngWaited < timeoutMs
+            On Error Resume Next
+            lngCount = accessApp.VBE.VBProjects.Count
+            If Err.Number = 0 And lngCount > 0 Then
+                Err.Clear
+                On Error GoTo Failed
+                Return True
+            End If
+            Err.Clear
+            On Error GoTo Failed
+
+            SleepBuild POLL_MS
+            lngWaited = lngWaited + POLL_MS
+        Loop
+
+        Return False
+
+    Failed:
+        Err.Clear
+        Return False
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Does the built add-in compile?
+    '
+    ' THE SECOND GATE, and the measured reason it exists: BuildHeadless returned
+    ' {"success":true,"errorCount":0} for a source tree containing an undefined
+    ' identifier under Option Explicit, and shipped the broken code into the
+    ' .accda. errorCount counts IMPORT errors. Without this step, code that does
+    ' not compile reaches the installed add-in.
+    '
+    ' Asked through the VBE rather than by running anything: IsCompiled is the
+    ' project's own answer, and forcing a compile first is what makes it
+    ' meaningful rather than merely current.
+    ' ---------------------------------------------------------------------------
+    Public Function CompilesCleanly(ByVal accessApp As Object) As Boolean
+        On Error GoTo Failed
+
+        If accessApp Is Nothing Then Return False
+
+        On Error Resume Next
+        accessApp.RunCommand 126   ' acCmdCompileAndSaveAllModules
+        Err.Clear
+        On Error GoTo Failed
+
+        Dim blnCompiled As Boolean
+        On Error Resume Next
+        blnCompiled = accessApp.IsCompiled
+        If Err.Number <> 0 Then
+            Err.Clear
+            On Error GoTo Failed
+            Return False
+        End If
+        On Error GoTo Failed
+
+        Return blnCompiled
+
+    Failed:
+        Err.Clear
+        Return False
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Rebuild the add-in from source and install the result.
+    '
+    ' EVERY STEP CAN REFUSE, AND THE PHASE SAYS WHICH ONE DID. That is the whole
+    ' diagnostic value of this job over what it replaces: a caller today gets a
+    ' status file and a log to read, and cannot tell a build failure from a
+    ' compile failure from an install that never happened.
+    '
+    ' THE INSTANCE IS LEFT OPEN ON A COMPILE FAILURE AND ONLY THEN. The developer
+    ' needs it to run Debug > Compile and find the error; closing it would leave
+    ' them a message and nothing to inspect. Every other exit tidies up.
+    ' ---------------------------------------------------------------------------
+    Public Function Run(ByVal requestJson As String) As String
+        On Error GoTo Failed
+
+        Dim strSource As String
+        strSource = JsonHelpers.ParseString(requestJson, "source_path")
+        If Len(Trim(strSource)) = 0 Then
+            Return FailedEnvelope("launch", "the request named no source folder to build from")
+        End If
+
+        Dim strLib As String
+        strLib = JsonHelpers.ParseString(requestJson, "installed_lib")
+        If Len(Trim(strLib)) = 0 Then
+            Return FailedEnvelope("launch", "the request named no installed library to build through")
+        End If
+
+        Dim blnUnattended As Boolean
+        blnUnattended = JsonHelpers.ParseBool(requestJson, "unattended")
+
+        Dim strStatusFile As String
+        strStatusFile = JsonHelpers.ParseString(requestJson, "status_file")
+
+        ' The .accda sits beside its own .src folder, which is how the caller
+        ' names the build target without passing it twice.
+        Dim strRepoAddIn As String
+        strRepoAddIn = RepoAddInFor(strSource)
+        If Len(strRepoAddIn) = 0 Then
+            Return FailedEnvelope("launch", _
+                "could not derive the add-in path from the source folder: " & strSource)
+        End If
+
+        Dim strPhaseStarted As String
+        strPhaseStarted = JsonHelpers.ParseString(requestJson, "phase_started")
+
+        ' REPORT BEFORE DOING ANYTHING. The caller wrote "launched" and is now
+        ' waiting up to fifteen seconds for that to change to anything else. This
+        ' write IS the handoff: without it the caller reports "launch-failed" for a
+        ' rebuild that is running perfectly well, and the two processes disagree
+        ' about what happened for the rest of the run.
+        ReportStatus strStatusFile, "building", "", "", strPhaseStarted
+
+        ' The progress dialog, when someone is there. The rebuild always
+        ' reopens the installed add-in for an attended user, so the trust prompt
+        ' can be answered; an unattended rebuild has nobody to answer it.
+        Dim blnOpenAfter As Boolean
+        blnOpenAfter = Not blnUnattended
+        InstallRoutine.Begin InstallFlow.KIND_REBUILD, blnOpenAfter, blnUnattended, ""
+        InstallRoutine.StepTo InstallFlow.STEP_CLOSE
+
+        ' 1. CLOSE THE CALLER, THEN WAIT FOR IT TO GO. It holds the add-in open,
+        '    and a build into a held file fails in ways that look like a build
+        '    error.
+        '
+        ' THE WORKER CLOSES IT, RATHER THAN IT CLOSING ITSELF, and that is a fix
+        ' rather than a preference. An add-in whose own VBA calls Application.Quit
+        ' on the instance hosting it crashes Access -- measured four times at an
+        ' identical fault offset in VBE7.DLL, the VBA engine, because the library
+        ' project is torn down while executing the code that asked for it.
+        '
+        ' Isolated by elimination, and the caller is the only variable that
+        ' matters:
+        '   bare Access, no database, no add-in        -> quits cleanly
+        '   add-in opened AS the current database      -> quits cleanly
+        '   add-in LOADED as an add-in, quit from HERE -> quits cleanly
+        '   add-in LOADED as an add-in, quit by itself -> CRASHES
+        '
+        ' So it is not the add-in being loaded, and not the ribbon. Binding by
+        ' WINDOW HANDLE from outside is what makes this possible, and it is the
+        ' same mechanism the uninstall job has used all along -- which is also
+        ' why that path was never at risk.
+        Dim hCaller As LongPtr
+        hCaller = CLngPtr(JsonHelpers.ParseLong(requestJson, "hwnd"))
+        If hCaller <> 0 Then QuitCaller(hCaller)
+
+        Dim lngCallerPid As Long
+        lngCallerPid = JsonHelpers.ParseLong(requestJson, "launch_pid")
+        If Not WaitForProcessExit(lngCallerPid, CALLER_EXIT_MS) Then
+            Return FailAndReport(strStatusFile, "caller_exit", _
+                "the Access session that requested the rebuild did not exit within " & _
+                CStr(CALLER_EXIT_MS \ 1000) & " seconds, so the add-in is still held open", "", strPhaseStarted, blnUnattended)
+        End If
+
+        ' 2. WAIT FOR ITS LOCK FILE. Exiting and releasing are not simultaneous.
+        If Not WaitForLockRelease(strRepoAddIn, LOCK_CLEAR_MS) Then
+            Return FailAndReport(strStatusFile, "lock_wait", _
+                "the build target is still locked after " & CStr(LOCK_CLEAR_MS \ 1000) & _
+                " seconds: " & strRepoAddIn, "", strPhaseStarted, blnUnattended)
+        End If
+
+        ' Cancel is checked BETWEEN steps: a step already running finishes.
+        If InstallRoutine.Cancelled() Then
+            Return FailAndReport(strStatusFile, InstallRoutine.PHASE_CANCELLED, _
+                "Cancelled before building; nothing was built or installed.", "", strPhaseStarted, blnUnattended)
+        End If
+        InstallRoutine.StepTo InstallFlow.STEP_BUILD
+
+        ' 3. SPAWN ACCESS AND OPEN THE BUILD TARGET.
+        '
+        '    The spawned instance opens the REPO .accda while the INSTALLED
+        '    add-in supplies the code. Those are different files, which is what
+        '    lets BuildHeadless run at all -- it refuses when CodeProject and
+        '    CurrentProject are the same file, and here they are not.
+        Dim oAccess As Object
+        Set oAccess = CreateObject("Access.Application")
+        If oAccess Is Nothing Then
+            Return FailAndReport(strStatusFile, "launch", "could not start an Access instance to build in", "", strPhaseStarted, blnUnattended)
+        End If
+
+        ' VISIBLE IN BOTH MODES, DELIBERATELY.
+        '
+        ' This is the window the user expects to see: Access reopens, the add-in's
+        ' build form shows progress, and it closes when the build finishes. That
+        ' happens on an unattended rebuild too -- "unattended" means nobody has to
+        ' ANSWER anything, not that the work hides itself. A rebuild that showed no
+        ' sign of running for a minute would be worse, not better.
+        '
+        ' It also has to stay visible for the failure path: when a build does not
+        ' compile, this instance is LEFT OPEN so the developer can use Debug >
+        ' Compile on it. An invisible instance left open is a process nobody can
+        ' reach.
+        On Error Resume Next
+        oAccess.SetOption "Error Trapping", 2
+        oAccess.Visible = True
+        oAccess.OpenCurrentDatabase strRepoAddIn
+        Dim lngOpenErr As Long
+        lngOpenErr = Err.Number
+        Dim strOpenDesc As String
+        strOpenDesc = Err.Description
+        Err.Clear
+        On Error GoTo Failed
+
+        If lngOpenErr <> 0 Then
+            QuitQuietly oAccess
+            Return FailAndReport(strStatusFile, "launch", _
+                "could not open the build target: " & strRepoAddIn & _
+                " (error " & CStr(lngOpenErr) & ": " & strOpenDesc & ")", "", strPhaseStarted, blnUnattended)
+        End If
+
+        If Not WaitForReady(oAccess, READY_MS) Then
+            QuitQuietly oAccess
+            Return FailAndReport(strStatusFile, "launch", _
+                "the build instance did not become ready within " & _
+                CStr(READY_MS \ 1000) & " seconds", "", strPhaseStarted, blnUnattended)
+        End If
+
+        ' 4. BUILD, through the API dispatcher because BuildHeadless is a method.
+        Dim strBuildResult As String
+        On Error Resume Next
+        strBuildResult = oAccess.Run(BuildEntryPoint(strLib), BuildMethodName(), strSource)
+        Dim lngRunErr As Long
+        lngRunErr = Err.Number
+        Dim strRunDesc As String
+        strRunDesc = Err.Description
+        Err.Clear
+        On Error GoTo Failed
+
+        If lngRunErr <> 0 Then
+            QuitQuietly oAccess
+            Return FailAndReport(strStatusFile, "build", _
+                "the build call failed: error " & CStr(lngRunErr) & ": " & strRunDesc, "", strPhaseStarted, blnUnattended)
+        End If
+
+        If Not BuildSucceeded(strBuildResult) Then
+            QuitQuietly oAccess
+            ReportStatus strStatusFile, "build-failed", _
+                "the build did not succeed: " & Left(strBuildResult, 400), _
+                JsonHelpers.ParseString(strBuildResult, "logPath"), strPhaseStarted
+            Return FailAndReport(strStatusFile, "build", _
+                "the build did not succeed: " & Left(strBuildResult, 400), "", strPhaseStarted, blnUnattended)
+        End If
+
+        ' The add-in names its own log, so the path travels with the result rather
+        ' than being reconstructed from a folder and a timestamp.
+        Dim strBuildLog As String
+        strBuildLog = JsonHelpers.ParseString(strBuildResult, "logPath")
+
+        If InstallRoutine.Cancelled() Then
+            QuitQuietly oAccess
+            Return FailAndReport(strStatusFile, InstallRoutine.PHASE_CANCELLED, _
+                "Cancelled after building; nothing was installed.", strBuildLog, strPhaseStarted, blnUnattended)
+        End If
+        InstallRoutine.StepTo InstallFlow.STEP_COMPILE
+
+        ReportStatus strStatusFile, "compiling", "", "", strPhaseStarted
+
+        ' 5. COMPILE. The gate that a clean build does not imply -- measured.
+        If Not CompilesCleanly(oAccess) Then
+            ' DELIBERATELY LEFT OPEN, with the editor visible. See the header.
+            On Error Resume Next
+            oAccess.VBE.MainWindow.Visible = True
+            Err.Clear
+            On Error GoTo Failed
+
+            ' THE REASON SAYS WHAT HAPPENED; SuggestedActionFor SAYS WHAT TO DO.
+            ' Keeping the advice out of the reason is what stops the dialog from
+            ' printing it twice, and keeps the status file's `error` field to the
+            ' fact an unattended caller actually wants.
+            Return FailAndReport(strStatusFile, "compile", _
+                "The rebuilt add-in does not compile, so it was not installed: " & _
+                strRepoAddIn, strBuildLog, strPhaseStarted, blnUnattended)
+        End If
+
+        ' 6. CLOSE THE BUILD INSTANCE and wait for its lock, so the installer is
+        '    not racing it for the same file.
+        QuitQuietly oAccess
+        Set oAccess = Nothing
+        WaitForLockRelease strRepoAddIn, LOCK_CLEAR_MS
+
+        ' STEPS 7 TO 9: INSTALL, PROVE AND REOPEN. First, which file to watch.
+        '
+        ' `verify_path` IS A PROOF TARGET, NOT AN INSTRUCTION, and the name says
+        ' so because the earlier one did not. The installer builds its
+        ' destination from persisted settings -- GetAddInFileName joins
+        ' GetInstallSettings.strInstallFolder with the add-in's base name -- and
+        ' the command line carries no destination at all. **Nothing a caller
+        ' passes can redirect the install.**
+        '
+        ' The earlier field was called `installed_path`, which reads like a
+        ' destination. A caller passing a different path did not get a different
+        ' install; it got a correct install and a FALSE `installed: false`,
+        ' because the timestamp proof then watched a file the installer never
+        ' writes. The path is still the caller's to supply -- it is only asking
+        ' "which file should I watch" -- but it is named for what it does.
+        Dim strInstalled As String
+        strInstalled = JsonHelpers.ParseString(requestJson, "verify_path")
+        If Len(Trim(strInstalled)) = 0 Then
+            Return FailAndReport(strStatusFile, "install", _
+                "the request named no verify_path, so a successful install could " & _
+                "not be told from a failed one", strBuildLog, strPhaseStarted, blnUnattended)
+        End If
+
+        ' Then InstallRoutine does steps 7 to 9 -- keep the previous version, install,
+        ' prove, reopen -- exactly as for the Install button. The install runs OVER
+        ' COM in an Access with no window,
+        ' because a command-line Access always shows one and can only report through
+        ' a side channel (see InstallOverCom); the result is then proven by the
+        ' installed file's timestamp, because "success" and "the file moved" are
+        ' different claims and this job has been bitten by trusting the wrong one.
+        Dim strFailPhase As String
+        Dim strInstallProblem As String
+        strInstallProblem = InstallRoutine.InstallVerifyOpen(strRepoAddIn, strInstalled, blnOpenAfter, _
+            JsonHelpers.ParseString(requestJson, "access_path"), strStatusFile, strBuildLog, _
+            strPhaseStarted, strFailPhase)
+        If Len(strInstallProblem) > 0 Then
+            Return FailAndReport(strStatusFile, strFailPhase, strInstallProblem, _
+                strBuildLog, strPhaseStarted, blnUnattended)
+        End If
+
+        ' THE TERMINAL STATUS, and the caller's only way to learn it succeeded.
+        ReportStatus strStatusFile, "complete", "", strBuildLog, strPhaseStarted
+
+        ' Then tell the person, if a person asked. Written AFTER the status so a
+        ' watcher polling the file is never held up behind a modal dialog.
+        NotifyInstalled blnUnattended, strInstalled
+
+        Return CompletedEnvelope(True, "complete", strBuildResult, strInstalled)
+
+    Failed:
+        Dim strWhy As String
+        strWhy = "error " & CStr(Err.Number) & ": " & Err.Description
+        Err.Clear
+        Return FailAndReport(strStatusFile, "launch", "the rebuild could not run: " & strWhy, strBuildLog, strPhaseStarted, blnUnattended)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Report progress to the file the caller is watching.
+    '
+    ' THIS IS THE ONLY CHANNEL BACK, and without it the caller cannot tell a
+    ' running rebuild from a dead one. The job's first act is to close the Access
+    ' session that asked for it, so there is nobody left to read an envelope --
+    ' the status file is what survives that, and `WaitForRebuildHandoff` is
+    ' already watching it on the other side.
+    '
+    ' THE HANDOFF DEPENDS ON THE FIRST WRITE. The caller writes "launched" just
+    ' before starting the worker, then waits up to fifteen seconds for the status
+    ' to change to ANYTHING else. A worker that never writes leaves it reading
+    ' "launched" forever, which is indistinguishable from a worker that died on
+    ' startup -- so the caller reports "launch-failed" for a rebuild that is
+    ' running perfectly well, and the two processes disagree about what happened.
+    ' Writing "building" as the first act is what makes the handoff mean
+    ' something.
+    '
+    ' THE SHAPE IS THE ADD-IN'S, not this job's: status, error, buildLog,
+    ' phaseStarted, updated. `phaseStarted` is carried through unchanged from the
+    ' request because it identifies the ATTEMPT -- the caller stamped it when it
+    ' claimed the file, and rewriting it here would make each phase look like a
+    ' new run.
+    '
+    ' Never raises and never fails the job. A rebuild that worked but could not
+    ' write its status is still a rebuild that worked.
+    ' ---------------------------------------------------------------------------
+    Public Sub ReportStatus(ByVal statusFile As String, ByVal status As String, _
+        ByVal errorText As String, ByVal buildLog As String, ByVal phaseStarted As String)
+
+        On Error GoTo Failed
+
+        If Len(Trim(statusFile)) = 0 Then Exit Sub
+
+        Dim strJson As String
+        strJson = "{" & _
+            JsonHelpers.JsonPair("status", JsonHelpers.JsonString(status)) & "," & _
+            JsonHelpers.JsonPair("error", JsonHelpers.JsonString(errorText)) & "," & _
+            JsonHelpers.JsonPair("buildLog", JsonHelpers.JsonString(buildLog)) & "," & _
+            JsonHelpers.JsonPair("phaseStarted", JsonHelpers.JsonString(phaseStarted)) & "," & _
+            JsonHelpers.JsonPair("updated", JsonHelpers.JsonString(NowStamp())) & "}"
+
+        Dim oStream As Object
+        Set oStream = CreateObject("ADODB.Stream")
+        oStream.Type = 2                 ' adTypeText
+        oStream.Charset = "utf-8"
+        oStream.Open
+        oStream.WriteText strJson
+        oStream.SaveToFile statusFile, 2 ' adSaveCreateOverWrite
+        oStream.Close
+
+        Exit Sub
+
+    Failed:
+        ' Swallowed deliberately -- see the note above.
+        Err.Clear
+    End Sub
+
+    ' The add-in's timestamp format, matched exactly so a file written by either
+    ' side reads the same to the other.
+    Private Function NowStamp() As String
+        On Error GoTo Failed
+        Return CStr(Year(Now)) & "-" & Pad2(Month(Now)) & "-" & Pad2(Day(Now)) & " " & _
+            Pad2(Hour(Now)) & ":" & Pad2(Minute(Now)) & ":" & Pad2(Second(Now))
+    Failed:
+        Err.Clear
+        Return ""
+    End Function
+
+    Private Function Pad2(ByVal value As Long) As String
+        If value < 10 Then Return "0" & CStr(value)
+        Return CStr(value)
+    End Function
+    ' The .accda beside a "<name>.accda.src" folder. Derived rather than passed
+    ' so the caller names one thing and the two cannot disagree.
+    Public Function RepoAddInFor(ByVal sourcePath As String) As String
+        On Error GoTo Failed
+
+        Dim strClean As String
+        strClean = Trim(sourcePath)
+        If Len(strClean) = 0 Then Return ""
+        If Right(strClean, 1) = "\" Then strClean = Left(strClean, Len(strClean) - 1)
+
+        ' The folder is "<something>.accda.src"; the database is that name minus
+        ' the .src suffix.
+        If LCase(Right(strClean, 4)) <> ".src" Then Return ""
+        Return Left(strClean, Len(strClean) - 4)
+
+    Failed:
+        Err.Clear
+        Return ""
+    End Function
+
+    ' The lock file for a database. Access names it after the ENGINE, so an
+    ' .accda locks as .laccdb -- not .laccda.
+    Public Function LockFileFor(ByVal databasePath As String) As String
+        On Error GoTo Failed
+
+        Dim lngDot As Long
+        lngDot = InStrRev(databasePath, ".")
+        If lngDot = 0 Then Return ""
+        Return Left(databasePath, lngDot - 1) & ".laccdb"
+
+    Failed:
+        Err.Clear
+        Return ""
+    End Function
+
+    ' When a file was last written, or a zero date if it is not there. A missing
+    ' file reads as "never", which makes the before/after comparison work on a
+    ' first install as well as an upgrade.
+    Public Function FileWrittenAt(ByVal path As String) As Date
+        On Error GoTo Failed
+
+        If Len(Trim(path)) = 0 Then Return 0
+
+        Dim oFso As Object
+        Set oFso = CreateObject(PROGID_FILESYSTEM)
+        If Not oFso.FileExists(path) Then Return 0
+        Return oFso.GetFile(path).DateLastModified
+
+    Failed:
+        Err.Clear
+        Return 0
+    End Function
+    ' Quit an Access instance without letting a failure to quit become the
+    ' job's reported outcome. A quit that fails leaves a stray process, which is
+    ' worth less than a wrong verdict.
+    ' ---------------------------------------------------------------------------
+    ' Ask the caller's Access to close, from outside it.
+    '
+    ' BOUND BY WINDOW HANDLE, not by file moniker. A moniker identifies a FILE, so
+    ' it cannot name one session when two hold the same database -- and it cannot
+    ' bind at all when the current database is the add-in itself, which is exactly
+    ' the arrangement a rebuild runs in. The handle names one window and therefore
+    ' one instance.
+    '
+    ' A HANDLE THAT NO LONGER RESOLVES IS NOT AN ERROR. The session may have closed
+    ' itself already, and that is the state being aimed at. Same reasoning as the
+    ' uninstall job, which has quit its caller this way from the start.
+    ' ---------------------------------------------------------------------------
+    ' ---------------------------------------------------------------------------
+    ' Tell the user the install finished, when a user asked for it.
+    '
+    ' WHAT THIS REPLACES, and why it is here rather than where it used to be. The
+    ' batch file's last act was to OPEN the installed add-in, which ran AutoRun
+    ' down its "opened from the installed location" branch and showed
+    ' "Installation Complete!" before quitting again. The worker replaced the
+    ' batch file's waiting -- correctly -- but the reporting went with it, and a
+    ' rebuild completed in total silence.
+    '
+    ' REOPENING ACCESS TO SHOW A DIALOG IS NOT THE FIX. It costs a full Access
+    ' start to display one message box, and it puts UI back into a path that is
+    ' otherwise headless. The message is what the user wanted; the ceremony
+    ' around it was an artefact of the batch file having no other way to speak.
+    '
+    ' ATTENDED ONLY. An unattended caller -- CI, an MCP client, a scheduled
+    ' rebuild -- has nobody to read a dialog, and a modal box in a process with
+    ' no interactive user does not fail a job, it HANGS it. Silence is the
+    ' correct outcome there, and the status file already carries the result for
+    ' anything that wants to check.
+    ' ---------------------------------------------------------------------------
+    ' May this job show a message? Separated from the showing so the RULE can be
+    ' tested without a test suite raising a modal dialog -- which in a headless
+    ' process would hang the run rather than fail it.
+    Public Function ShouldNotify(ByVal unattended As Boolean) As Boolean
+        Return Not unattended
+    End Function
+
+    Private Sub NotifyInstalled(ByVal unattended As Boolean, ByVal installedPath As String)
+        On Error Resume Next
+
+        If Not ShouldNotify(unattended) Then Exit Sub
+
+        Dim strMessage As String
+        strMessage = "The Version Control add-in has been rebuilt and installed." & vbCrLf & vbCrLf & _
+                     installedPath & vbCrLf & vbCrLf & _
+                     "Please reopen any instances of Microsoft Access before using the add-in."
+
+        ' The dialog when one is up; otherwise a TOPMOST box, or it lands behind.
+        If InstallRoutine.DialogShown() Then
+            InstallRoutine.EndSuccess strMessage
+        Else
+            MsgBox strMessage, vbInformation Or vbSystemModal Or vbMsgBoxSetForeground, "Installation Complete"
+        End If
+
+        Err.Clear
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' Install the built add-in, through a COM-created Access that has no window.
+    '
+    ' The instance opens the freshly built .accda and calls its OWN InstallHeadless
+    ' -- the file installs itself, which is what /cmd INSTALL did and why the
+    ' installer has always run inside the thing being installed.
+    '
+    ' NOTE WHICH LIBRARY IS CALLED. The build ran through the INSTALLED add-in,
+    ' because that code was already on disk and working. The install runs through
+    ' the NEWLY BUILT one, because installing is the act of making it the installed
+    ' copy -- and an install driven by the old code would be installing a file it
+    ' knows nothing about. That is also why the dispatcher path is the repo file
+    ' here rather than strLib.
+    '
+    ' Returns the JSON InstallHeadless produced, or an empty string if the instance
+    ' could not be created or the call could not be made. Empty is not a failure
+    ' report -- the caller treats "no answer" and "answered no" differently.
+    ' ---------------------------------------------------------------------------
+    ' ---------------------------------------------------------------------------
+    ' Why the install could not be reached.
+    '
+    ' EVERY FAILURE IN HERE USED TO RETURN THE SAME EMPTY STRING -- the instance
+    ' not starting, the database not opening, the readiness wait expiring, the Run
+    ' raising, and the Run returning nothing were five different faults wearing one
+    ' message. Worse, the raising case cleared Err before anyone could read it, so
+    ' the one fact that identified the fault was destroyed on the way out. That is
+    ' the side-channel habit this worker exists to replace, reintroduced by hand.
+    '
+    ' The out-parameter carries the reason; the return value stays the installer's
+    ' own JSON so the caller's success test is unchanged.
+    ' ---------------------------------------------------------------------------
+    ' runErrNumber carries the Run's own error number, which tells a restore
+    ' that the previous version has no InstallHeadless (438 / 2517) apart from a
+    ' real failure.
+    Public Function InstallOverCom(ByVal repoAddInPath As String, _
+        ByRef unreachableBecause As String, Optional ByRef runErrNumber As Long) As String
+
+        On Error GoTo Failed
+
+        unreachableBecause = ""
+        runErrNumber = 0
+
+        Dim strTarget As String
+        strTarget = InstallEntryPoint(RepoLibPathFor(repoAddInPath))
+        If Len(strTarget) = 0 Then
+            unreachableBecause = "the installer's entry point could not be derived from " & repoAddInPath
+            Return ""
+        End If
+
+        Dim oAccess As Object
+        Set oAccess = CreateObject("Access.Application")
+        If oAccess Is Nothing Then
+            unreachableBecause = "a second Access instance could not be started to install from"
+            Return ""
+        End If
+
+        ' Named to the dialog, so a user abandoning a stuck restore ends THIS
+        ' instance and no other.
+        ProgressDialog.SetBusyProcess AccessProcessId(oAccess)
+
+        ' Deliberately NOT made visible. A COM instance starts windowless and stays
+        ' that way, which is the entire reason this path exists.
+        On Error Resume Next
+
+        ' TRUST THE FILE THIS INSTANCE OPENS. OpenCurrentDatabase goes through the
+        ' trust center like any other open, so an add-in outside a trusted location
+        ' runs its AutoExec with VBA disabled -- and the add-in's AutoExec then shows
+        ' "Add-in is not trusted" in an Access nobody can see, and the install waits
+        ' on that box forever. Measured: every restore hung this way, because the
+        ' backup subfolder is not itself trusted; a downloaded add-in installed with
+        ' the Install button from an untrusted folder would hang the same way.
+        ' msoAutomationSecurityLow (1) enables code in files THIS instance opens
+        ' programmatically -- the file the user chose to install, or the worker's
+        ' own copy of their previous version.
+        oAccess.AutomationSecurity = 1
+
+        oAccess.SetOption "Error Trapping", 2
+        oAccess.OpenCurrentDatabase repoAddInPath
+        Dim lngOpenErr As Long
+        lngOpenErr = Err.Number
+        Dim strOpenDesc As String
+        strOpenDesc = Err.Description
+        Err.Clear
+        On Error GoTo Failed
+
+        If lngOpenErr <> 0 Then
+            QuitQuietly oAccess
+            unreachableBecause = "the built add-in could not be opened to install from: " & _
+                repoAddInPath & " (error " & CStr(lngOpenErr) & ": " & strOpenDesc & ")"
+            Return ""
+        End If
+
+        If Not WaitForReady(oAccess, READY_MS) Then
+            QuitQuietly oAccess
+            unreachableBecause = "the install instance did not become ready within " & _
+                CStr(READY_MS \ 1000) & " seconds"
+            Return ""
+        End If
+
+        ' NOT THROUGH THE API DISPATCHER, unlike the build. modAPI.API redirects
+        ' any call made from a database running its own code to the INSTALLED
+        ' add-in -- correct for nearly everything, and exactly wrong for install,
+        ' which must run inside the file being installed. Routed through .API this
+        ' call reached the old installed add-in and raised 438 for a method only
+        ' the new one has; once both had it, it would have installed the installed
+        ' copy over itself. InstallHeadless is a module procedure precisely so it
+        ' can be reached by name, which is what avoids the redirect.
+        Dim strResult As String
+        On Error Resume Next
+        strResult = oAccess.Run(strTarget)
+        Dim lngRunErr As Long
+        lngRunErr = Err.Number
+        Dim strRunDesc As String
+        strRunDesc = Err.Description
+        Err.Clear
+        On Error GoTo Failed
+        runErrNumber = lngRunErr
+
+        QuitQuietly oAccess
+        Set oAccess = Nothing
+        ProgressDialog.SetBusyProcess 0
+
+        ' THE ERROR NUMBER IS KEPT, because it is the whole diagnosis. 438 means the
+        ' procedure was not found where it was looked for -- a dispatch problem, not
+        ' an install problem -- and saying only "could not be reached" sent the last
+        ' round chasing the install folder instead.
+        If lngRunErr <> 0 Then
+            unreachableBecause = "calling " & strTarget & " failed with error " & _
+                CStr(lngRunErr) & ": " & strRunDesc
+            Return ""
+        End If
+
+        If Len(Trim(strResult)) = 0 Then
+            unreachableBecause = "calling " & strTarget & " returned nothing, so the " & _
+                "installer ran but reported no outcome"
+            Return ""
+        End If
+
+        Return strResult
+
+    Failed:
+        Dim strWhy As String
+        strWhy = "error " & CStr(Err.Number) & ": " & Err.Description
+        Err.Clear
+        unreachableBecause = "the install could not be attempted: " & strWhy
+        Return ""
+    End Function
+
+    ' The library name for a database path -- the path without its extension, which
+    ' is how Application.Run addresses a project by file.
+    Public Function RepoLibPathFor(ByVal databasePath As String) As String
+        On Error GoTo Failed
+        Dim lngDot As Long
+        lngDot = InStrRev(databasePath, ".")
+        If lngDot = 0 Then Return databasePath
+        Return Left(databasePath, lngDot - 1)
+    Failed:
+        Err.Clear
+        Return ""
+    End Function
+
+    Public Sub QuitCaller(ByVal hAccess As LongPtr)
+        On Error Resume Next
+
+        Dim oApp As Object
+        Dim strBindError As String
+        If Not InstanceBinding.TryBind(hAccess, oApp, strBindError) Then
+            Err.Clear
+            Exit Sub
+        End If
+
+        oApp.Quit
+        Err.Clear
+        Set oApp = Nothing
+        Err.Clear
+    End Sub
+
+    Private Declare PtrSafe Function GetWindowThreadProcessId Lib "user32" _
+        (ByVal hWnd As LongPtr, ByRef lpdwProcessId As Long) As Long
+
+    ' The process behind a COM-created Access, by its main window. 0 if unknown.
+    Private Function AccessProcessId(ByVal accessApp As Object) As Long
+        On Error Resume Next
+        Dim lngPid As Long
+        GetWindowThreadProcessId(CLngPtr(accessApp.hWndAccessApp), lngPid)
+        Err.Clear
+        Return lngPid
+    End Function
+
+    Private Sub QuitQuietly(ByVal accessApp As Object)
+        On Error Resume Next
+        If Not accessApp Is Nothing Then accessApp.Quit 2   ' acQuitSaveNone
+        Err.Clear
+    End Sub
+
+End Module

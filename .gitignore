@@ -41,6 +41,7 @@ mcp/
 # Not committed: twinBASIC supplies them, and they are bulky (several hundred
 # files of control artwork per project) with no project-specific content.
 Ribbon/Source/Packages
+Worker/Source/Packages
 Shared/Source/Packages
 
 # VSCode settings

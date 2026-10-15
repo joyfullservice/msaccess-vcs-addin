@@ -1,0 +1,920 @@
+Module ProgressDialog
+
+    ' ===========================================================================
+    ' The progress dialog an ATTENDED install, rebuild or uninstall shows.
+    '
+    ' ON ITS OWN THREAD, because the job's thread blocks for minutes in
+    ' synchronous calls into Access. Measured: a window pumped on
+    ' a CreateThread thread answering every probe within 176 ms while the main
+    ' thread sat in a COM call and in Sleep, on both bitnesses.
+    '
+    ' TOPMOST, OR IT IS NOT SEEN. Under the foreground lock -- the user working
+    ' in another program -- a plain window lands BEHIND that program; topmost
+    ' windows land above it. And NOT ACTIVATABLE (WS_EX_NOACTIVATE), so it
+    ' never takes the user's keystrokes: a stray Enter cannot press a button, and
+    ' buttons are clicked with the mouse.
+    '
+    ' FOLLOWS THE WINDOWS APP THEME, with documented means only: the
+    ' AppsUseLightTheme value, DWMWA_USE_IMMERSIVE_DARK_MODE for the title bar,
+    ' and our own painting -- owner-drawn buttons, coloured statics, and in dark
+    ' mode an unthemed progress bar we can colour. Re-read on WM_SETTINGCHANGE,
+    ' so switching theme while the dialog is up repaints it.
+    '
+    ' THE MAIN THREAD NEVER TOUCHES A CONTROL DIRECTLY. It sends WM_SETTEXT and
+    ' PBM_SETPOS with a timeout, or sets module state and POSTS a private message
+    ' the dialog's own thread acts on. Module state is process-wide under
+    ' CreateThread, as the watchdog's stop flag already relies on.
+    '
+    ' CANCEL IS ONE CLICK. The button then stays down, disabled, reading
+    ' "Cancelling...", and the request is best effort: a flag this
+    ' process's job reads between steps, and the job's durable cancel marker
+    ' when the job has a result file.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function CreateThread Lib "kernel32" _
+        (ByVal lpThreadAttributes As LongPtr, ByVal dwStackSize As LongPtr, _
+         ByVal lpStartAddress As LongPtr, ByVal lpParameter As LongPtr, _
+         ByVal dwCreationFlags As Long, ByRef lpThreadId As Long) As LongPtr
+    Private Declare PtrSafe Function WaitForSingleObject Lib "kernel32" _
+        (ByVal hHandle As LongPtr, ByVal dwMilliseconds As Long) As Long
+    Private Declare PtrSafe Function CloseHandle Lib "kernel32" (ByVal hObject As LongPtr) As Long
+    Private Declare PtrSafe Sub SleepDialog Lib "kernel32" Alias "Sleep" (ByVal dwMilliseconds As Long)
+    Private Declare PtrSafe Function OpenProcess Lib "kernel32" _
+        (ByVal dwDesiredAccess As Long, ByVal bInheritHandle As Long, ByVal dwProcessId As Long) As LongPtr
+    Private Declare PtrSafe Function TerminateProcess Lib "kernel32" _
+        (ByVal hProcess As LongPtr, ByVal uExitCode As Long) As Long
+    Private Const PROCESS_TERMINATE As Long = &H1
+    Private Declare PtrSafe Function GetModuleHandleW Lib "kernel32" (ByVal lpModuleName As LongPtr) As LongPtr
+    Private Declare PtrSafe Sub CopyMemory Lib "kernel32" Alias "RtlMoveMemory" _
+        (ByRef Destination As Any, ByVal Source As LongPtr, ByVal Length As LongPtr)
+
+    Private Declare PtrSafe Function RegisterClassExW Lib "user32" (ByRef lpwcx As WNDCLASSEXW) As Integer
+    Private Declare PtrSafe Function CreateWindowExW Lib "user32" _
+        (ByVal dwExStyle As Long, ByVal lpClassName As LongPtr, ByVal lpWindowName As LongPtr, _
+         ByVal dwStyle As Long, ByVal x As Long, ByVal y As Long, ByVal nWidth As Long, _
+         ByVal nHeight As Long, ByVal hWndParent As LongPtr, ByVal hMenu As LongPtr, _
+         ByVal hInstance As LongPtr, ByVal lpParam As LongPtr) As LongPtr
+    Private Declare PtrSafe Function DefWindowProcW Lib "user32" _
+        (ByVal hWnd As LongPtr, ByVal uMsg As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr) As LongPtr
+    Private Declare PtrSafe Function GetMessageW Lib "user32" _
+        (ByRef lpMsg As MSGW, ByVal hWnd As LongPtr, ByVal wMsgFilterMin As Long, ByVal wMsgFilterMax As Long) As Long
+    Private Declare PtrSafe Function TranslateMessage Lib "user32" (ByRef lpMsg As MSGW) As Long
+    Private Declare PtrSafe Function DispatchMessageW Lib "user32" (ByRef lpMsg As MSGW) As LongPtr
+    Private Declare PtrSafe Sub PostQuitMessage Lib "user32" (ByVal nExitCode As Long)
+    Private Declare PtrSafe Function DestroyWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
+    Private Declare PtrSafe Function ShowWindow Lib "user32" (ByVal hWnd As LongPtr, ByVal nCmdShow As Long) As Long
+    Private Declare PtrSafe Function UpdateWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
+    Private Declare PtrSafe Function EnableWindow Lib "user32" (ByVal hWnd As LongPtr, ByVal bEnable As Long) As Long
+    Private Declare PtrSafe Function InvalidateRect Lib "user32" _
+        (ByVal hWnd As LongPtr, ByVal lpRect As LongPtr, ByVal bErase As Long) As Long
+    Private Declare PtrSafe Function PostMessageW Lib "user32" _
+        (ByVal hWnd As LongPtr, ByVal Msg As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr) As Long
+    Private Declare PtrSafe Function SendMessageW Lib "user32" _
+        (ByVal hWnd As LongPtr, ByVal Msg As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr) As LongPtr
+    Private Declare PtrSafe Function SendMessageTimeoutW Lib "user32" _
+        (ByVal hWnd As LongPtr, ByVal Msg As Long, ByVal wParam As LongPtr, ByVal lParam As LongPtr, _
+         ByVal fuFlags As Long, ByVal uTimeout As Long, ByRef lpdwResult As LongPtr) As LongPtr
+    Private Declare PtrSafe Function SetWindowTextW Lib "user32" (ByVal hWnd As LongPtr, ByVal lpString As LongPtr) As Long
+    Private Declare PtrSafe Function GetSystemMetrics Lib "user32" (ByVal nIndex As Long) As Long
+    Private Declare PtrSafe Function LoadCursorW Lib "user32" (ByVal hInstance As LongPtr, ByVal lpCursorName As LongPtr) As LongPtr
+    Private Declare PtrSafe Function GetClientRect Lib "user32" (ByVal hWnd As LongPtr, ByRef lpRect As RECT) As Long
+    Private Declare PtrSafe Function SetWindowPos Lib "user32" _
+        (ByVal hWnd As LongPtr, ByVal hWndInsertAfter As LongPtr, ByVal x As Long, ByVal y As Long, _
+         ByVal cx As Long, ByVal cy As Long, ByVal uFlags As Long) As Long
+    Private Declare PtrSafe Function GetDC Lib "user32" (ByVal hWnd As LongPtr) As LongPtr
+    Private Declare PtrSafe Function ReleaseDC Lib "user32" (ByVal hWnd As LongPtr, ByVal hDC As LongPtr) As Long
+    Private Declare PtrSafe Function GetWindowLongW Lib "user32" (ByVal hWnd As LongPtr, ByVal nIndex As Long) As Long
+    Private Declare PtrSafe Function SetWindowLongW Lib "user32" _
+        (ByVal hWnd As LongPtr, ByVal nIndex As Long, ByVal dwNewLong As Long) As Long
+    Private Declare PtrSafe Function AdjustWindowRectEx Lib "user32" _
+        (ByRef lpRect As RECT, ByVal dwStyle As Long, ByVal bMenu As Long, ByVal dwExStyle As Long) As Long
+    Private Declare PtrSafe Function FillRect Lib "user32" (ByVal hDC As LongPtr, ByRef lprc As RECT, ByVal hbr As LongPtr) As Long
+    Private Declare PtrSafe Function FrameRect Lib "user32" (ByVal hDC As LongPtr, ByRef lprc As RECT, ByVal hbr As LongPtr) As Long
+    Private Declare PtrSafe Function DrawTextW Lib "user32" _
+        (ByVal hDC As LongPtr, ByVal lpchText As LongPtr, ByVal cchText As Long, ByRef lprc As RECT, ByVal format As Long) As Long
+
+    Private Declare PtrSafe Function CreateSolidBrush Lib "gdi32" (ByVal color As Long) As LongPtr
+    Private Declare PtrSafe Function DeleteObject Lib "gdi32" (ByVal ho As LongPtr) As Long
+    Private Declare PtrSafe Function SelectObject Lib "gdi32" (ByVal hDC As LongPtr, ByVal h As LongPtr) As LongPtr
+    Private Declare PtrSafe Function SetTextColor Lib "gdi32" (ByVal hDC As LongPtr, ByVal color As Long) As Long
+    Private Declare PtrSafe Function SetBkColor Lib "gdi32" (ByVal hDC As LongPtr, ByVal color As Long) As Long
+    Private Declare PtrSafe Function SetBkMode Lib "gdi32" (ByVal hDC As LongPtr, ByVal mode As Long) As Long
+    Private Declare PtrSafe Function CreateFontW Lib "gdi32" _
+        (ByVal cHeight As Long, ByVal cWidth As Long, ByVal cEscapement As Long, ByVal cOrientation As Long, _
+         ByVal cWeight As Long, ByVal bItalic As Long, ByVal bUnderline As Long, ByVal bStrikeOut As Long, _
+         ByVal iCharSet As Long, ByVal iOutPrecision As Long, ByVal iClipPrecision As Long, _
+         ByVal iQuality As Long, ByVal iPitchAndFamily As Long, ByVal pszFaceName As LongPtr) As LongPtr
+
+    Private Declare PtrSafe Function InitCommonControlsEx Lib "comctl32" (ByRef picce As INITCOMMONCONTROLSEX_T) As Long
+    Private Declare PtrSafe Function SetWindowTheme Lib "uxtheme" _
+        (ByVal hWnd As LongPtr, ByVal pszSubAppName As LongPtr, ByVal pszSubIdList As LongPtr) As Long
+    Private Declare PtrSafe Function DwmSetWindowAttribute Lib "dwmapi" _
+        (ByVal hWnd As LongPtr, ByVal dwAttribute As Long, ByRef pvAttribute As Long, ByVal cbAttribute As Long) As Long
+    Private Declare PtrSafe Function RegGetValueW Lib "advapi32" _
+        (ByVal hkey As LongPtr, ByVal lpSubKey As LongPtr, ByVal lpValue As LongPtr, ByVal dwFlags As Long, _
+         ByVal pdwType As LongPtr, ByRef pvData As Long, ByRef pcbData As Long) As Long
+
+    Private Type WNDCLASSEXW
+        cbSize As Long
+        style As Long
+        lpfnWndProc As LongPtr
+        cbClsExtra As Long
+        cbWndExtra As Long
+        hInstance As LongPtr
+        hIcon As LongPtr
+        hCursor As LongPtr
+        hbrBackground As LongPtr
+        lpszMenuName As LongPtr
+        lpszClassName As LongPtr
+        hIconSm As LongPtr
+    End Type
+
+    Private Type POINTAPI
+        x As Long
+        y As Long
+    End Type
+
+    Private Type MSGW
+        hwnd As LongPtr
+        message As Long
+        wParam As LongPtr
+        lParam As LongPtr
+        time As Long
+        pt As POINTAPI
+        lPrivate As Long
+    End Type
+
+    Private Type RECT
+        Left As Long
+        Top As Long
+        Right As Long
+        Bottom As Long
+    End Type
+
+    Private Type DRAWITEMSTRUCT
+        CtlType As Long
+        CtlID As Long
+        itemID As Long
+        itemAction As Long
+        itemState As Long
+        hwndItem As LongPtr
+        hDC As LongPtr
+        rcItem As RECT
+        itemData As LongPtr
+    End Type
+
+    Private Type INITCOMMONCONTROLSEX_T
+        dwSize As Long
+        dwICC As Long
+    End Type
+
+    Private Const WM_DESTROY As Long = &H2
+    Private Const WM_SETTEXT As Long = &HC
+    Private Const WM_CLOSE As Long = &H10
+    Private Const WM_ERASEBKGND As Long = &H14
+    Private Const WM_SETTINGCHANGE As Long = &H1A
+    Private Const WM_DRAWITEM As Long = &H2B
+    Private Const WM_SETFONT As Long = &H30
+    Private Const WM_COMMAND As Long = &H111
+    Private Const WM_CTLCOLORSTATIC As Long = &H138
+    Private Const WM_USER As Long = &H400
+    Private Const WM_APP As Long = &H8000&
+    Private Const WM_APP_FINISH As Long = WM_APP + 1
+    Private Const WM_APP_BUSY As Long = WM_APP + 2
+    Private Const PBM_SETPOS As Long = WM_USER + 2
+    Private Const PBM_SETRANGE32 As Long = WM_USER + 6
+    Private Const PBM_SETBARCOLOR As Long = WM_USER + 9
+    Private Const PBM_SETBKCOLOR As Long = &H2001
+    Private Const ICC_PROGRESS_CLASS As Long = &H20
+
+    Private Const WS_CHILD As Long = &H40000000
+    Private Const WS_VISIBLE As Long = &H10000000
+    Private Const WS_CAPTION As Long = &HC00000
+    Private Const WS_EX_DLGMODALFRAME As Long = &H1
+    Private Const WS_EX_TOPMOST As Long = &H8
+    Private Const WS_EX_APPWINDOW As Long = &H40000
+    Private Const WS_EX_NOACTIVATE As Long = &H8000000
+    Private Const BS_OWNERDRAW As Long = &HB
+    Private Const BN_CLICKED As Long = 0
+    Private Const ODS_SELECTED As Long = &H1
+    Private Const ODS_DISABLED As Long = &H4
+    Private Const SW_HIDE As Long = 0
+    Private Const SW_SHOWNOACTIVATE As Long = 4
+    Private Const SMTO_ABORTIFHUNG As Long = &H2
+    Private Const DT_CENTER As Long = &H1
+    Private Const DT_VCENTER As Long = &H4
+    Private Const DT_SINGLELINE As Long = &H20
+    Private Const TRANSPARENT_BK As Long = 1
+    Private Const FW_NORMAL As Long = 400
+    Private Const FW_SEMIBOLD As Long = 600
+    Private Const DEFAULT_CHARSET As Long = 1
+    Private Const CLEARTYPE_QUALITY As Long = 5
+    Private Const IDC_ARROW As Long = 32512
+    Private Const DWMWA_USE_IMMERSIVE_DARK_MODE As Long = 20
+    Private Const RRF_RT_REG_DWORD As Long = &H10
+    ' winreg.h: (HKEY)(ULONG_PTR)((LONG)0x80000001) -- the LONG is SIGN-EXTENDED, so
+    ' on 64-bit the handle is &HFFFFFFFF80000001. Written in decimal as a LongPtr,
+    ' which gives exactly that on both bitnesses; the hex form draws a compiler
+    ' warning whose suggested fix (&H80000001^) would drop the sign extension.
+    Private Const HKEY_CURRENT_USER As LongPtr = -2147483647
+    Private Const PBS_MARQUEE As Long = &H8
+    Private Const PBM_SETMARQUEE As Long = WM_USER + 10
+    Private Const GWL_STYLE As Long = -16
+    Private Const SWP_NOSIZE As Long = &H1
+    Private Const SWP_NOMOVE As Long = &H2
+    Private Const SWP_NOZORDER As Long = &H4
+    Private Const SWP_NOACTIVATE As Long = &H10
+    Private Const DT_WORDBREAK As Long = &H10
+    Private Const DT_CALCRECT As Long = &H400
+
+    Private Const CLASS_NAME As String = "MSAccessVCSProgress"
+    Private Const WINDOW_TITLE As String = "Version Control"
+    Private Const PERSONALIZE_KEY As String = "Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+    Private Const LIGHT_THEME_VALUE As String = "AppsUseLightTheme"
+
+    ' Client layout, in pixels at 96 DPI. The worker is not DPI aware, so
+    ' Windows scales the whole window on a high-DPI screen.
+    Private Const CLIENT_W As Long = 480
+    Private Const CLIENT_H As Long = 236
+    Private Const MARGIN As Long = 16
+    Private Const BUTTON_H As Long = 28
+    Private Const BUTTON_Y As Long = 194
+
+    Private Const ID_CANCEL As Long = 1001
+    Private Const ID_CLOSE As Long = 1002
+    Private Const ID_RESTORE As Long = 1003
+    Private Const ID_KEEP As Long = 1004
+
+    Public Const CHOICE_CLOSE As String = "close"
+    Public Const CHOICE_RESTORE As String = "restore"
+    Public Const CHOICE_KEEP As String = "keep"
+
+    ' Shared between the job's thread and the dialog's thread.
+    Private m_blnRegistered As Boolean
+    Private m_hThread As LongPtr
+    Private m_blnReady As Boolean
+    Private m_hWnd As LongPtr
+    Private m_hHeading As LongPtr
+    Private m_hStepLabel As LongPtr
+    Private m_hCaption As LongPtr
+    Private m_hBar As LongPtr
+    Private m_hBtnCancel As LongPtr
+    Private m_hBtnClose As LongPtr
+    Private m_hBtnRestore As LongPtr
+    Private m_hBtnKeep As LongPtr
+    Private m_hFont As LongPtr
+    Private m_hFontHeading As LongPtr
+    Private m_hBrushBg As LongPtr
+    Private m_blnDark As Boolean
+    Private m_strClassName As String
+    Private m_strHeading As String
+    Private m_strSteps As String
+    Private m_strResultPath As String
+    Private m_strCancelText As String
+    Private m_strFinalText As String
+    Private m_strFinalLabel As String
+    Private m_blnFinalOk As Boolean
+    Private m_blnOfferRestore As Boolean
+    Private m_strBusyText As String
+    Private m_blnCancelClicked As Boolean
+    Private m_blnCancelRequested As Boolean
+    Private m_strChoice As String
+    ' Which state the window is in, for what a user's close means (see WM_CLOSE).
+    Private m_blnFinished As Boolean
+    Private m_blnBusy As Boolean
+    Private m_blnClosingByJob As Boolean
+    ' The hidden Access a busy step is driving, so a user abandoning it can end it.
+    Private m_lngBusyPid As Long
+    Private m_blnAbandoned As Boolean
+
+    ' ===========================================================================
+    ' Decisions, testable without a window.
+    ' ===========================================================================
+
+    ' AppsUseLightTheme: 0 is dark, 1 is light. A missing value is LIGHT -- what
+    ' Windows itself assumes, and older builds have no such value.
+    Public Function IsDarkTheme(ByVal valuePresent As Boolean, ByVal appsUseLightTheme As Long) As Boolean
+        Return valuePresent And appsUseLightTheme = 0
+    End Function
+
+    ' Write the job's cancel marker, once. A second request -- a double click,
+    ' a message delivered twice -- finds the marker and does nothing.
+    Public Function RequestCancelOnce(ByVal resultPath As String) As Boolean
+        On Error GoTo Failed
+        If Len(Trim(resultPath)) = 0 Then Return False
+
+        Dim strMarker As String
+        strMarker = JobContract.CancelMarkerPath(resultPath)
+        If JobHelpers.FileIsPresent(strMarker) Then Return False
+
+        Dim oFso As Object
+        Set oFso = CreateObject("Scripting.FileSystemObject")
+        Dim oStream As Object
+        Set oStream = oFso.CreateTextFile(strMarker, True)
+        oStream.Write "cancel"
+        oStream.Close
+        Return JobHelpers.FileIsPresent(strMarker)
+
+    Failed:
+        Err.Clear
+        Return False
+    End Function
+
+    ' ===========================================================================
+    ' The job's side. Every call is a no-op when no dialog is shown, so a job
+    ' calls them unconditionally and the attended rule lives in one place.
+    ' ===========================================================================
+
+    ' Show the dialog. heading names the job; steps is InstallFlow.StepsFor's
+    ' list; resultPath, when the job has one, receives the cancel marker.
+    Public Function Start(ByVal heading As String, ByVal steps As String, _
+                          ByVal resultPath As String) As Boolean
+        On Error GoTo Failed
+        If m_hWnd <> 0 Then Return True
+
+        m_strHeading = heading
+        m_strSteps = steps
+        m_strResultPath = resultPath
+        m_strCancelText = "Cancel"
+        m_blnCancelClicked = False
+        m_blnCancelRequested = False
+        m_strChoice = ""
+        m_blnReady = False
+        m_blnFinished = False
+        m_blnBusy = False
+        m_blnClosingByJob = False
+        m_lngBusyPid = 0
+        m_blnAbandoned = False
+
+        Dim lngThreadId As Long
+        m_hThread = CreateThread(0, 0, AddressOf UiThreadProc, 0, 0, lngThreadId)
+        If m_hThread = 0 Then Return False
+
+        Dim lngWaited As Long
+        Do While Not m_blnReady And lngWaited < 5000
+            SleepDialog 20
+            lngWaited = lngWaited + 20
+        Loop
+        Return m_hWnd <> 0
+
+    Failed:
+        Err.Clear
+        Return False
+    End Function
+
+    Public Function IsShown() As Boolean
+        Return m_hWnd <> 0
+    End Function
+
+    ' Did the user press Cancel? Read by the job between steps.
+    Public Function CancelRequested() As Boolean
+        Return m_blnCancelRequested
+    End Function
+
+    ' The hidden Access the job is driving right now, or 0. Only a BUSY step (a
+    ' restore) can be abandoned, and abandoning it means ending this process --
+    ' from the dialog's thread, since the job's thread is the one blocked in it.
+    Public Sub SetBusyProcess(ByVal processId As Long)
+        m_lngBusyPid = processId
+    End Sub
+
+    ' Did the user abandon the busy step? Read by the job when its blocked call
+    ' returns, to report "abandoned" rather than a failure it did not cause.
+    Public Function Abandoned() As Boolean
+        Return m_blnAbandoned
+    End Function
+
+    ' Move to a step: "Step i of n", its caption, and the bar.
+    Public Sub SetStep(ByVal stepId As String)
+        On Error Resume Next
+        If m_hWnd = 0 Then Exit Sub
+
+        Dim ids() As String = Split(m_strSteps, ",")
+        Dim lngIndex As Long
+        Dim i As Long
+        For i = 0 To UBound(ids)
+            If ids(i) = stepId Then lngIndex = i + 1
+        Next
+        Dim lngCount As Long
+        lngCount = UBound(ids) + 1
+
+        SetText m_hStepLabel, "Step " & CStr(lngIndex) & " of " & CStr(lngCount)
+        SetText m_hCaption, InstallFlow.StepCaption(stepId)
+        Dim r As LongPtr
+        SendMessageTimeoutW(m_hBar, PBM_SETPOS, InstallFlow.StepPercent(lngIndex, lngCount), 0, _
+            SMTO_ABORTIFHUNG, 2000, r)
+        Err.Clear
+    End Sub
+
+    ' Busy again after an ending, for a restore: no buttons, one line of text.
+    Public Sub ShowBusy(ByVal text As String)
+        On Error Resume Next
+        If m_hWnd = 0 Then Exit Sub
+        m_strBusyText = text
+        PostMessageW(m_hWnd, WM_APP_BUSY, 0, 0)
+        Err.Clear
+    End Sub
+
+    ' The ending: the result and its buttons -- Close, or Restore / Keep -- and
+    ' wait for the user's choice. Returns CHOICE_CLOSE at once when no dialog is
+    ' shown, and if the dialog's thread has gone.
+    Public Function FinishAndWait(ByVal succeeded As Boolean, ByVal message As String, _
+                                  ByVal offerRestore As Boolean) As String
+        On Error GoTo Failed
+        If m_hWnd = 0 Then Return CHOICE_CLOSE
+
+        m_blnFinalOk = succeeded
+        m_strFinalText = message
+        m_strFinalLabel = IIf(succeeded, "Done", "Stopped")
+        m_blnOfferRestore = offerRestore
+        m_strChoice = ""
+        PostMessageW(m_hWnd, WM_APP_FINISH, 0, 0)
+
+        Do While Len(m_strChoice) = 0
+            If WaitForSingleObject(m_hThread, 100) = 0 Then Return CHOICE_CLOSE
+        Loop
+        Return m_strChoice
+
+    Failed:
+        Err.Clear
+        Return CHOICE_CLOSE
+    End Function
+
+    ' Close the dialog and wait for its thread, boundedly.
+    Public Sub CloseDialog()
+        On Error Resume Next
+        ' Marked as the JOB's close, which is the only kind that ends the window.
+        m_blnClosingByJob = True
+        If m_hWnd <> 0 Then PostMessageW(m_hWnd, WM_CLOSE, 0, 0)
+        If m_hThread <> 0 Then
+            WaitForSingleObject(m_hThread, 5000)
+            CloseHandle(m_hThread)
+        End If
+        m_hThread = 0
+        m_hWnd = 0
+        Err.Clear
+    End Sub
+
+    Private Sub SetText(ByVal hCtl As LongPtr, ByVal text As String)
+        Dim r As LongPtr
+        SendMessageTimeoutW(hCtl, WM_SETTEXT, 0, StrPtr(text), SMTO_ABORTIFHUNG, 2000, r)
+    End Sub
+
+    ' ===========================================================================
+    ' The dialog's thread. Every path out is a Return: there is no VB frame
+    ' above a CreateThread thread to catch anything.
+    ' ===========================================================================
+
+    Private Function UiThreadProc(ByVal lpParameter As LongPtr) As Long
+        On Error GoTo Failed
+
+        Dim icc As INITCOMMONCONTROLSEX_T
+        icc.dwSize = LenB(icc)
+        icc.dwICC = ICC_PROGRESS_CLASS
+        InitCommonControlsEx(icc)
+
+        Dim hInst As LongPtr
+        hInst = GetModuleHandleW(0)
+
+        If Not m_blnRegistered Then
+            m_strClassName = CLASS_NAME
+            Dim wc As WNDCLASSEXW
+            wc.cbSize = LenB(wc)
+            wc.lpfnWndProc = AddressOf WndProc
+            wc.hInstance = hInst
+            wc.hCursor = LoadCursorW(0, IDC_ARROW)
+            wc.lpszClassName = StrPtr(m_strClassName)
+            If RegisterClassExW(wc) = 0 Then GoTo Failed
+            m_blnRegistered = True
+        End If
+
+        Dim strFace As String
+        strFace = "Segoe UI"
+        m_hFont = CreateFontW(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, StrPtr(strFace))
+        m_hFontHeading = CreateFontW(-16, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, StrPtr(strFace))
+
+        Dim lngStyle As Long
+        lngStyle = WS_CAPTION
+        Dim lngEx As Long
+        lngEx = WS_EX_DLGMODALFRAME Or WS_EX_TOPMOST Or WS_EX_APPWINDOW Or WS_EX_NOACTIVATE
+
+        Dim rc As RECT
+        rc.Right = CLIENT_W
+        rc.Bottom = CLIENT_H
+        AdjustWindowRectEx(rc, lngStyle, 0, lngEx)
+        Dim lngW As Long
+        lngW = rc.Right - rc.Left
+        Dim lngH As Long
+        lngH = rc.Bottom - rc.Top
+
+        Dim strTitle As String
+        strTitle = WINDOW_TITLE
+        m_hWnd = CreateWindowExW(lngEx, StrPtr(m_strClassName), StrPtr(strTitle), lngStyle, _
+            (GetSystemMetrics(0) - lngW) \ 2, (GetSystemMetrics(1) - lngH) \ 2, lngW, lngH, 0, 0, hInst, 0)
+        If m_hWnd = 0 Then GoTo Failed
+
+        Dim lngInner As Long
+        lngInner = CLIENT_W - 2 * MARGIN
+        m_hHeading = MakeStatic(m_strHeading, MARGIN, 14, lngInner, 24, m_hFontHeading, hInst)
+        m_hStepLabel = MakeStatic("", MARGIN, 44, lngInner, 18, m_hFont, hInst)
+        m_hCaption = MakeStatic("", MARGIN, 64, lngInner, 100, m_hFont, hInst)
+
+        Dim strBar As String
+        strBar = "msctls_progress32"
+        m_hBar = CreateWindowExW(0, StrPtr(strBar), 0, WS_CHILD Or WS_VISIBLE, _
+            MARGIN, 170, lngInner, 12, m_hWnd, 0, hInst, 0)
+        SendMessageW(m_hBar, PBM_SETRANGE32, 0, 100)
+
+        m_hBtnCancel = MakeButton(ID_CANCEL, CLIENT_W - MARGIN - 96, 96, True, hInst)
+        m_hBtnClose = MakeButton(ID_CLOSE, CLIENT_W - MARGIN - 96, 96, False, hInst)
+        m_hBtnKeep = MakeButton(ID_KEEP, CLIENT_W - MARGIN - 96, 96, False, hInst)
+        m_hBtnRestore = MakeButton(ID_RESTORE, CLIENT_W - MARGIN - 96 - 8 - 136, 136, False, hInst)
+
+        ApplyTheme()
+
+        ' Shown WITHOUT activating: the user's keystrokes stay where they were.
+        ShowWindow(m_hWnd, SW_SHOWNOACTIVATE)
+        UpdateWindow(m_hWnd)
+        m_blnReady = True
+
+        Dim msg As MSGW
+        Do While GetMessageW(msg, 0, 0, 0) > 0
+            TranslateMessage(msg)
+            DispatchMessageW(msg)
+        Loop
+
+        ReleaseGdi()
+        Return 0
+
+    Failed:
+        Err.Clear
+        If m_hWnd <> 0 Then DestroyWindow(m_hWnd)
+        m_hWnd = 0
+        ReleaseGdi()
+        m_blnReady = True
+        Return 1
+    End Function
+
+    Private Function MakeStatic(ByVal text As String, ByVal x As Long, ByVal y As Long, _
+        ByVal w As Long, ByVal h As Long, ByVal hFont As LongPtr, ByVal hInst As LongPtr) As LongPtr
+        Dim strClass As String
+        strClass = "STATIC"
+        Dim hCtl As LongPtr
+        hCtl = CreateWindowExW(0, StrPtr(strClass), StrPtr(text), WS_CHILD Or WS_VISIBLE, _
+            x, y, w, h, m_hWnd, 0, hInst, 0)
+        SendMessageW(hCtl, WM_SETFONT, hFont, 0)
+        Return hCtl
+    End Function
+
+    Private Function MakeButton(ByVal id As Long, ByVal x As Long, ByVal w As Long, _
+        ByVal visible As Boolean, ByVal hInst As LongPtr) As LongPtr
+        Dim strClass As String
+        strClass = "BUTTON"
+        Dim lngStyle As Long
+        lngStyle = WS_CHILD Or BS_OWNERDRAW
+        If visible Then lngStyle = lngStyle Or WS_VISIBLE
+        Return CreateWindowExW(0, StrPtr(strClass), 0, lngStyle, x, BUTTON_Y, w, BUTTON_H, _
+            m_hWnd, id, hInst, 0)
+    End Function
+
+    Private Sub ReleaseGdi()
+        On Error Resume Next
+        If m_hFont <> 0 Then DeleteObject(m_hFont)
+        If m_hFontHeading <> 0 Then DeleteObject(m_hFontHeading)
+        If m_hBrushBg <> 0 Then DeleteObject(m_hBrushBg)
+        m_hFont = 0
+        m_hFontHeading = 0
+        m_hBrushBg = 0
+        Err.Clear
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' The theme. Read now and on every WM_SETTINGCHANGE.
+    ' ---------------------------------------------------------------------------
+    Private Function ReadDarkTheme() As Boolean
+        On Error GoTo Failed
+        Dim lngValue As Long
+        Dim lngSize As Long
+        lngSize = 4
+        Dim strKey As String
+        strKey = PERSONALIZE_KEY
+        Dim strValue As String
+        strValue = LIGHT_THEME_VALUE
+        Dim lngResult As Long
+        lngResult = RegGetValueW(HKEY_CURRENT_USER, StrPtr(strKey), StrPtr(strValue), _
+            RRF_RT_REG_DWORD, 0, lngValue, lngSize)
+        Return IsDarkTheme(lngResult = 0, lngValue)
+    Failed:
+        Err.Clear
+        Return False
+    End Function
+
+    Private Function ColorBackground() As Long
+        If m_blnDark Then Return RGB(32, 32, 32) Else Return RGB(249, 249, 249)
+    End Function
+    Private Function ColorText() As Long
+        If m_blnDark Then Return RGB(240, 240, 240) Else Return RGB(28, 28, 28)
+    End Function
+    Private Function ColorDimText() As Long
+        If m_blnDark Then Return RGB(170, 170, 170) Else Return RGB(96, 96, 96)
+    End Function
+    Private Function ColorButton() As Long
+        If m_blnDark Then Return RGB(55, 55, 55) Else Return RGB(253, 253, 253)
+    End Function
+    Private Function ColorButtonPressed() As Long
+        If m_blnDark Then Return RGB(40, 40, 40) Else Return RGB(220, 220, 220)
+    End Function
+    Private Function ColorBorder() As Long
+        If m_blnDark Then Return RGB(90, 90, 90) Else Return RGB(204, 204, 204)
+    End Function
+
+    Private Sub ApplyTheme()
+        On Error Resume Next
+        m_blnDark = ReadDarkTheme()
+
+        If m_hBrushBg <> 0 Then DeleteObject(m_hBrushBg)
+        m_hBrushBg = CreateSolidBrush(ColorBackground())
+
+        Dim lngDark As Long
+        If m_blnDark Then lngDark = 1
+        DwmSetWindowAttribute(m_hWnd, DWMWA_USE_IMMERSIVE_DARK_MODE, lngDark, 4)
+
+        ' The themed bar ignores colours, so dark mode drops its visual style for
+        ' one we can colour; light keeps the system's.
+        If m_blnDark Then
+            Dim strEmpty As String
+            strEmpty = ""
+            SetWindowTheme(m_hBar, StrPtr(strEmpty), StrPtr(strEmpty))
+            SendMessageW(m_hBar, PBM_SETBARCOLOR, 0, RGB(76, 194, 255))
+            SendMessageW(m_hBar, PBM_SETBKCOLOR, 0, RGB(60, 60, 60))
+        Else
+            SetWindowTheme(m_hBar, 0, 0)
+        End If
+
+        InvalidateRect(m_hWnd, 0, 1)
+        Err.Clear
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' Window procedure. Never raises: Windows called it, and nothing above it
+    ' could catch an error.
+    ' ---------------------------------------------------------------------------
+    Private Function WndProc(ByVal hWnd As LongPtr, ByVal uMsg As Long, _
+        ByVal wParam As LongPtr, ByVal lParam As LongPtr) As LongPtr
+        On Error Resume Next
+
+        Select Case uMsg
+            Case WM_ERASEBKGND
+                Dim rc As RECT
+                GetClientRect(hWnd, rc)
+                FillRect(wParam, rc, m_hBrushBg)
+                Return 1
+
+            Case WM_CTLCOLORSTATIC
+                If lParam = m_hStepLabel Then
+                    SetTextColor(wParam, ColorDimText())
+                Else
+                    SetTextColor(wParam, ColorText())
+                End If
+                SetBkColor(wParam, ColorBackground())
+                Return m_hBrushBg
+
+            Case WM_DRAWITEM
+                Dim dis As DRAWITEMSTRUCT
+                CopyMemory dis, lParam, LenB(dis)
+                DrawButton dis
+                Return 1
+
+            Case WM_COMMAND
+                If ((wParam \ &H10000&) And &HFFFF&) = BN_CLICKED Then OnButton(CLng(wParam And &HFFFF&))
+                Return 0
+
+            Case WM_SETTINGCHANGE
+                ApplyTheme()
+                Return 0
+
+            Case WM_APP_FINISH
+                OnFinish()
+                Return 0
+
+            Case WM_APP_BUSY
+                ' Busy with no buttons -- a restore cannot be stopped part way --
+                ' and a MOVING bar, because one line of still text over a still bar
+                ' reads as a hang for as long as the restore takes.
+                m_blnBusy = True
+                m_blnFinished = False
+                ShowWindow(m_hBtnCancel, SW_HIDE)
+                ShowWindow(m_hBtnClose, SW_HIDE)
+                ShowWindow(m_hBtnRestore, SW_HIDE)
+                ShowWindow(m_hBtnKeep, SW_HIDE)
+                SetWindowTextW(m_hStepLabel, 0)
+                SetWindowTextW(m_hCaption, StrPtr(m_strBusyText))
+                FitToCaption m_strBusyText
+                SetWindowLongW(m_hBar, GWL_STYLE, GetWindowLongW(m_hBar, GWL_STYLE) Or PBS_MARQUEE)
+                SendMessageW(m_hBar, PBM_SETMARQUEE, 1, 30)
+                Return 0
+
+            Case WM_CLOSE
+                ' THE JOB'S CLOSE ENDS THE WINDOW. A USER'S CLOSE -- the taskbar's X --
+                ' never just makes it vanish while the job runs on unseen: running,
+                ' it is Cancel; at an ending, the harmless choice (Close, or Keep
+                ' where Restore was offered); during a restore, ABANDON: a restore
+                ' cannot be stopped part way, but one stuck in a hidden Access must
+                ' not leave Task Manager as the only way out.
+                If m_blnClosingByJob Then
+                    DestroyWindow(hWnd)
+                ElseIf m_blnFinished Then
+                    If m_blnOfferRestore Then m_strChoice = CHOICE_KEEP Else m_strChoice = CHOICE_CLOSE
+                ElseIf m_blnBusy Then
+                    AbandonBusy()
+                Else
+                    OnButton ID_CANCEL
+                End If
+                Return 0
+
+            Case WM_DESTROY
+                PostQuitMessage(0)
+                Return 0
+        End Select
+
+        Return DefWindowProcW(hWnd, uMsg, wParam, lParam)
+    End Function
+
+    Private Sub OnButton(ByVal id As Long)
+        On Error Resume Next
+        Select Case id
+            Case ID_CANCEL
+                ' ONE CLICK. Then the button stays down and disabled, and the
+                ' request is made: a flag the job reads, and the durable marker.
+                If m_blnCancelClicked Then Exit Sub
+                m_blnCancelClicked = True
+                m_strCancelText = "Cancelling..."
+                EnableWindow(m_hBtnCancel, 0)
+                InvalidateRect(m_hBtnCancel, 0, 1)
+                m_blnCancelRequested = True
+                RequestCancelOnce m_strResultPath
+            Case ID_CLOSE:   m_strChoice = CHOICE_CLOSE
+            Case ID_RESTORE: m_strChoice = CHOICE_RESTORE
+            Case ID_KEEP:    m_strChoice = CHOICE_KEEP
+        End Select
+        Err.Clear
+    End Sub
+
+    Private Sub OnFinish()
+        On Error Resume Next
+        m_blnBusy = False
+        ShowWindow(m_hBtnCancel, SW_HIDE)
+        SetWindowTextW(m_hStepLabel, StrPtr(m_strFinalLabel))
+        SetWindowTextW(m_hCaption, StrPtr(m_strFinalText))
+        FitToCaption m_strFinalText
+
+        ' Back from a restore's marquee to a positioned bar.
+        SendMessageW(m_hBar, PBM_SETMARQUEE, 0, 0)
+        SetWindowLongW(m_hBar, GWL_STYLE, GetWindowLongW(m_hBar, GWL_STYLE) And Not PBS_MARQUEE)
+        If m_blnFinalOk Then SendMessageW(m_hBar, PBM_SETPOS, 100, 0)
+        If m_blnOfferRestore Then
+            ShowWindow(m_hBtnRestore, SW_SHOWNOACTIVATE)
+            ShowWindow(m_hBtnKeep, SW_SHOWNOACTIVATE)
+            ShowWindow(m_hBtnClose, SW_HIDE)
+        Else
+            ShowWindow(m_hBtnRestore, SW_HIDE)
+            ShowWindow(m_hBtnKeep, SW_HIDE)
+            ShowWindow(m_hBtnClose, SW_SHOWNOACTIVATE)
+        End If
+        ' Set last: a user's close is read against it, and it must not be seen as
+        ' an ending before the ending's buttons are in place.
+        m_blnFinished = True
+        Err.Clear
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' Grow the window to fit the text, moving the bar and buttons below it. A
+    ' failure explains what happened, what to do and what can be restored, and
+    ' a fixed box cut that off (seen on the first live run). Never smaller than
+    ' the layout's own caption area, and capped so a runaway message cannot push
+    ' the buttons off the screen.
+    ' ---------------------------------------------------------------------------
+    Private Sub FitToCaption(ByVal text As String)
+        On Error Resume Next
+        Const CAPTION_Y As Long = 64
+        Const MIN_CAPTION_H As Long = 100
+        Const MAX_CAPTION_H As Long = 420
+
+        Dim rc As RECT
+        rc.Right = CLIENT_W - 2 * MARGIN
+        Dim hDC As LongPtr
+        hDC = GetDC(m_hCaption)
+        Dim hOld As LongPtr
+        hOld = SelectObject(hDC, m_hFont)
+        DrawTextW(hDC, StrPtr(text), -1, rc, DT_CALCRECT Or DT_WORDBREAK)
+        SelectObject(hDC, hOld)
+        ReleaseDC(m_hCaption, hDC)
+
+        Dim lngCaptionH As Long
+        lngCaptionH = rc.Bottom + 6
+        If lngCaptionH < MIN_CAPTION_H Then lngCaptionH = MIN_CAPTION_H
+        If lngCaptionH > MAX_CAPTION_H Then lngCaptionH = MAX_CAPTION_H
+
+        Dim lngBarY As Long
+        lngBarY = CAPTION_Y + lngCaptionH + 6
+        Dim lngButtonY As Long
+        lngButtonY = lngBarY + 12 + 12
+        Dim lngClientH As Long
+        lngClientH = lngButtonY + BUTTON_H + 14
+
+        Const MOVE_ONLY As Long = SWP_NOSIZE Or SWP_NOZORDER Or SWP_NOACTIVATE
+        SetWindowPos(m_hCaption, 0, 0, 0, CLIENT_W - 2 * MARGIN, lngCaptionH, SWP_NOMOVE Or SWP_NOZORDER Or SWP_NOACTIVATE)
+        SetWindowPos(m_hBar, 0, MARGIN, lngBarY, 0, 0, MOVE_ONLY)
+        SetWindowPos(m_hBtnCancel, 0, CLIENT_W - MARGIN - 96, lngButtonY, 0, 0, MOVE_ONLY)
+        SetWindowPos(m_hBtnClose, 0, CLIENT_W - MARGIN - 96, lngButtonY, 0, 0, MOVE_ONLY)
+        SetWindowPos(m_hBtnKeep, 0, CLIENT_W - MARGIN - 96, lngButtonY, 0, 0, MOVE_ONLY)
+        SetWindowPos(m_hBtnRestore, 0, CLIENT_W - MARGIN - 96 - 8 - 136, lngButtonY, 0, 0, MOVE_ONLY)
+
+        Dim rcWindow As RECT
+        rcWindow.Right = CLIENT_W
+        rcWindow.Bottom = lngClientH
+        AdjustWindowRectEx(rcWindow, WS_CAPTION, 0, _
+            WS_EX_DLGMODALFRAME Or WS_EX_TOPMOST Or WS_EX_APPWINDOW Or WS_EX_NOACTIVATE)
+        SetWindowPos(m_hWnd, 0, 0, 0, rcWindow.Right - rcWindow.Left, rcWindow.Bottom - rcWindow.Top, _
+            SWP_NOMOVE Or SWP_NOZORDER Or SWP_NOACTIVATE)
+        InvalidateRect(m_hWnd, 0, 1)
+        Err.Clear
+    End Sub
+
+    ' End the hidden Access a busy step is blocked in. Its blocked call then
+    ' fails, the job reads Abandoned() and says so. Once only.
+    Private Sub AbandonBusy()
+        On Error Resume Next
+        If m_blnAbandoned Then Exit Sub
+        m_blnAbandoned = True
+        Dim strText As String
+        strText = "Abandoning the restore: ending the background Microsoft Access."
+        SetWindowTextW(m_hCaption, StrPtr(strText))
+        If m_lngBusyPid <> 0 Then
+            Dim hProc As LongPtr
+            hProc = OpenProcess(PROCESS_TERMINATE, 0, m_lngBusyPid)
+            If hProc <> 0 Then
+                TerminateProcess(hProc, 1)
+                CloseHandle(hProc)
+            End If
+        End If
+        Err.Clear
+    End Sub
+
+    Private Function ButtonText(ByVal id As Long) As String
+        Select Case id
+            Case ID_CANCEL:  Return m_strCancelText
+            Case ID_CLOSE:   Return "Close"
+            Case ID_RESTORE: Return "Restore previous"
+            Case ID_KEEP:    Return "Keep new"
+        End Select
+        Return ""
+    End Function
+
+    ' An owner-drawn button in the current theme. Cancel, once clicked, is drawn
+    ' PRESSED for good -- the "sunken" state the user asked for.
+    Private Sub DrawButton(ByRef dis As DRAWITEMSTRUCT)
+        On Error Resume Next
+        Dim blnPressed As Boolean
+        blnPressed = ((dis.itemState And ODS_SELECTED) <> 0) Or _
+                     (dis.CtlID = ID_CANCEL And m_blnCancelClicked)
+        Dim blnDisabled As Boolean
+        blnDisabled = ((dis.itemState And ODS_DISABLED) <> 0)
+
+        Dim hFill As LongPtr
+        If blnPressed Then
+            hFill = CreateSolidBrush(ColorButtonPressed())
+        Else
+            hFill = CreateSolidBrush(ColorButton())
+        End If
+        FillRect(dis.hDC, dis.rcItem, hFill)
+        DeleteObject(hFill)
+
+        Dim hBorder As LongPtr
+        hBorder = CreateSolidBrush(ColorBorder())
+        FrameRect(dis.hDC, dis.rcItem, hBorder)
+        DeleteObject(hBorder)
+
+        Dim rcText As RECT
+        rcText = dis.rcItem
+        If blnPressed Then
+            rcText.Left = rcText.Left + 1
+            rcText.Top = rcText.Top + 1
+        End If
+
+        SetBkMode(dis.hDC, TRANSPARENT_BK)
+        If blnDisabled Then
+            SetTextColor(dis.hDC, ColorDimText())
+        Else
+            SetTextColor(dis.hDC, ColorText())
+        End If
+        Dim hOld As LongPtr
+        hOld = SelectObject(dis.hDC, m_hFont)
+        Dim strText As String
+        strText = ButtonText(dis.CtlID)
+        DrawTextW(dis.hDC, StrPtr(strText), -1, rcText, DT_CENTER Or DT_VCENTER Or DT_SINGLELINE)
+        SelectObject(dis.hDC, hOld)
+        Err.Clear
+    End Sub
+
+End Module

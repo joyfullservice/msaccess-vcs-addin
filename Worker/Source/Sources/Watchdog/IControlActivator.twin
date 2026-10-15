@@ -1,0 +1,44 @@
+' IControlActivator -- activates ONE control of an already-located dialog.
+'
+' Abstracted because the mechanism has a credible alternative: a windows-message
+' send with a timeout is what is used today, and in-process same-thread delivery
+' would serve the same contract. The interface also lets dismissal logic be
+' tested without raising real dialogs.
+'
+' This seam does NOT choose which control to activate. It is handed an ID and
+' delivers to it. The choice is a policy decision that depends on which dialog
+' is on screen -- on one of them the affirmative button destroys project state
+' and the correct action is Cancel -- and policy does not belong in the layer
+' that pushes buttons.
+'
+' Fixed-arity, required parameters only -- no ParamArray, no Optional -- to stay
+' within confirmed-supported twinBASIC Interface syntax.
+'
+' The window handle is a LongPtr, which is the whole point of that type: it is a
+' 64-bit integer in a 64-bit build and a 32-bit one in a 32-bit build, so the
+' handle is the right width on both without either side converting. Passing it
+' as text would push a parse onto every caller and add a failure mode -- a
+' malformed or truncated handle -- that a typed parameter cannot have.
+Interface IControlActivator
+
+    ' Activates controlId within dialogHwnd, allowing up to timeoutMs for the
+    ' window to respond.
+    '
+    ' Returns an envelope carrying two booleans that must not be collapsed into
+    ' one:
+    '   "delivered" -- the message reached the window
+    '   "closed"    -- the dialog is gone afterwards
+    '
+    ' They separate two failures that need opposite responses. Not delivered
+    ' almost always means the control ID was wrong for this dialog, which is the
+    ' dominant real failure here and is NOT fixed by retrying -- a wrong ID
+    ' resolves to a null handle and every retry posts to the same nothing, in
+    ' silence. Delivered but not closed means the click landed and something
+    ' else is holding the dialog open, which retrying may well fix. A caller
+    ' that sees only "it did not work" cannot tell those apart, and will retry
+    ' the one case where retrying can never help.
+    Function Activate(ByVal dialogHwnd As LongPtr, _
+                      ByVal controlId As Long, _
+                      ByVal timeoutMs As Long) As String
+
+End Interface

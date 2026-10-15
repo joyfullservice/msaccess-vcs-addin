@@ -1,0 +1,217 @@
+Module PayloadWriter
+
+    ' ===========================================================================
+    ' Writes a caller's VBA into the scratch companion's payload procedure.
+    '
+    ' THE SAME WRAPPER THE ADD-IN WRITES. The add-in runs payloads in the same
+    ' companion, in process (modCompanionRun.CompanionWrapper), and a payload must
+    ' behave the same whichever process wrote it: the agent assigns its value to
+    ' MCP_TempFunction, every line is numbered so Erl names the line the agent
+    ' sent, the error is captured into the companion's own state and Err is
+    ' cleared before returning. The exact text and the numbering are pinned by
+    ' literals both test suites assert.
+    '
+    ' ONE PROCEDURE, NO DECLARATIONS. The companion already holds the error state
+    ' (m_lngErrNumber, m_strErrDescription, m_lngErrLine) and its accessor
+    ' (VcsScratchError); the write replaces MCP_TempFunction and nothing else, so
+    ' nothing accumulates and nothing is left behind when the binding blanks it.
+    '
+    ' GENERATION IS SEPARATE FROM WRITING. BuildCompanionPayload and
+    ' AddVbaLineNumbers are string-to-string and testable with no Access present;
+    ' only WritePayload needs the VBIDE.
+    '
+    ' BREAK MODE MUST BE CLEARED BEFORE WRITING. Replacing a procedure body while
+    ' VBA is halted raises a modal "this will reset your project" prompt and
+    ' waits: a blocked call, not an error return. This worker writes from outside
+    ' Access and can meet a halted project, so it clears first.
+    ' ===========================================================================
+
+    ' The scratch companion's contract: the payload procedure agents assign
+    ' their result to (the name RunVBA has always documented), the accessor for
+    ' the error the payload's wrapper recorded, and the canary.
+    Public Const COMPANION_PROC_NAME  As String = "MCP_TempFunction"
+    Public Const COMPANION_ERROR_PROC As String = "VcsScratchError"
+    Public Const COMPANION_PING_PROC  As String = "VcsScratchPing"
+
+    ' vbext_pk_Proc: the procedure kind for a plain Sub or Function. Written out
+    ' rather than referenced so this module needs no VBIDE type library.
+    Public Const VBEXT_PK_PROC As Long = 0
+
+    Private Const OPERATION_WRITE As String = "payload_write"
+
+    ' ---------------------------------------------------------------------------
+    ' The MCP_TempFunction written into the companion for userCode: the error
+    ' state reset (the companion's state outlives a call, so a payload that
+    ' leaves early must not report the last call's error), the caller's
+    ' numbered lines under On Error Resume Next, the error captured, Err
+    ' cleared before returning -- without the clear, the error escapes through
+    ' Application.Run and a failed dispatch looks like a failed payload.
+    ' ---------------------------------------------------------------------------
+    Public Function BuildCompanionPayload(ByVal userCode As String) As String
+        Return "Public Function " & COMPANION_PROC_NAME & "() As Variant" & vbCrLf & _
+               "    On Error Resume Next" & vbCrLf & _
+               "    m_lngErrNumber = 0: m_strErrDescription = vbNullString: m_lngErrLine = 0" & vbCrLf & _
+               AddVbaLineNumbers(userCode, "    ") & vbCrLf & _
+               "    m_lngErrNumber = Err.Number" & vbCrLf & _
+               "    m_strErrDescription = Err.Description" & vbCrLf & _
+               "    m_lngErrLine = Erl" & vbCrLf & _
+               "    Err.Clear" & vbCrLf & _
+               "End Function"
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Prefixes each executable line with its 1-based ordinal within userCode, so
+    ' that Erl reports a number the caller can map back to the line they sent.
+    '
+    ' The counter advances on EVERY input line, including the ones that cannot
+    ' carry a number, so the mapping stays one-to-one with what was submitted.
+    ' Lines passed through untouched: blanks, pure comments, continuations of the
+    ' previous physical line, and lines the caller already numbered. The add-in's
+    ' AddVbaLineNumbers is the same algorithm; the shared cases pin them.
+    ' ---------------------------------------------------------------------------
+    Public Function AddVbaLineNumbers(ByVal userCode As String, _
+                                      Optional ByVal indent As String = "    ") As String
+
+        Dim lines() As String
+        ' Split on LF and strip any CR below, so CRLF and LF input both work.
+        lines = Split(userCode, vbLf)
+
+        Dim result As String
+        Dim prevWasContinuation As Boolean
+        Dim i As Long
+
+        For i = LBound(lines) To UBound(lines)
+
+            Dim line As String
+            line = lines(i)
+            If Len(line) > 0 Then
+                If Right(line, 1) = vbCr Then line = Left(line, Len(line) - 1)
+            End If
+
+            Dim trimmed As String
+            trimmed = Trim(line)
+
+            ' Which lines can carry a number. A continuation is part of the
+            ' statement above it, so numbering it would split one statement in
+            ' two and break the code.
+            If Len(trimmed) > 0 AndAlso Not prevWasContinuation Then
+                Dim firstChar As String
+                firstChar = Left(trimmed, 1)
+                If firstChar <> "'" AndAlso Not (firstChar Like "[0-9]") Then
+                    ' The ordinal is the line's position in what the CALLER
+                    ' sent, counting every line including the ones skipped
+                    ' here -- that is what makes an Erl value map back to the
+                    ' caller's own line numbering.
+                    line = CStr(i + 1) & " " & LTrim(line)
+                End If
+            End If
+
+            ' Does THIS line continue onto the next one? VBA's marker is
+            ' whitespace followed by an underscore at end of line; a trailing
+            ' underscore with no space before it is just part of an identifier.
+            Dim endsWithContinuation As Boolean
+            endsWithContinuation = False
+            If Len(trimmed) >= 2 Then
+                If Right(trimmed, 1) = "_" Then
+                    Dim charBefore As String
+                    charBefore = Mid(trimmed, Len(trimmed) - 1, 1)
+                    If charBefore = " " OrElse charBefore = vbTab Then
+                        endsWithContinuation = True
+                    End If
+                End If
+            End If
+            prevWasContinuation = endsWithContinuation
+
+            If i > LBound(lines) Then result = result & vbCrLf
+            result = result & indent & line
+        Next
+
+        Return result
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Replaces MCP_TempFunction in the companion's module with the wrapper for
+    ' userCode, and touches nothing else in the module.
+    '
+    ' Addressed from ProcBodyLine, never ProcStartLine: ProcStartLine is the
+    ' first line of the procedure's BLOCK, including the comment lines above the
+    ' signature, so addressing from it would delete the procedure's comment and
+    ' -- with a "+ 1" -- its declaration, after which the failure reads "cannot
+    ' find the procedure". The replacement runs to the procedure's End Function
+    ' (trailing blank lines left alone); everything above and below -- the
+    ' module's header, the error state, VcsScratchError, VcsScratchPing and the
+    ' shadows -- stays as shipped.
+    '
+    ' Takes the Access application rather than the VBE because clearing break
+    ' mode goes through Application.VBE.CommandBars. A caller with no live
+    ' instance (the suite) passes Nothing: there is then no mode to clear.
+    ' ---------------------------------------------------------------------------
+    Public Function WritePayload(ByVal accessApp As Object, ByVal comp As Object, _
+                                 ByVal userCode As String) As String
+
+        If comp Is Nothing Then
+            Return ErrorBoundary.Failure(OPERATION_WRITE, 0, "no component to write into")
+        End If
+
+        ' BREAK MODE FIRST, ALWAYS. A whole-body rewrite is refused while VBA is
+        ' halted, and the refusal arrives as a modal prompt that blocks this
+        ' call rather than as an error that returns.
+        If Not (accessApp Is Nothing) Then
+            Dim mode   As Long
+            Dim reason As String
+            If VbeMode.TryReadMode(accessApp, mode, reason) Then
+                If VbeMode.ModeNeedsRecovery(mode) Then
+                    Dim clearReason As String
+                    If Not VbeMode.TryClearBreakMode(accessApp, clearReason) Then
+                        Return ErrorBoundary.Failure(OPERATION_WRITE, 0, _
+                            "break mode could not be cleared, so the write was not attempted: " & clearReason)
+                    End If
+                End If
+            End If
+        End If
+
+        Dim cm As Object
+        Set cm = comp.CodeModule
+        If cm Is Nothing Then
+            Return ErrorBoundary.Failure(OPERATION_WRITE, 0, "the component exposed no code module")
+        End If
+
+        Dim bodyLine As Long
+        Dim lastLine As Long
+
+        On Error Resume Next
+        bodyLine = cm.ProcBodyLine(COMPANION_PROC_NAME, VBEXT_PK_PROC)
+        If Err.Number <> 0 Then
+            Dim strErr As String
+            strErr = "the procedure '" & COMPANION_PROC_NAME & "' was not found in the scratch module: " & Err.Description
+            Err.Clear
+            On Error GoTo 0
+            Return ErrorBoundary.Failure(OPERATION_WRITE, 0, strErr)
+        End If
+        lastLine = cm.ProcStartLine(COMPANION_PROC_NAME, VBEXT_PK_PROC) + _
+                   cm.ProcCountLines(COMPANION_PROC_NAME, VBEXT_PK_PROC) - 1
+        Err.Clear
+        On Error GoTo Failed
+
+        ' The block can end in blank lines that belong to the gap before the
+        ' next procedure; they are not ours.
+        Do While lastLine > bodyLine
+            If Len(Trim(cm.Lines(lastLine, 1))) > 0 Then Exit Do
+            lastLine = lastLine - 1
+        Loop
+
+        Dim payload As String
+        payload = BuildCompanionPayload(userCode)
+        cm.DeleteLines bodyLine, lastLine - bodyLine + 1
+        cm.InsertLines bodyLine, payload
+
+        Return ErrorBoundary.Success(OPERATION_WRITE, _
+            JsonHelpers.JsonPair("procedure", JsonHelpers.JsonString(COMPANION_PROC_NAME)) & "," & _
+            JsonHelpers.JsonPair("body_line", JsonHelpers.JsonLong(bodyLine)) & "," & _
+            JsonHelpers.JsonPair("lines_written", JsonHelpers.JsonLong(UBound(Split(payload, vbCrLf)) + 1)))
+
+Failed:
+        Return ErrorBoundary.Failure(OPERATION_WRITE, Err.Number, Err.Description)
+    End Function
+
+End Module

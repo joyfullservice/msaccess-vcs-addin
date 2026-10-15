@@ -1,0 +1,47 @@
+Module WatchdogSeams
+
+    ' ===========================================================================
+    ' For each watchdog seam, the one place that names WHICH implementation is
+    ' answering it right now.
+    '
+    ' The point is that this is a QUESTION A RUNNING BINARY CAN ANSWER. Selecting
+    ' a mechanism with a conditional-compilation flag would make "which one is
+    ' this build using" unanswerable at the moment it matters -- in a failure
+    ' report from a machine nobody can attach a debugger to. So the selection
+    ' lives here, in code that runs, and the result travels in the diagnostics.
+    '
+    ' STATE OF PLAY. The interfaces and their test doubles exist; no real
+    ' implementation has been written against them. The working dialog
+    ' detection, control activation and mode reading are WindowProbe,
+    ' DialogPolicy and VbeMode, called directly rather than through these seams.
+    ' So the functions below report "Fake" -- which is the truth, and is
+    ' reported rather than papered over because the alternative is code that
+    ' claims a mechanism it does not have. A detector
+    ' that silently answers "no dialog" because nobody implemented it yet is the
+    ' precise failure this whole component exists to remove.
+    '
+    ' WHEN YOU ADD A REAL IMPLEMENTATION, UPDATE ITS FUNCTION IN THE SAME
+    ' COMMIT. A seam still reporting "Fake" once a real class exists is a defect
+    ' in the diagnostics, and it will be believed.
+    ' ===========================================================================
+
+    ' The name reported for a seam that has no implementation yet.
+    Public Const IMPL_FAKE As String = "Fake"
+
+    Public Function DialogDetectorImplementation() As String
+        Return IMPL_FAKE
+    End Function
+
+    Public Function ControlActivatorImplementation() As String
+        Return IMPL_FAKE
+    End Function
+
+    Public Function ModeObserverImplementation() As String
+        Return IMPL_FAKE
+    End Function
+
+    Public Function BreakModeClearerImplementation() As String
+        Return IMPL_FAKE
+    End Function
+
+End Module

@@ -1,0 +1,260 @@
+Module RunVbaJob
+
+    ' ===========================================================================
+    ' The run_vba job: an agent's VBA, dispatched, run through the add-in's own
+    ' RunVBA, and reported live while it runs.
+    '
+    ' THE ADD-IN RUNS THE PAYLOAD, NOT THIS JOB. The job binds the instance that
+    ' dispatched it and calls the add-in's API("RunVBA", code) -- the same entry
+    ' every in-process caller uses -- so routing, the companion's binding, its
+    ' compile gate, the invocation and the unbinding are the add-in's own, and the
+    ' job's result carries the same fields as an in-process call.
+    ' What the job adds is what an in-process call cannot have: while that call is
+    ' blocked, the observer (WatchdogGuard, observe mode, its own thread) writes
+    ' the job's status file, so a wedge is reported while it is happening and the
+    ' caller can answer it (JobStatus, --answer) in a later call.
+    '
+    ' THE CALL IS QUALIFIED BY THE ADD-IN'S FILE. A name-qualified call
+    ' resolves against whichever loaded project Access picks.
+    '
+    ' THE HOST IS CHECKED BEFORE ANYTHING RUNS. The request names the database
+    ' that was current at dispatch; if the instance has since closed or switched
+    ' it, the payload would run against something nobody asked for, so the job
+    ' refuses with host_changed.
+    '
+    ' Request:
+    '   {"job_type":"run_vba","payload":"<code>","hwnd":"<n>","host_path":"<file>",
+    '    "addin_path":"<file>","result_file":"<path>"}
+    ' Result: RunVBA's JSON with "job_id" and "job_type" added; or, when the job
+    ' could not reach RunVBA, the same shape with success false, executedIn
+    ' "none" and an error_pattern of its own.
+    ' ===========================================================================
+
+    Public Const JOB_TYPE As String = "run_vba"
+
+    ' The job's own refusals, in the error_pattern field RunVBA's results use.
+    Public Const PATTERN_INVALID_REQUEST As String = "invalid_request"
+    Public Const PATTERN_BIND_FAILED     As String = "bind_failed"
+    Public Const PATTERN_HOST_CHANGED    As String = "host_changed"
+    Public Const PATTERN_API_REFUSED     As String = "api_refused"
+    Public Const PATTERN_INVOKE_FAILED   As String = "invoke_failed"
+
+    ' The add-in's refusal of a re-entrant API call starts with this (modAPI).
+    Public Const API_REFUSED_PREFIX As String = "VCS_API_REFUSED: "
+
+    ' ---------------------------------------------------------------------------
+    ' True when the request carries everything the job needs; otherwise False with
+    ' the first missing piece named in outReason.
+    ' ---------------------------------------------------------------------------
+    Public Function ValidateRequest(ByVal requestJson As String, ByRef outReason As String) As Boolean
+        outReason = ""
+        If Len(JsonHelpers.ParseString(requestJson, "payload")) = 0 Then
+            outReason = "the request carried no payload: there is no code to run"
+            Return False
+        End If
+        If RequestHandle(requestJson) = 0 Then
+            outReason = "the request carried no Access window handle (hwnd), so there is no instance to run in"
+            Return False
+        End If
+        If Len(JsonHelpers.ParseString(requestJson, "host_path")) = 0 Then
+            outReason = "the request named no host database (host_path), so a changed session could not be detected"
+            Return False
+        End If
+        If Len(JsonHelpers.ParseString(requestJson, "addin_path")) = 0 Then
+            outReason = "the request named no add-in file (addin_path), so its RunVBA cannot be called by path"
+            Return False
+        End If
+        If Len(JsonHelpers.ParseString(requestJson, "result_file")) = 0 Then
+            outReason = "the request named no result_file, so the job has no name and nowhere to report"
+            Return False
+        End If
+        Return True
+    End Function
+
+    ' The Access window handle the request carries, as a number or a string. The
+    ' add-in writes it as a string; a number is accepted because a handle is one.
+    Public Function RequestHandle(ByVal requestJson As String) As LongPtr
+        Dim hAccess As LongPtr
+        hAccess = CLngPtr(JsonHelpers.ParseLong(requestJson, "hwnd"))
+        If hAccess = 0 Then hAccess = CLngPtr(Val(JsonHelpers.ParseString(requestJson, "hwnd")))
+        Return hAccess
+    End Function
+
+    ' True when the instance's current database is the one the job was
+    ' dispatched from. Compared without regard to case: the same file reaches the
+    ' two sides spelled by different APIs.
+    Public Function HostMatches(ByVal currentHost As String, ByVal expectedHost As String) As Boolean
+        If Len(currentHost) = 0 OrElse Len(expectedHost) = 0 Then Return False
+        Return (StrComp(currentHost, expectedHost, vbTextCompare) = 0)
+    End Function
+
+    ' "<add-in file without its extension>.API": the path-qualified entry point.
+    Public Function ApiRunPath(ByVal addinPath As String) As String
+        Return ScratchInvoker.PathQualifiedName(addinPath, "API")
+    End Function
+
+    ' The job id for a result path: the result file's name without ".result".
+    Public Function JobIdFor(ByVal resultPath As String) As String
+        Dim strName As String
+        strName = Mid$(resultPath, InStrRev(resultPath, "\") + 1)
+        If LCase$(Right$(strName, Len(JobStatus.RESULT_SUFFIX))) = JobStatus.RESULT_SUFFIX Then
+            strName = Left$(strName, Len(strName) - Len(JobStatus.RESULT_SUFFIX))
+        End If
+        Return strName
+    End Function
+
+    ' RunVBA's JSON with the job's fields added; anything that is not a JSON
+    ' object (the add-in's re-entrancy refusal, an empty return) becomes a
+    ' refusal of the same shape.
+    Public Function WrapResult(ByVal jobId As String, ByVal runVbaResult As String) As String
+        Dim strResult As String
+        strResult = Trim$(runVbaResult)
+
+        If Left$(strResult, 1) = "{" Then
+            ' Inserted at the front, so the add-in's JSON is passed on untouched --
+            ' not re-parsed and rebuilt, which would be one more place for its
+            ' meaning to drift.
+            Dim strRest As String
+            strRest = Trim$(Mid$(strResult, 2))
+            Dim strJob As String
+            strJob = "{" & JsonHelpers.JsonPair("job_id", JsonHelpers.JsonString(jobId)) & "," & _
+                           JsonHelpers.JsonPair("job_type", JsonHelpers.JsonString(JOB_TYPE))
+            If Left$(strRest, 1) = "}" Then Return strJob & strRest
+            Return strJob & "," & strRest
+        End If
+
+        If Left$(strResult, Len(API_REFUSED_PREFIX)) = API_REFUSED_PREFIX Then
+            ' Another call into the add-in's API was in progress. Nothing ran.
+            Return Refusal(jobId, PATTERN_API_REFUSED, strResult)
+        End If
+
+        If Len(strResult) = 0 Then
+            Return Refusal(jobId, PATTERN_INVOKE_FAILED, "the add-in's RunVBA returned nothing")
+        End If
+
+        Return Refusal(jobId, PATTERN_INVOKE_FAILED, "the add-in's RunVBA returned something that is not a result: " & strResult)
+    End Function
+
+    ' A refusal by the job itself, in RunVBA's result shape, so a consumer reads
+    ' one contract whether the payload ran or the job could not get that far.
+    Public Function Refusal(ByVal jobId As String, ByVal pattern As String, ByVal message As String) As String
+        Return "{" & _
+            JsonHelpers.JsonPair("job_id", JsonHelpers.JsonString(jobId)) & "," & _
+            JsonHelpers.JsonPair("job_type", JsonHelpers.JsonString(JOB_TYPE)) & "," & _
+            JsonHelpers.JsonPair("success", JsonHelpers.JsonBool(False)) & "," & _
+            JsonHelpers.JsonPair("error_pattern", JsonHelpers.JsonString(pattern)) & "," & _
+            JsonHelpers.JsonPair("error", JsonHelpers.JsonString(message)) & "," & _
+            JsonHelpers.JsonPair("executedIn", JsonHelpers.JsonString("none")) & "," & _
+            JsonHelpers.JsonPair("routingReason", JsonHelpers.JsonString("")) & "," & _
+            JsonHelpers.JsonPair("hostStateReset", JsonHelpers.JsonBool(False)) & _
+            "}"
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Run the job. Never raises.
+    '
+    ' THE OBSERVER STARTS BEFORE ANYTHING TOUCHES ACCESS. It is Win32 only, so it
+    ' cannot be blocked by what it watches; from the moment it runs, a dialog is
+    ' reported even if the bind, the host check or the call itself is the thing
+    ' that waits on it.
+    ' ---------------------------------------------------------------------------
+    Public Function Run(ByVal requestJson As String) As String
+        On Error GoTo Failed
+
+        Dim strResultPath As String
+        strResultPath = JsonHelpers.ParseString(requestJson, "result_file")
+        Dim strJobId As String
+        strJobId = JobIdFor(strResultPath)
+
+        Dim strReason As String
+        If Not ValidateRequest(requestJson, strReason) Then
+            Return Refusal(strJobId, PATTERN_INVALID_REQUEST, strReason)
+        End If
+
+        Dim hAccess As LongPtr
+        hAccess = RequestHandle(requestJson)
+
+        If Not WatchdogGuard.Arm(hAccess, strReason) Then
+            Return Refusal(strJobId, PATTERN_BIND_FAILED, "the Access instance could not be watched: " & strReason)
+        End If
+
+        Dim hThread As LongPtr
+        Dim strStatusPath As String
+        strStatusPath = JobStatus.StatusPathFor(strResultPath)
+        WatchdogGuard.SetLiveReport(strStatusPath, strJobId)
+        hThread = WatchdogGuard.StartObserver()
+
+        Dim strOut As String
+        strOut = RunBound(requestJson, hAccess, strJobId)
+
+        WatchdogGuard.StopObserver(hThread, 5000)
+        WatchdogGuard.Disarm()
+
+        ' The call has returned. The result is about to be published, and collect
+        ' reads it first; until then the report says running, not the last dialog.
+        JobStatus.WriteStatus(strStatusPath, JobStatus.StatusJson(strJobId, JobStatus.STATE_RUNNING, ""))
+
+        Return strOut
+
+    Failed:
+        Dim strError As String
+        strError = CStr(Err.Number) & " " & Err.Description
+        On Error Resume Next
+        WatchdogGuard.StopObserver(hThread, 5000)
+        WatchdogGuard.Disarm()
+        Return Refusal(strJobId, PATTERN_INVOKE_FAILED, "the job failed: " & strError)
+    End Function
+
+    ' Bind, check the host, call the add-in's RunVBA. Every exit is a result.
+    Private Function RunBound(ByVal requestJson As String, ByVal hAccess As LongPtr, _
+                              ByVal jobId As String) As String
+        On Error GoTo Failed
+
+        Dim oApp As Object
+        Dim strError As String
+        If Not InstanceBinding.TryBind(hAccess, oApp, strError) Then
+            Return Refusal(jobId, PATTERN_BIND_FAILED, "could not bind to window " & CStr(hAccess) & ": " & strError)
+        End If
+
+        Dim strExpected As String
+        strExpected = JsonHelpers.ParseString(requestJson, "host_path")
+        Dim strHost As String
+        On Error Resume Next
+        strHost = oApp.CurrentProject.FullName
+        Err.Clear
+        On Error GoTo Failed
+
+        If Not HostMatches(strHost, strExpected) Then
+            Set oApp = Nothing
+            Return Refusal(jobId, PATTERN_HOST_CHANGED, _
+                "the instance's current database is '" & strHost & "', not '" & strExpected & _
+                "', the one the job was dispatched from; nothing was run")
+        End If
+
+        ' THE CALL. Blocks for as long as the payload runs -- including while it
+        ' waits on a dialog, which the observer is reporting meanwhile.
+        Dim varResult As Variant
+        Dim strPayload As String
+        strPayload = JsonHelpers.ParseString(requestJson, "payload")
+        On Error Resume Next
+        varResult = oApp.Run(ApiRunPath(JsonHelpers.ParseString(requestJson, "addin_path")), "RunVBA", strPayload)
+        If Err.Number <> 0 Then
+            strError = CStr(Err.Number) & " " & Err.Description
+            Err.Clear
+            Set oApp = Nothing
+            Return Refusal(jobId, PATTERN_INVOKE_FAILED, "the add-in's RunVBA could not be called: " & strError)
+        End If
+        Dim strResult As String
+        strResult = CStr(varResult)
+        Err.Clear
+        On Error GoTo Failed
+
+        Set oApp = Nothing
+        Return WrapResult(jobId, strResult)
+
+    Failed:
+        Set oApp = Nothing
+        Return Refusal(jobId, PATTERN_INVOKE_FAILED, "the job failed: " & CStr(Err.Number) & " " & Err.Description)
+    End Function
+
+End Module
