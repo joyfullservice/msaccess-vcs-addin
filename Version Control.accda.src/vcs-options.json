@@ -69,6 +69,8 @@
     "McpAllowCallVBA": true,
     "McpAllowExecuteSQL": true,
     "McpAllowRunVBA": true,
+    "WorkerJobDiagnostics": false,
+    "SweepFinishedJobFiles": true,
     "DefaultTestFilter": "",
     "ShowDebug": false,
     "BreakOnError": true,

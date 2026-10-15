@@ -46,14 +46,15 @@ Private Const GW_OWNER As Long = 4
 Private Const OBJID_NATIVEOM As Long = &HFFFFFFF0
 Private Const S_OK As Long = 0
 
-' How long RebuildAddIn waits for the worker to prove it started, and how long after
-' that this instance closes itself. The wait is generous because a false "did not
-' start" would be worse than a slow answer: attaching to Access can take a second or
-' more on a cold COM server, and the only cost of waiting is how quickly a genuine
-' failure is reported.
+' How long RebuildAddIn waits for the worker to prove it started. The wait is generous
+' because a false "did not start" would be worse than a slow answer: attaching to
+' Access can take a second or more on a cold COM server, and the only cost of waiting
+' is how quickly a genuine failure is reported.
+'
+' This instance no longer closes itself -- the worker closes it, by window handle,
+' because an add-in quitting the Access that hosts it crashes VBE7.DLL. So there is no
+' longer a second delay after the handoff.
 Public Const REBUILD_HANDOFF_SECONDS As Single = 15
-Public Const QUIT_FOR_REBUILD_SECONDS As Single = 3
-
 ' EnumWindows callback state for a single PID inspection.
 Private m_lngEnumTargetPid As Long
 Private m_blnEnumHasVisible As Boolean
@@ -87,7 +88,7 @@ Public Type udtInstallSettings
     blnUseRibbonAddIn As Boolean
     blnUseCompiledAddIn As Boolean
     blnOpenAfterInstall As Boolean
-    blnUseWorkerScript As Boolean
+    blnUseWorker As Boolean
     strInstallFolder As String
     strSourcePath As String
     blnSettingsLoaded As Boolean
@@ -155,7 +156,16 @@ Public Function ParseInstallCommand(strCommand As String, _
     strStatusFile = vbNullString
     strRest = Trim$(strCommand)
 
-    If UCase$(PopToken(strRest)) <> "INSTALL" Then Exit Function
+    strToken = UCase$(PopToken(strRest))
+
+    ' INSTALLED takes no modifiers: it is how the worker reopens the add-in it has
+    ' just installed, never something a person types.
+    If strToken = "INSTALLED" Then
+        If Len(strRest) = 0 Then ParseInstallCommand = "INSTALLED"
+        Exit Function
+    End If
+
+    If strToken <> "INSTALL" Then Exit Function
     If Len(strRest) = 0 Then
         ParseInstallCommand = "INSTALL"
         Exit Function
@@ -171,6 +181,112 @@ Public Function ParseInstallCommand(strCommand As String, _
             strStatusFile = Mid$(strStatusFile, 2, Len(strStatusFile) - 2)
         End If
     End If
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : InstallRoute
+' Author    : bclothier
+' Date      : 10/3/2026
+' Purpose   : Which way the Install button installs: through the worker when the
+'           : background worker is on -- the same routine and progress dialog as the
+'           : rebuild -- and in this Access only when it is off.
+'---------------------------------------------------------------------------------------
+'
+Public Function InstallRoute(blnUseWorker As Boolean) As String
+    If blnUseWorker Then InstallRoute = "worker" Else InstallRoute = "inprocess"
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : InstallSuccessAdvice
+' Author    : bclothier
+' Date      : 10/3/2026
+' Purpose   : The last line of the in-process install's success message. With the worker
+'           : off nothing can reopen the add-in afterwards, so when the user asked for
+'           : that, they are told to open it themselves to trust it.
+'---------------------------------------------------------------------------------------
+'
+Public Function InstallSuccessAdvice(blnOpenAfterInstall As Boolean) As String
+    If blnOpenAfterInstall Then
+        InstallSuccessAdvice = "The installer will now close. To trust the add-in, open it once " & _
+            "from the install folder:" & vbCrLf & GetAddInFileName & vbCrLf & _
+            "Then restart any open instances of Microsoft Access before using it."
+    Else
+        InstallSuccessAdvice = "The installer will now close. Please restart any open instances" & vbCrLf & _
+            "of Microsoft Access before using the add-in."
+    End If
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : InstallThroughWorker
+' Author    : bclothier
+' Date      : 10/3/2026
+' Purpose   : The Install button's install when the background worker is on.
+'           : Saves the chosen settings -- the worker's installer reads the SAVED ones --
+'           : then hands the install to the worker exactly as RebuildAddIn hands off a
+'           : rebuild: "launched" in a status file, the worker started, and the status
+'           : watched until the worker moves it. The worker then closes this session
+'           : from outside, installs this file with the rebuild's routine, and reports in
+'           : its progress dialog. Returns False, with this session left open and the
+'           : reason shown, when the hand-off did not take.
+'---------------------------------------------------------------------------------------
+'
+Public Function InstallThroughWorker(blnTrustFolder As Boolean, blnUseRibbon As Boolean, _
+    blnOpenAfterInstall As Boolean, strInstallFolder As String, _
+    blnCreateCompiledVersion As Boolean) As Boolean
+
+    Dim strStatusFile As String
+    Dim strPhaseStarted As String
+
+    ' Refused here, in this session, rather than after the worker has closed it.
+    If StrComp(FSO.GetBaseName(CodeProject.Name), ADDIN_BASENAME, vbTextCompare) <> 0 Then
+        MsgBox2 T("Unable to Install"), _
+            T("The add-in file must be named ""{0}.accda"" to install correctly.", var0:=ADDIN_BASENAME), _
+            T("Please rename the file and try again."), vbExclamation
+        Exit Function
+    End If
+
+    GetInstallSettings
+    With this
+        .blnUseRibbonAddIn = blnUseRibbon
+        .blnUseCompiledAddIn = blnCreateCompiledVersion
+        .blnOpenAfterInstall = blnOpenAfterInstall
+        .blnTrustAddInFolder = blnTrustFolder
+        .blnUseWorker = True
+        If .strInstallFolder <> strInstallFolder Then
+            MigrateUserFiles strInstallFolder, GetFilePathsInFolder(.strInstallFolder)
+            .strInstallFolder = strInstallFolder
+        End If
+    End With
+    SaveInstallSettings
+
+    If StrComp(CodeProject.FullName, GetAddInFileName(blnCreateCompiledVersion), vbTextCompare) = 0 Then
+        MsgBox2 T("Unable to Install"), T("You can't install the add-in over itself."), _
+            T("Please run from a different location to update."), vbExclamation
+        Exit Function
+    End If
+
+    VerifyPath GetAddInFileName
+    strStatusFile = FSO.BuildPath(GetInstallSettings.strInstallFolder, "install-status.json")
+    strPhaseStarted = Format$(Now, "yyyy-mm-dd hh:nn:ss")
+    WriteRebuildStatusFile strStatusFile, "launched", strPhaseStarted:=strPhaseStarted
+
+    Worker.Run_InstallAddIn strStatusFile, strPhaseStarted, blnOpenAfterInstall, blnCreateCompiledVersion
+
+    If Not WaitForRebuildHandoff(strStatusFile, REBUILD_HANDOFF_SECONDS) Then
+        MsgBox2 T("Install Did Not Start"), _
+            T("The background worker did not start within {0} seconds. Nothing was installed, " & _
+            "and this instance of Microsoft Access was left open.", var0:=REBUILD_HANDOFF_SECONDS), _
+            T("Turn off ""Use background worker"" to install without it."), vbExclamation
+        Exit Function
+    End If
+
+    ' The worker closes this Access from outside, by window handle. Quitting from
+    ' here would end the VBA stack still running this procedure.
+    InstallThroughWorker = True
 
 End Function
 
@@ -214,6 +330,19 @@ Public Function AutoRun() As Boolean
 
     ' Handle command-line install automation (/cmd INSTALL or /cmd INSTALL SILENT)
     strInstallCmd = ParseInstallCommand(Command$, strStatusFile)
+
+    ' /cmd INSTALLED: the worker opened the freshly installed add-in after an install,
+    ' so that a user in a strict environment can trust it. Code running here
+    ' means it is trusted, which was the point. Do the installed-location work and
+    ' close -- with no message box: the worker's progress dialog reports the result.
+    ' Quitting is safe here: the add-in is the CURRENT DATABASE, not loaded as an
+    ' add-in, which is the arrangement that quits cleanly.
+    If strInstallCmd = "INSTALLED" Then
+        If IsUserAnAdmin = 1 Then RemoveLegacyInstall
+        DoCmd.Quit
+        Exit Function
+    End If
+
     If Len(strInstallCmd) > 0 Then
         If strInstallCmd = "INSTALL SILENT" Then
             Operation.Source = eosExternalAPI
@@ -237,7 +366,7 @@ Public Function AutoRun() As Boolean
         ' helper script the user deliberately turned off.
         InstallVCSAddin this.blnTrustAddInFolder, this.blnUseRibbonAddIn, _
             False, this.strInstallFolder, this.blnUseCompiledAddIn, _
-            this.blnUseWorkerScript
+            this.blnUseWorker
         Exit Function
     End If
 
@@ -307,6 +436,40 @@ End Function
 
 
 '---------------------------------------------------------------------------------------
+' Procedure : InstallHeadless
+' Author    : bclothier
+' Date      : 9/24/2026
+' Purpose   : Module-level entry point for a headless install, so an external caller can
+'           : reach it with Application.Run "<database>.InstallHeadless".
+'           :
+'           : WHY THIS EXISTS RATHER THAN CALLING THE METHOD THROUGH modAPI.API. The API
+'           : dispatcher deliberately REDIRECTS any call made from a database that is
+'           : running its own code -- the "local copy" case -- to the installed add-in
+'           : instead. That is right for nearly everything: a developer running Export
+'           : from a working copy wants the installed add-in's code.
+'           :
+'           : Install is the one operation where it is exactly wrong. InstallVCSAddin
+'           : copies CodeProject.FullName to the install folder, so it must run inside
+'           : the file being installed. Routed through API, a call made in a freshly
+'           : built copy is redirected to the installed add-in, which then either cannot
+'           : find the method at all (error 438, measured) or -- once it can -- installs
+'           : itself over itself and is refused by the source-equals-destination guard.
+'           :
+'           : Application.Run resolves MODULE procedures, so this is reachable by name
+'           : where clsVersionControl.InstallHeadless is not, and reaching it by name is
+'           : what avoids the dispatcher and its redirect entirely.
+'           :
+'           : The implementation stays on the class. This is a door, not a second copy.
+'           :
+'           : Returns JSON: {"success":true/false, "installedPath":"...", "error":"..."}
+'---------------------------------------------------------------------------------------
+'
+Public Function InstallHeadless() As String
+    InstallHeadless = modAPI.VCS.InstallHeadless
+End Function
+
+
+'---------------------------------------------------------------------------------------
 ' Procedure : InstallVCSAddin
 ' Author    : Adam Waller
 ' Date      : 10/19/2020
@@ -314,9 +477,18 @@ End Function
 '           : Returns true if successful.
 '---------------------------------------------------------------------------------------
 '
+' blnQuitWhenDone:
+'   FALSE ONLY WHEN THE CALLER OWNS THE LIFETIME. The final DoCmd.Quit is right for
+'   /cmd INSTALL, where this Access process exists solely to install and quitting is
+'   how it finishes. It is wrong for a synchronous call over COM: the quit tears down
+'   the VBA stack mid-procedure, so the function never returns, and the caller sees
+'   error 40040 ("Application-defined or object-defined error") -- the generic symptom
+'   of execution having stopped -- for an install that actually SUCCEEDED. Measured:
+'   the installed file was written, then the call reported failure.
 Public Sub InstallVCSAddin(blnTrustFolder As Boolean, blnUseRibbon As Boolean, blnOpenAfterInstall As Boolean, strInstallFolder As String, _
             Optional ByVal blnCreateCompiledVersion As Boolean = False, _
-            Optional ByVal blnUseWorkerScript As Boolean = True)
+            Optional ByVal blnUseWorker As Boolean = True, _
+            Optional ByVal blnQuitWhenDone As Boolean = True)
 
     Const OPEN_MODE_OPTION As String = "Default Open Mode for Databases"
 
@@ -343,7 +515,7 @@ Public Sub InstallVCSAddin(blnTrustFolder As Boolean, blnUseRibbon As Boolean, b
         .blnUseCompiledAddIn = blnCreateCompiledVersion
         .blnOpenAfterInstall = blnOpenAfterInstall
         .blnTrustAddInFolder = blnTrustFolder
-        .blnUseWorkerScript = blnUseWorkerScript
+        .blnUseWorker = blnUseWorker
         If .strInstallFolder <> strInstallFolder Then
             ' Attempt to migrate any saved user settings files
             MigrateUserFiles strInstallFolder, GetFilePathsInFolder(.strInstallFolder)
@@ -409,8 +581,14 @@ Public Sub InstallVCSAddin(blnTrustFolder As Boolean, blnUseRibbon As Boolean, b
     ' Remove the helper script when the user has turned it off, so a disabled feature does
     ' not leave its artifact in the add-in folder. Some endpoint protection objects to the
     ' file being there at all, not just to it running (#727). VerifyWorker writes it again
-    ' on demand if the setting is turned back on.
-    If Not this.blnUseWorkerScript Then Worker.RemoveWorkerScript
+    ' on demand if the setting is turned back on. The compiled worker follows the same
+    ' rule: installed (this Office's build) while the worker is on, removed when it is off.
+    If this.blnUseWorker Then
+        modWorkerBinary.VerifyWorkerBinary
+    Else
+        Worker.RemoveWorkerScript
+        modWorkerBinary.RemoveWorkerBinary modWorkerBinary.InstalledWorkerFolder
+    End If
 
     ' Register the Menu controls
     RegisterMenuItem "&VCS Open", "=AddInMenuItemLaunch()"
@@ -423,21 +601,23 @@ Public Sub InstallVCSAddin(blnTrustFolder As Boolean, blnUseRibbon As Boolean, b
     ' Warn the user if ActiveX is disabled
     VerifyActivexNotDisabled
 
-    ' Show install confirmation message
+    ' Show install confirmation message. This in-process install runs only with the
+    ' background worker off (the worker installs otherwise), so nothing can
+    ' reopen the add-in afterwards: when the user asked for that, the message tells
+    ' them to open it themselves to trust it. No .cmd is written any more.
     MsgBox2 "Success!", "Version Control System add-in has been updated to " & AppVersion & ".", _
-        "The installer will now close. Please restart any open instances" & vbCrLf & _
-        "of Microsoft Access before using the add-in.", vbInformation
-
-    ' Open add-in from installed location if required.
-    If this.blnOpenAfterInstall Then OpenAddinFile GetAddInFileName, CodeProject.FullName
+        InstallSuccessAdvice(this.blnOpenAfterInstall), vbInformation
 
     ' Restore before quit so the user's setting is not left staged in the registry.
     LeaveInstallErrorTrapping
 
-    RecordSilentInstallResult "complete"
+    RecordSilentInstallResult "complete", , blnQuitWhenDone
 
-    ' Close Access after installation is complete.
-    DoCmd.Quit
+    ' Close Access after installation is complete -- unless the caller owns this
+    ' process and is waiting for this procedure to RETURN. Quitting here ends the
+    ' VBA stack before that can happen, and the caller receives error 40040 for a
+    ' completed install. See blnQuitWhenDone at the top of this procedure.
+    If blnQuitWhenDone Then DoCmd.Quit
     Exit Sub
 
 CleanExit:
@@ -450,7 +630,7 @@ CleanExit:
                 strSilentFail = "Install did not complete."
             End If
         End If
-        RecordSilentInstallResult "install-failed", strSilentFail
+        RecordSilentInstallResult "install-failed", strSilentFail, blnQuitWhenDone
     End If
     If Err.Number <> 0 Then
         MsgBox2 T("Unable to Install"), Err.Description, , vbExclamation
@@ -482,7 +662,7 @@ Public Sub UninstallVCSAddin()
     ' Read the install settings before the registry keys are removed below. Reading them
     ' afterwards would fall back to defaults, which is the wrong add-in path for anyone
     ' who installed to a custom folder, and would lose the user's worker preference.
-    blnUseWorker = UseWorkerScript
+    blnUseWorker = UseWorker
     strAddInFile = GetInstalledAddInFileName
     strAddInFolder = GetInstallSettings.strInstallFolder
 
@@ -538,18 +718,41 @@ Public Sub UninstallVCSAddin()
 
     If blnUseWorker Then
 
-        ' Notify the user of the completion of the uninstall process.
-        MsgBox2 "Success!", "Version Control System has now been uninstalled.", _
-            "Microsoft Access will be closed to remove the remaining files.", _
-            vbInformation
-
+        ' NO SUCCESS MESSAGE HERE, and its absence is the point.
+        '
+        ' There used to be one, immediately before this call. It could not have been
+        ' anywhere else: the files are still in use at this moment, so the removal has
+        ' not happened, and once Access closes there is no VBA left to say anything.
+        ' The message was therefore announcing an outcome it had no way to know, and it
+        ' appeared identically whether the removal went on to succeed or to fail --
+        ' which is the case where a user most needs to be told something.
+        '
+        ' The worker reports instead. It is the first party that can speak AFTER
+        ' knowing, and the request tells it that it may, precisely because this session
+        ' will be gone. Success and failure both reach the user, and they differ.
         LeaveInstallErrorTrapping
 
-        ' Use the worker script to actually remove the add-in files.
+        ' Use the worker to actually remove the add-in files.
         ' (They cannot be removed when they are in use, such as when procesing the uninstall.)
-        Worker.Run_UninstallAddin
+        ' ASSIGNED, THEN TESTED -- never "If Worker.Run_UninstallAddin Then Exit Sub".
+        ' Under On Error Resume Next, an error raised in a single-line If's condition
+        ' resumes INTO its Then branch, which exits with the uninstall half done and
+        ' nothing said (measured). A failed assignment leaves blnStarted False instead,
+        ' and the fallback below runs.
+        Dim blnStarted As Boolean
+        blnStarted = Worker.Run_UninstallAddin
+        If blnStarted Then Exit Sub
 
-    Else
+        ' THE WORKER DID NOT START -- refused by a policy blocking executables in
+        ' %TEMP%, where the uninstall's worker is staged, or never confirmed it was
+        ' running. Fall through to the same
+        ' in-place uninstall a disabled worker gets, rather than leave the user with
+        ' an Access that neither closed nor uninstalled.
+        blnUseWorker = False
+
+    End If
+
+    If Not blnUseWorker Then
 
         ' Without the helper script there is nothing that outlives this process to delete
         ' files it still holds open, so the last step becomes the user's. Access closes
@@ -557,6 +760,7 @@ Public Sub UninstallVCSAddin()
         ' The script itself is only ever read by wscript, never held open by Access, so it
         ' can go now; NotifyManualAddInCleanup still lists it if this fails.
         Worker.RemoveWorkerScript
+        modWorkerBinary.RemoveWorkerBinary strAddInFolder
         NotifyManualAddInCleanup strAddInFile, strAddInFolder
         LeaveInstallErrorTrapping
         DoCmd.Quit
@@ -739,6 +943,8 @@ Private Sub MigrateUserFiles(strToFolder As String, colNames As Dictionary)
             Case strFile Like PROJECT_NAME & ".*accda"  ' Add-in or lock file
             Case strFile Like "*.dll"   ' COM dlls
             Case strFile Like "*.vbs"   ' Worker script
+            Case strFile Like "*.exe"   ' Compiled worker
+            Case strFile Like "*.exe.*.old" ' Compiled worker renamed aside while running
             Case Else
                 ' Migrate other files
                 If FSO.FileExists(strSource) Then
@@ -828,7 +1034,7 @@ End Function
 
 
 '---------------------------------------------------------------------------------------
-' Procedure : UseWorkerScript
+' Procedure : UseWorker
 ' Author    : Adam Waller
 ' Date      : 8/7/2026
 ' Purpose   : Returns true when the add-in is allowed to extract and run the helper
@@ -843,8 +1049,8 @@ End Function
 '           : a different code path is needed rather than a skipped one.
 '---------------------------------------------------------------------------------------
 '
-Public Function UseWorkerScript() As Boolean
-    UseWorkerScript = GetInstallSettings.blnUseWorkerScript
+Public Function UseWorker() As Boolean
+    UseWorker = GetInstallSettings.blnUseWorker
 End Function
 
 
@@ -1153,7 +1359,21 @@ Public Function GetInstallSettings(Optional blnUseCache As Boolean = True) As ud
             .blnUseRibbonAddIn = GetSetting(PROJECT_NAME, "Install", "Use Ribbon", True)
             .blnUseCompiledAddIn = GetSetting(PROJECT_NAME, "Install", "Compile accde", False)
             .blnOpenAfterInstall = GetSetting(PROJECT_NAME, "Install", "Open File", CInt(False))
-            .blnUseWorkerScript = GetSetting(PROJECT_NAME, "Install", "Use Worker Script", CInt(True))
+            ' THE KEY WAS RENAMED, AND THE OLD ONE IS DELIBERATELY LEFT BEHIND.
+            '
+            ' This option used to mean "may we extract and run Worker.vbs". It now
+            ' means "may we use an out-of-process worker at all", because the backend
+            ' changed and the question the user is answering did not: a locked-down
+            ' workstation that cannot run a helper process cannot run one whatever
+            ' language it is written in.
+            '
+            ' Reading the old key as the default preserves an existing choice across
+            ' the upgrade -- a user who turned the script OFF meant "no helper
+            ' process", and that answer still applies. Writing only the new key leaves
+            ' the old value untouched, so an older build installed side by side, or
+            ' rolled back to, still reads the setting it expects.
+            .blnUseWorker = GetSetting(PROJECT_NAME, "Install", "Use Worker", _
+                GetSetting(PROJECT_NAME, "Install", "Use Worker Script", CInt(True)))
             .strInstallFolder = GetSetting(PROJECT_NAME, "Install", "Install Folder", DefaultAddInFolderPath)
             .strSourcePath = GetSetting(PROJECT_NAME, "Install", "Source Path", vbNullString)
             .blnSettingsLoaded = True
@@ -1178,7 +1398,9 @@ Public Function SaveInstallSettings()
         SaveSetting PROJECT_NAME, "Install", "Use Ribbon", CInt(.blnUseRibbonAddIn)
         SaveSetting PROJECT_NAME, "Install", "Compile accde", CInt(.blnUseCompiledAddIn)
         SaveSetting PROJECT_NAME, "Install", "Open File", CInt(.blnOpenAfterInstall)
-        SaveSetting PROJECT_NAME, "Install", "Use Worker Script", CInt(.blnUseWorkerScript)
+        ' Only the new key is written; see GetInstallSettings for why the old one
+        ' is left as it is.
+        SaveSetting PROJECT_NAME, "Install", "Use Worker", CInt(.blnUseWorker)
         If Len(.strSourcePath) Then
             SaveSetting PROJECT_NAME, "Install", "Source Path", .strSourcePath
         End If
@@ -2116,12 +2338,21 @@ End Function
 '           : saved by AfterBuild. No-ops when neither is available.
 '---------------------------------------------------------------------------------------
 '
-Private Sub RecordSilentInstallResult(strStatus As String, Optional strError As String)
+' blnOwnsProcess:
+'   FALSE when the caller is waiting for a return value. This writes the same
+'   logs\rebuild-status.json the worker owns and is actively polling, so a status
+'   written here would be a second writer on one file: the install's "complete"
+'   landing on top of the worker's "installing", and the worker's own verdict then
+'   landing on top of that. A COM caller gets the outcome as a return value and
+'   needs no file, so the file is left to its owner.
+Private Sub RecordSilentInstallResult(strStatus As String, Optional strError As String, _
+    Optional ByVal blnOwnsProcess As Boolean = True)
 
     Dim strSource As String
     Dim strFile As String
 
     If Operation.InteractionMode <> eimSilent Then Exit Sub
+    If Not blnOwnsProcess Then Exit Sub
 
     ' A path on the command line wins. It is the only signal available to a runner
     ' installing a downloaded release, which never wrote the registry value that an
@@ -2133,80 +2364,6 @@ Private Sub RecordSilentInstallResult(strStatus As String, Optional strError As 
         strFile = GetRebuildStatusFilePath(strSource)
     End If
     WriteRebuildStatusFile strFile, strStatus, strError
-
-End Sub
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : OpenAddinFile
-' Author    : hecon5
-' Date      : 1/15/2021
-' Purpose   : runs a script to complete the addin trusting process. Once a trusted
-'           : location is set, the file needs to be opened to trust it in many
-'           : Corporate / Government environments due to security concerns.
-'           : This will complete the process without the user needing to know
-'           : where the file resides.
-'           : It waits for two files to close (the "installer" and the "addin".
-'           : This should hopefully ensure Access was closed prior to relaunch and
-'           : significantly reduces instance of the application
-'           : The subroutine is private because if you have called the addin from
-'           : somewhere (aka, you're not installing it), opening the same file twice
-'           : will cause headaches and likely corrupt the file.
-'---------------------------------------------------------------------------------------
-Public Sub OpenAddinFile(strAddInFileName As String, _
-                            strInstallerFileName As String)
-
-    Dim strScriptFile As String
-    Dim strExt As String
-    Dim lockFilePathAddin As String
-    Dim lockFilePathInstaller As String
-
-    ' Build file paths for lock files and batch script
-    strExt = "." & FSO.GetExtensionName(strInstallerFileName)
-    lockFilePathAddin = Replace(strAddInFileName, strExt, ".laccdb", , , vbTextCompare)
-    lockFilePathInstaller = Replace(strInstallerFileName, strExt, ".laccdb", , , vbTextCompare)
-    strScriptFile = Replace(strAddInFileName, strExt, ".cmd", , , vbTextCompare)
-
-    ' Build batch script content
-    With New clsConcat
-        .AppendOnAdd = vbCrLf
-        .Add "@Echo Off"
-        .Add "setlocal ENABLEDELAYEDEXPANSION"
-        .Add "ECHO Waiting for Addin file to copy over..."
-        .Add ":WAITFORADDIN"
-        .Add "ping 127.0.0.1 -n 1 -w 100 > nul"
-        .Add "SET /a counter+=1"
-        .Add "IF !counter!==300 GOTO DONE"
-        .Add "IF NOT EXIST """, strAddInFileName, """ GOTO WAITFORADDIN"
-        .Add "ECHO Waiting for Access to close..."
-        .Add "SET /a counter=0"
-        .Add ":WAITCLOSEINSTALLER"
-        .Add "ping 127.0.0.1 -n 1 -w 100 > nul"
-        .Add "SET /a counter+=1"
-        .Add "IF !counter!==30 GOTO WAITCLOSEADDIN"
-        .Add "IF EXIST """, lockFilePathInstaller, """ GOTO WAITCLOSEINSTALLER"
-        .Add ":WAITCLOSEADDIN"
-        .Add "ping 127.0.0.1 -n 1 -w 100 > nul"
-        .Add "IF !counter!==40 GOTO MOVEON"
-        .Add "IF EXIST """, lockFilePathAddin, """ GOTO WAITCLOSEADDIN"
-        .Add ":OPENADDIN"
-        .Add "ECHO Opening Add-in to finish installation..."
-        .Add "ECHO (This window will automatically close when complete.)"
-        .Add """", strAddInFileName, """"
-        .Add "GOTO DONE"
-        .Add ":MOVEON"
-        .Add "Del """, lockFilePathAddin, """"
-        .Add "Del """, lockFilePathInstaller, """"
-        .Add "GOTO OPENADDIN"
-        .Add ":DONE"
-        .Add "Del """, strScriptFile, """"
-
-        ' Write to file
-        WriteFile .GetStr, strScriptFile
-    End With
-
-    ' Execute script
-    Shell strScriptFile, vbNormalFocus
 
 End Sub
 

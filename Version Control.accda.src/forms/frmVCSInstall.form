@@ -902,11 +902,10 @@ Begin Form
                                     Left =660
                                     Top =2670
                                     TabIndex =1
-                                    Name ="chkUseWorkerScript"
+                                    Name ="chkUseWorker"
                                     DefaultValue ="True"
-                                    ControlTipText ="Runs a small script (Worker.vbs) for a few tasks the add-in cannot do inside Acc"
-                                        "ess. Uncheck if your antivirus blocks it. Everything still works, with a couple "
-                                        "of manual steps."
+                                    ControlTipText ="Use an executable program installed in the addin's directory to perform some wor"
+                                        "k that cannot be done in VBA alone."
 
                                     Begin
                                         Begin Label
@@ -917,8 +916,10 @@ Begin Form
                                             Height =300
                                             FontSize =10
                                             ForeColor =5324600
-                                            Name ="lblUseWorkerScript"
-                                            Caption ="Use helper script (Worker.vbs)"
+                                            Name ="lblUseWorker"
+                                            Caption ="Use background worker"
+                                            ControlTipText ="Use an executable program installed in the addin's directory to perform some wor"
+                                                "k that cannot be done in VBA alone."
                                             ForeThemeColorIndex =-1
                                             ForeTint =100.0
                                         End

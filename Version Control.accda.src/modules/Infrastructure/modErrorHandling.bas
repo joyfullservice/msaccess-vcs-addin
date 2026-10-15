@@ -234,6 +234,46 @@ End Sub
 
 
 '---------------------------------------------------------------------------------------
+' Procedure : TraceToFile
+' Purpose   : Append one breadcrumb to a standalone file, independent of the Log
+'           : singleton and of any operation being open.
+'           :
+'           : WHY NOT LogCrashTrace. That writes through Log.Add and Log.SaveFile, which
+'           : need an operation to be live -- and the paths worth tracing here are the
+'           : ones that run as an operation is finishing or as Access is quitting, where
+'           : the singleton may already be released. A trace that is silent for exactly
+'           : the case being investigated is worse than none, because its silence reads
+'           : as "we never got there".
+'           :
+'           : WRITTEN AND CLOSED ON EVERY CALL. A crash gives no chance to flush, so a
+'           : buffered breadcrumb is a breadcrumb that never existed. The cost is a file
+'           : open per step, which is irrelevant next to losing the evidence.
+'           :
+'           : Path is fixed and in TEMP so it survives whatever happens to the database,
+'           : the add-in, or the current folder.
+'---------------------------------------------------------------------------------------
+'
+Public Sub TraceToFile(strStep As String)
+
+    Dim intFile As Integer
+    Dim strPath As String
+
+    On Error Resume Next
+
+    strPath = Environ$("TEMP") & "\VCS-RebuildTrace.log"
+
+    intFile = FreeFile
+    Open strPath For Append As #intFile
+    Print #intFile, Format$(Now, "hh:nn:ss") & "." & Right$("00" & (Timer * 100) Mod 100, 2) & _
+        "  pid=" & modInstall.GetThisProcessId & "  " & strStep
+    Close #intFile
+
+    Err.Clear
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
 ' Procedure : CatchAny
 ' Author    : Adam Waller
 ' Date      : 12/3/2020

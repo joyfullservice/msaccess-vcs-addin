@@ -52,6 +52,35 @@ Public Enum eSqlObjectType
     estOther
 End Enum
 
+' What a dispatched worker job is actually doing, as distinct from whether its result
+' has arrived.
+'
+' Collect can only see two states -- the result is there or it is not -- and absence
+' covers four very different situations. A caller that times out therefore reports the
+' same thing for a job that never launched, one still working, and one whose process
+' has gone. The distinction matters because the right response differs for each: wait
+' longer, keep waiting, or stop.
+'
+' Named rather than Boolean because the interesting answer is never yes-or-no, and a
+' pair of Booleans would permit combinations that cannot occur.
+Public Enum eWorkerJobRunState
+    ' The state could not be read at all. Distinct from NotStarted: one is a fact
+    ' about the job, the other an admission about the reading.
+    ejrsUnknown = 0
+    ' No marker on disk, so the worker has not reached its first instruction. A
+    ' launch stall of nineteen seconds against a fifteen-second deadline is what
+    ' made this state worth naming.
+    ejrsNotStarted = 1
+    ' Marker present and its process is alive.
+    ejrsRunning = 2
+    ' Marker present, process gone, nothing published.
+    ejrsDied = 3
+    ' A non-empty result file exists. Non-empty, not merely present: the file is
+    ' created empty at dispatch as the claim on the job's name.
+    ejrsFinished = 4
+End Enum
+
+
 ' Types of objects that can be exported/imported from a database.
 ' (Use corresponding constants wherever possible)
 ' Be careful not to create collisions with two members sharing the

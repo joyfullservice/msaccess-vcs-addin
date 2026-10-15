@@ -34,8 +34,11 @@ Public Sub WinAPITimerCallback()
     Dim strOpToken As String
     Dim intMergeFilter As eContainerFilter
 
+    TraceToFile "WinAPITimerCallback: entered"
+
     ' First, make sure we kill the timer!
     KillTimer
+    TraceToFile "WinAPITimerCallback: timer killed"
 
     ' Read in parameter values
     strCommand = GetSetting(PROJECT_NAME, "Timer", "Operation")
@@ -93,14 +96,6 @@ Public Sub WinAPITimerCallback()
         Case "APIAsyncOperation"
             ' Handle async operation with MCP callbacks
             HandleAPIAsyncOperation strParam1, strParam2, strCallbackInfo
-
-        Case "QuitForRebuild"
-            ' Close this instance so the rebuild worker can replace the files it holds.
-            ' Armed by clsVersionControl.RebuildAddIn before the worker is launched,
-            ' because the worker cannot close an instance it could not attach to, and it
-            ' cannot attach when the current database is the add-in itself.
-            ' (See clsWorker.Main.)
-            Application.Quit acQuitSaveAll
 
         Case Else
             ' Use the Run command to execute the specified operation with supplied parameters

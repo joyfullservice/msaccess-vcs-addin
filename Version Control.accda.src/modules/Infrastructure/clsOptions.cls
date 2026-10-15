@@ -74,6 +74,20 @@ Public McpAllowCallVBA As Boolean       ' Allow vcs_call_vba to call existing fu
 Public McpAllowExecuteSQL As Boolean    ' Allow vcs_execute_sql read-only queries (default: True)
 Public McpAllowRunVBA As Boolean        ' Allow vcs_run_vba temp module execution (default: False)
 
+' Worker diagnostics
+'
+' BOTH DEFAULT TO THE PRODUCTION BEHAVIOUR, which is off for the extra work and on for
+' the tidying. Neither changes what a job returns; they change what it costs and what
+' it leaves behind.
+'
+' There is no reliable "is this a debug build" signal to key these off -- the add-in
+' ships as a single compiled .accda with nothing distinguishing one build from another
+' -- so they are ordinary options, saved with the rest and editable in the options
+' form. That also makes them switchable on a user's machine while a problem is being
+' reproduced, which a compile-time flag would not.
+Public WorkerJobDiagnostics As Boolean  ' Report a job's run state on every poll (default: False)
+Public SweepFinishedJobFiles As Boolean ' Delete a job's files once collected (default: True)
+
 ' Advanced
 Public DefaultTestFilter As String      ' Comma-separated test filter applied by ribbon Run Tests
 Public ShowDebug As Boolean
@@ -186,6 +200,20 @@ Public Sub LoadDefaults()
         .McpAllowCallVBA = True
         .McpAllowExecuteSQL = True
         .McpAllowRunVBA = False
+
+        ' Worker diagnostics
+        '
+        ' OFF, because it is not free. Reporting a job's run state opens the job's files
+        ' twice more on EVERY poll, and a collector polls roughly every 7 ms -- some two
+        ' thousand times across a fifteen-second wait. It exists to explain a failure,
+        ' and a failure is not the normal case.
+        .WorkerJobDiagnostics = False
+
+        ' ON, because a collected job's files have served their purpose. Only cleanly
+        ' collected jobs are swept; anything that failed keeps every file it wrote, so
+        ' turning this off is for keeping the SUCCESSES too -- which is worth doing while
+        ' reproducing a problem, and wasteful the rest of the time.
+        .SweepFinishedJobFiles = True
 
         ' Advanced
         .DefaultTestFilter = vbNullString
@@ -821,6 +849,7 @@ Public Function GetCategoryHashes() As Dictionary
                  "TablesToExportData", "DefaultTestFilter", _
                  "McpAllowRunVBA", "McpAllowExecuteSQL", _
                  "McpAllowCallVBA", "McpAllowImport", "UseWebTestRunner", _
+                 "WorkerJobDiagnostics", "SweepFinishedJobFiles", _
                  "ExportTestResultsJUnit", "ExportTestResultsHtml", _
                  "ExportPerfJson", "McpProgressIntervalMs"
                 ' Not included in hash
@@ -1025,6 +1054,9 @@ Private Sub Class_Initialize()
         .Add "McpAllowCallVBA"
         .Add "McpAllowExecuteSQL"
         .Add "McpAllowRunVBA"
+        ' Worker diagnostics
+        .Add "WorkerJobDiagnostics"
+        .Add "SweepFinishedJobFiles"
         ' Advanced
         .Add "DefaultTestFilter"
         .Add "ShowDebug"

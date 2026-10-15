@@ -594,7 +594,7 @@ Private Sub WarnUnsavedVbaProject()
     On Error GoTo 0
     If Not blnDirty Then Exit Sub
 
-    If modInstall.UseWorkerScript Then
+    If modInstall.UseWorker Then
         strCause = T("The VBA project could not be saved automatically.")
     Else
         strCause = T("The VBA project could not be saved automatically because the " & _

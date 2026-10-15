@@ -201,6 +201,120 @@ End Function
 
 
 '---------------------------------------------------------------------------------------
+' Procedure : InstallHeadless
+' Author    : bclothier
+' Date      : 9/24/2026
+' Purpose   : Install this add-in file to the configured install folder, returning a
+'           : machine-readable result. The headless counterpart to the Install button
+'           : on frmVCSInstall, and to the /cmd INSTALL command line.
+'           :
+'           : WHY THIS EXISTS RATHER THAN A COMMAND LINE. `/cmd INSTALL` is only
+'           : reachable by launching MSACCESS.EXE, and a command-line Access ALWAYS
+'           : creates a visible main window -- measured: it appears within 700 ms, and
+'           : neither /nostartup nor a hidden WshShell window style prevents it. On an
+'           : unattended rebuild that window flashes up and vanishes after the build
+'           : has already finished, which reads as a fault rather than as progress.
+'           :
+'           : An Access created over COM has no window at all -- also measured, and it
+'           : stays at MainWindowHandle=0 even after opening a database. So an install
+'           : driven through this entry point is genuinely silent, and it reports its
+'           : outcome as a return value instead of through a status file the caller has
+'           : to poll. That is the difference the worker exists to make: a result, not
+'           : a side channel.
+'           :
+'           : Returns JSON: {"success":true/false, "installedPath":"...", "error":"..."}
+'---------------------------------------------------------------------------------------
+'
+Public Function InstallHeadless() As String
+
+    Dim dResult As Dictionary
+    Dim intPriorMode As eInteractionMode
+
+    LogUnhandledErrors
+    On Error GoTo ErrHandler
+
+    Set dResult = New Dictionary
+    intPriorMode = Operation.InteractionMode
+
+    ' THIS FILE INSTALLS ITSELF, so it has to BE the add-in being installed. Refused
+    ' rather than guessed: an install driven from some other database would copy the
+    ' wrong file to the install folder, and the mistake would look like a success.
+    If Not DatabaseFileOpen Then
+        dResult.Add "success", False
+        dResult.Add "error", "No database is open, so there is nothing to install."
+        InstallHeadless = ConvertToJson(dResult)
+        Exit Function
+    End If
+
+    ' Silent for the same reason BuildHeadless is: MsgBox2 prompts route to the log
+    ' and return their default answer, and nothing modal can appear in a process with
+    ' no interactive user. Restored on every path out.
+    Operation.Source = eosExternalAPI
+    Operation.ForceUnattended = True
+    Operation.InteractionMode = eimSilent
+
+    modResource.VerifyResources
+    modInstall.GetInstallSettings
+
+    ' The same call AutoRun makes for /cmd INSTALL, with the saved preferences rather
+    ' than parameter defaults -- so an unattended reinstall cannot silently re-enable
+    ' a helper script the user deliberately turned off.
+    '
+    ' blnOpenAfterInstall is FALSE here regardless of the saved setting. It exists to
+    ' reopen the add-in so it can show "Installation Complete!" and quit, which is a
+    ' batch-file-era way of reporting that this function replaces by returning.
+    ' blnQuitWhenDone IS FALSE, and it is what makes this function able to return at
+    ' all. InstallVCSAddin normally ends with DoCmd.Quit, which is right when the
+    ' installer owns the process. Called synchronously over COM it ends the VBA stack
+    ' mid-procedure instead: the caller receives error 40040 for an install that
+    ' already succeeded -- measured, with the installed file written and the call
+    ' reported as a failure. It also suppresses the status file the worker owns.
+    modInstall.InstallVCSAddin modInstall.GetInstallSettings.blnTrustAddInFolder, _
+        modInstall.GetInstallSettings.blnUseRibbonAddIn, _
+        False, _
+        modInstall.GetInstallSettings.strInstallFolder, _
+        modInstall.GetInstallSettings.blnUseCompiledAddIn, _
+        modInstall.GetInstallSettings.blnUseWorker, _
+        False
+
+    Operation.ForceUnattended = False
+    Operation.InteractionMode = intPriorMode
+
+    ' VERIFY BY OBSERVED EFFECT, because returning without raising is not evidence.
+    ' InstallVCSAddin is a Sub that handles its own failures with GoTo CleanExit --
+    ' an exclusive default open mode, a source that equals the destination, a failed
+    ' file copy -- and every one of those comes back here looking exactly like
+    ' success. Reporting True on "did not raise" would hand the caller a verdict the
+    ' procedure never actually gave.
+    Dim strInstalled As String
+    strInstalled = modInstall.GetInstalledAddInFileName
+
+    If Not FSO.FileExists(strInstalled) Then
+        dResult.Add "success", False
+        dResult.Add "error", "The install reported no error, but no add-in file is " & _
+            "present at " & strInstalled & "."
+        InstallHeadless = ConvertToJson(dResult)
+        Exit Function
+    End If
+
+    dResult.Add "success", True
+    dResult.Add "installedPath", strInstalled
+    InstallHeadless = ConvertToJson(dResult)
+    Exit Function
+
+ErrHandler:
+    Operation.ForceUnattended = False
+    Operation.InteractionMode = intPriorMode
+    Set dResult = New Dictionary
+    dResult.Add "success", False
+    dResult.Add "error", Err.Description
+    dResult.Add "errorNumber", CLng(Err.Number)
+    InstallHeadless = ConvertToJson(dResult)
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
 ' Procedure : MergeHeadless
 ' Author    : Adam Waller
 ' Date      : 8/12/2026
@@ -690,22 +804,34 @@ Public Function RebuildAddIn(Optional ByVal strSourceFolder As String, _
 
     Set dResult = New Dictionary
 
-    ' Of everything the helper script does, this is the one job with no in-process
-    ' equivalent: the add-in cannot rebuild and reinstall itself while it is loaded, which
-    ' is why the work is handed to a process that outlives this one. Checked before the
-    ' source folder is resolved, so the user is not asked to pick a folder for an
-    ' operation that cannot run. (#727)
-    If Not modInstall.UseWorkerScript Then
+    ' THE ONE JOB WITH NO IN-PROCESS EQUIVALENT. Everything else degrades when the worker
+    ' is turned off: a build proceeds without the accessibility probe, a save reports what
+    ' the project's Saved flag actually says, an install runs entirely in VBA. A rebuild
+    ' cannot, and not for want of trying -- Access cannot replace the add-in that is
+    ' loaded in the session doing the replacing, which is the whole reason this work is
+    ' handed to a process that outlives this one.
+    '
+    ' Checked BEFORE the source folder is resolved, so the user is not asked to pick a
+    ' folder for an operation that cannot run, and nothing is built before the refusal --
+    ' a half-finished rebuild strands the caller worse than never starting. (#727, #758)
+    '
+    ' The pieces still work by hand, so the message names them rather than reporting a
+    ' bare failure: build from source, then install from the options form. Both run
+    ' in-process and neither needs a worker. What is lost is the ORCHESTRATION -- close,
+    ' wait, build, compile, install, report -- not the capability.
+    If Not modInstall.UseWorker Then
         If Not blnUnattended Then
-            MsgBox2 T("Helper Script Required"), _
-                T("Rebuilding the add-in requires the helper script, which is currently " & _
-                "disabled."), _
-                T("Use Build From Source to build the add-in, then open the resulting file " & _
-                "to install it."), vbExclamation
+            MsgBox2 T("Background Worker Required"), _
+                T("Rebuilding the add-in in one step requires the background worker, " & _
+                "which is currently turned off."), _
+                T("Build the add-in from source, then use Install on the options form to " & _
+                "install the result. Alternatively, turn the background worker back on in " & _
+                "the install options."), vbExclamation
         End If
         dResult.Add "success", False
         dResult.Add "status", "refused"
-        dResult.Add "error", "Helper script is disabled."
+        dResult.Add "error", "The background worker is turned off, so the add-in cannot " & _
+            "rebuild itself. Build from source and install from the options form instead."
         GoTo Finish
     End If
 
@@ -839,16 +965,20 @@ Public Function RebuildAddIn(Optional ByVal strSourceFolder As String, _
     ' It marks when the attempt began rather than when it reached this line, and holding
     ' it constant is what makes it usable as this run's identity.
     WriteRebuildStatusFile strStatusFile, "launched"
+    TraceToFile "RebuildAddIn: status=launched written"
 
     ' Launch the worker to handle the build and install disconnected
+    TraceToFile "RebuildAddIn: calling Run_BuildAndInstall"
     Worker.Run_BuildAndInstall strPath, blnUnattended, strStatusFile, _
         strPhaseStarted, MCP.CallbackUrl, MCP.OperationId
+    TraceToFile "RebuildAddIn: Run_BuildAndInstall returned"
 
     ' Shell() reports that a process was created, not that the script lived long enough
     ' to do anything, and a worker that dies on startup leaves the status file reading
     ' "launched" forever -- indistinguishable from a rebuild still in progress. The
     ' worker writes "building" as its first act, so waiting for the status to move is
     ' the only confirmation available that the handoff took.
+    TraceToFile "RebuildAddIn: waiting for handoff"
     If Not WaitForRebuildHandoff(strStatusFile, REBUILD_HANDOFF_SECONDS) Then
         strDetail = T("The rebuild worker did not start within {0} seconds. Nothing was " & _
             "rebuilt, and this instance of Microsoft Access was left open.", _
@@ -866,13 +996,26 @@ Public Function RebuildAddIn(Optional ByVal strSourceFolder As String, _
         GoTo Finish
     End If
 
-    ' The worker is alive and is now waiting for this instance to release the files it
-    ' holds. Closing ourselves is what makes a rebuild possible when the current
-    ' database is the add-in itself: a file moniker will not bind to an add-in, so the
-    ' worker cannot attach to us and cannot quit us. Armed only after the handoff is
-    ' confirmed, so a launch that failed never closes the caller's Access. The delay
-    ' leaves room for the result below to reach an MCP client over COM.
-    SetTimer "QuitForRebuild", sngSeconds:=QUIT_FOR_REBUILD_SECONDS
+    ' The worker is alive and will now close this instance itself, then wait for the
+    ' process to go before building.
+    '
+    ' THIS INSTANCE NO LONGER CLOSES ITSELF, and the change is a crash fix rather than
+    ' a tidy-up. An add-in whose own VBA calls Application.Quit on the instance hosting
+    ' it crashes Access -- measured four times at an identical fault offset in VBE7.DLL,
+    ' the VBA engine, because the library project is torn down while running the code
+    ' that asked for it. Isolated by elimination: bare Access quits cleanly, the add-in
+    ' opened AS a database quits cleanly, and the add-in loaded AS AN ADD-IN quits
+    ' cleanly when something else does the quitting. Only self-quit crashes.
+    '
+    ' The old comment here said the worker "cannot attach to us and cannot quit us"
+    ' because a file moniker will not bind to an add-in. That was true of MONIKERS. The
+    ' worker binds by WINDOW HANDLE, which names one instance regardless of what it has
+    ' open -- the same mechanism the uninstall job has always used to close its caller,
+    ' and the reason that path never crashed.
+    '
+    ' The handle travels in the request, so there is nothing to arm and nothing to wait
+    ' for here.
+    TraceToFile "RebuildAddIn: handoff OK, worker will close this instance"
 
     dResult.Add "success", True
     dResult.Add "status", "launched"
@@ -1834,6 +1977,172 @@ ErrHandler:
     dResult.Add "errorNumber", CLng(Err.Number)
     dResult.Add "error_pattern", "reset_failed"
     GoTo CleanUp
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : DispatchVba
+' Author    : bclothier
+' Date      : 9/14/2026
+' Purpose   : Hand a job to the worker and return its id immediately, WITHOUT waiting.
+'           : Returns JSON: {"success":true/false, "job_id":"...", "error":"..."}
+'           :
+'           : WHY THIS RETURNS INSTEAD OF WAITING. The worker edits the scratch
+'           : companion's module in this Access process. When that module was the
+'           : add-in's own, every CodeModule edit that landed while VBA was executing
+'           : caused a deferred reset of this project's state - measured five times out
+'           : of five. The scratch module now lives in the companion, but the edit still
+'           : lands in this process while VBA runs, so this frame is not held on the
+'           : stack through it: the call returns and the caller collects the result
+'           : separately.
+'           :
+'           : The job id is the result file's base name, so a caller holding an id needs
+'           : no lookup table - and this add-in keeps no in-memory map that a state reset
+'           : could take with it.
+'---------------------------------------------------------------------------------------
+'
+Public Function DispatchVba(ByVal strJobType As String, ByVal strPayload As String) As String
+
+    Dim dResult As Dictionary
+    Dim dExtra As Dictionary
+    Dim strJobId As String
+    Dim strError As String
+    Dim strWorker As String
+    Dim strJobFile As String
+
+    If DebugMode(True) Then On Error GoTo 0 Else On Error Resume Next
+
+    Set dResult = New Dictionary
+
+    ' A run_vba job needs to find THIS Access instance and refuse a changed one: the
+    ' window handle, the current database and this add-in's file go with it.
+    If strJobType = modRunVbaJobs.JOB_TYPE_RUN_VBA Then
+        If Len(strPayload) = 0 Then
+            strError = T("There is no code to run")
+        Else
+            Set dExtra = New Dictionary
+            If Not modRunVbaJobs.RunVbaRequestFields(dExtra, strError) Then Set dExtra = Nothing
+        End If
+    End If
+
+    If Len(strError) = 0 Then strJobId = modRunVbaJobs.DispatchJob(strJobType, strPayload, strError, dExtra, strWorker)
+
+    If Len(strJobId) = 0 Then
+        dResult.Add "success", False
+        dResult.Add "error", strError
+    Else
+        ' Everything a caller in another process needs, so none of it is guessed:
+        ' the worker that was launched (its --collect and --answer read these files
+        ' without Access), the job's file, and where the result will land.
+        strJobFile = modRunVbaJobs.JobReservationPath(strJobId)
+        dResult.Add "success", True
+        dResult.Add "job_id", strJobId
+        dResult.Add "worker_path", strWorker
+        dResult.Add "job_file", strJobFile
+        dResult.Add "result_path", strJobFile & modRunVbaJobs.RESULT_READY_SUFFIX
+        dResult.Add "request_path", FSO.GetParentFolderName(strJobFile) & PathSep & strJobId & ".request.json"
+        If strJobType = modRunVbaJobs.JOB_TYPE_RUN_VBA Then dResult.Add "status_path", modRunVbaJobs.JobStatusPath(strJobFile)
+    End If
+
+    DispatchVba = ConvertToJson(dResult)
+
+    CatchAny eelWarning, T("Unable to dispatch the job"), _
+        ModuleName(Me) & ".DispatchVba"
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : CollectVba
+' Author    : bclothier
+' Date      : 9/14/2026
+' Purpose   : Read a dispatched job's result.
+'           : Returns JSON: {"success":true/false, "ready":true/false, "result":"...",
+'           :   "error":"..."}
+'           :
+'           : NOT READY IS NOT AN ERROR. A caller is expected to come back, so "the
+'           : worker has not finished" and "something went wrong" are different answers:
+'           : the first sets ready=false with success=true, the second sets success=false
+'           : and says why. Collapsing them would make a caller treat a job still running
+'           : as a failed one.
+'---------------------------------------------------------------------------------------
+'
+Public Function CollectVba(ByVal strJobId As String) As String
+
+    Dim dResult As Dictionary
+    Dim strJobResult As String
+    Dim strError As String
+    Dim blnReady As Boolean
+
+    If DebugMode(True) Then On Error GoTo 0 Else On Error Resume Next
+
+    Set dResult = New Dictionary
+
+    blnReady = modRunVbaJobs.CollectJob(strJobId, strJobResult, strError)
+
+    If Len(strError) > 0 Then
+        dResult.Add "success", False
+        dResult.Add "ready", False
+        dResult.Add "error", strError
+    ElseIf Not blnReady Then
+        dResult.Add "success", True
+        dResult.Add "ready", False
+
+        ' A run_vba job blocked on a dialog says so WHILE it is blocked, with the
+        ' dialog's report -- its kind, text, controls and the fingerprint an answer
+        ' must carry. Read from the job's files only.
+        Dim strReport As String
+        strReport = modRunVbaJobs.JobDialogReport(strJobId)
+        If Len(strReport) > 0 Then
+            dResult.Add "wedged", True
+            dResult.Add "dialog", ParseJson(strReport)
+        End If
+
+        ' NOT READY IS FOUR SITUATIONS, AND THE CALLER CANNOT ACT ON ALL OF THEM THE
+        ' SAME WAY. Never launched, still running, started and gone, and finished all
+        ' reach here as a bare "not ready", so a caller that eventually times out
+        ' reports one message for four faults. A worker observed launching nineteen
+        ' seconds late against a fifteen-second deadline looked identical to one that
+        ' had crashed, and the two want opposite responses -- wait longer, or stop.
+        '
+        ' Added alongside `ready` rather than replacing it: every existing caller polls
+        ' on `ready` and must keep working untouched. This is extra information for
+        ' those that want it, not a change to the contract.
+        ' OFF BY DEFAULT, BECAUSE IT IS NOT FREE. Resolving the run state opens the
+        ' job's files twice more, and THIS IS THE POLL LOOP: measured at 2075 polls
+        ' across a fifteen-second wait, roughly one every 7 ms. Those extra opens are
+        ' also what widened the publish race that was fixed by moving the result to a
+        ' path nothing polls -- a diagnostic that makes its own subject more likely to
+        ' fail earns its place only while someone is watching.
+        '
+        ' Switch it on (Options.WorkerJobDiagnostics) while reproducing a problem, and
+        ' every not-ready answer then carries WHY: not started, running, or died. That
+        ' distinction is what separates a slow launch from a crash, and neither is
+        ' visible from a bare timeout.
+        If Options.WorkerJobDiagnostics Then
+
+            ' BELT AND BRACES. JobRunState promises never to raise and handles its own
+            ' errors, but a diagnostic must not be able to break the collect it
+            ' annotates. It already did once: an unguarded read inside it turned two
+            ' timing failures into two errored tests and destroyed the evidence.
+            On Error Resume Next
+            dResult.Add "run_state", modRunVbaJobs.JobRunStateDescription( _
+                modRunVbaJobs.JobRunState(strJobId))
+            Err.Clear
+            If DebugMode(True) Then On Error GoTo 0 Else On Error Resume Next
+
+        End If
+    Else
+        dResult.Add "success", True
+        dResult.Add "ready", True
+        dResult.Add "result", strJobResult
+    End If
+
+    CollectVba = ConvertToJson(dResult)
+
+    CatchAny eelWarning, T("Unable to collect the job result"), _
+        ModuleName(Me) & ".CollectVba"
 
 End Function
 

@@ -17,13 +17,20 @@ Attribute VB_Exposed = False
 '           : running in the add-in database. (Deleting a database object, for example,
 '           : will default to the CodeDB before CurrentDB.)
 '           :
-'           : 2. Opens up the opportunity for parallel execution when VBScript can run
-'           : operations asynchrously. (For example, scanning through a large number of
+'           : 2. Opens up the opportunity for parallel execution, since the work runs
+'           : in another process. (For example, scanning through a large number of
 '           : source files can be slow, but this gives us the ability to scan multiple
 '           : folders at the same time which should improve performance on SSD drives.)
 '           :
-'           : Code below the ' *** BEGIN WORKER SCRIPT *** marker is extracted verbatim
-'           : into Worker.vbs and runs as VBScript, not VBA. See that banner for rules.
+'           : THE BACKEND IS A COMPILED BINARY. It used to be Worker.vbs, extracted
+'           : verbatim from this file and run under Windows Script Host; that script,
+'           : and the code that wrote it, are gone. `WorkerFilePath` and
+'           : `RemoveWorkerScript` remain solely to DELETE a leftover copy from an
+'           : installation that predates the change -- removing the writer does not
+'           : remove the file.
+'           :
+'           : Every action must still work with no worker at all: see the gate in
+'           : CallWorker, and the in-process fallbacks it points to.
 '---------------------------------------------------------------------------------------
 Option Compare Database
 Option Explicit
@@ -33,8 +40,30 @@ Option Explicit
 ' Worker Job queue of jobs in progress
 Public Queue As Dictionary
 
-' Generic placeholder objects so we can compile the VBScript in the VBA IDE
-Private WScript As Object
+' Staging for the rebuild request, set by Run_BuildAndInstall and read by
+' BuildWorkerRequest a moment later.
+'
+' WHY NOT ARGUMENTS. BuildWorkerRequest takes a job type and one parameter
+' string, and every other job fits that because every other job acts on one
+' subject. The rebuild needs eight values, and widening the signature for one
+' caller would make every other call site carry empties. The request is already
+' built from instance state -- CurrentProject, the window handle -- so this is
+' the same pattern rather than a new one.
+'
+' CLEARED IMMEDIATELY AFTER THE CALL. A status file left behind here would be
+' picked up by the next rebuild that did not supply one, which is the kind of
+' cross-job bleed that produces a correct-looking answer about the wrong run.
+Private m_blnRebuildUnattended As Boolean
+Private m_strRebuildStatusFile As String
+Private m_strRebuildPhaseStarted As String
+Private m_strRebuildCallbackUrl As String
+Private m_strRebuildOperationId As String
+
+' The Install button's equivalents, staged and cleared the same way.
+Private m_strInstallStatusFile As String
+Private m_strInstallPhaseStarted As String
+Private m_blnInstallOpenAfter As Boolean
+Private m_blnInstallCompiled As Boolean
 
 
 '---------------------------------------------------------------------------------------
@@ -42,10 +71,99 @@ Private WScript As Object
 ' Author    : Adam Waller
 ' Date      : 5/22/2023
 ' Purpose   : Remove the actual add-in file and lock file during uninstall.
+'           :
+'           : THE ADD-IN'S PATH IS NO LONGER PASSED HERE. It is resolved inside the
+'           : request builder, which is the only place that knows whether a job type
+'           : targets the add-in or the database the user has open -- and getting that
+'           : wrong would ask the worker to delete somebody's own database.
+'           :
+'           : What travels in its place is a RESULT FILE, as for every other migrated
+'           : job. Nobody waits on it: this call closes Access, so the session that
+'           : would have read it is gone before there is anything to read. It is
+'           : reserved anyway, because the envelope is the only record a later session
+'           : can find -- and the case it exists for is the worker dying part way,
+'           : where the job's own observation never happens either.
 '---------------------------------------------------------------------------------------
 '
-Public Function Run_UninstallAddin()
-    CallWorker PROJECT_NAME, 10, "Uninstall", """" & GetInstalledAddInFileName & """"
+Public Function Run_UninstallAddin() As Boolean
+
+    Dim strResultFile As String
+
+    strResultFile = ReserveJobResultFile("Uninstall")
+
+    ' NOT assigned to the job, and that is deliberate rather than an omission.
+    ' cJob.ResultFile exists so the POLLER knows where to read, and nothing polls
+    ' for this one: the job closes this session, so there is no later turn in
+    ' which this process could read anything. The path goes in the request so the
+    ' WORKER has somewhere to write, and the envelope waits on disk for whoever
+    ' looks next.
+    '
+    ' A reservation failure is not fatal here. The uninstall still has to happen
+    ' -- refusing to remove the add-in because a log file could not be created
+    ' would strand the user with an installation they asked to be rid of. The job
+    ' simply runs without a record, which is what it did before there was one.
+    Dim cJob As clsJob
+
+    ' A REFUSED LAUNCH RAISES. Shell starts the worker through CreateProcess, and a
+    ' policy that blocks it -- an AppLocker path rule over %TEMP%, where the
+    ' uninstall's worker is staged -- makes Shell raise rather than return. Trapped
+    ' here and answered as "not started", so the caller falls back to the in-place
+    ' uninstall whatever its own error mode. Measured: let through, the raise ended
+    ' the uninstall half done, with no message and Access left open.
+    LogUnhandledErrors
+    On Error Resume Next
+    Set cJob = CallWorker(PROJECT_NAME, 10, "Uninstall", """" & strResultFile & """")
+    If Err.Number <> 0 Then
+        ' Logged, not shown: the in-place uninstall that follows tells the user what
+        ' happened and what is left, and a box quoting VBA's raw "Invalid procedure
+        ' call or argument" in front of it read as a crash.
+        Log.Add T("The uninstall's background worker could not be started, so the add-in " & _
+            "is uninstalled in place: {0}", var0:=Err.Description), False
+        Err.Clear
+        Exit Function
+    End If
+    On Error GoTo 0
+    If cJob Is Nothing Then Exit Function
+
+    ' TRUE ONLY ONCE THE WORKER HAS SAID IT STARTED. The uninstall's worker is staged
+    ' in %TEMP%, and a policy that blocks executables there stops it silently: Shell
+    ' reports a process created, not one that ran. The caller falls back to the
+    ' in-place uninstall when this is False.
+    Run_UninstallAddin = WorkerStarted(strResultFile)
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : WorkerStarted
+' Author    : bclothier
+' Date      : 10/3/2026
+' Purpose   : Wait for the job's .started marker, which the worker writes as its first
+'           : act, for as long as the rebuild's hand-off waits. With no result file there
+'           : is no marker to wait for, so the launch is taken on trust, as before.
+'---------------------------------------------------------------------------------------
+'
+Private Function WorkerStarted(strResultFile As String) As Boolean
+
+    Const POLL_SECONDS As Single = 0.2
+    Dim sngWaited As Single
+
+    If Len(strResultFile) = 0 Then
+        WorkerStarted = True
+        Exit Function
+    End If
+
+    Do While sngWaited < modInstall.REBUILD_HANDOFF_SECONDS
+        If FSO.FileExists(modRunVbaJobs.JobMarkerPath(strResultFile)) Then
+            WorkerStarted = True
+            Exit Function
+        End If
+        ' Pumped, so the worker can bind to this session and close it.
+        DoEvents
+        Pause POLL_SECONDS
+        sngWaited = sngWaited + POLL_SECONDS
+    Loop
+
 End Function
 
 
@@ -71,15 +189,66 @@ Public Function Run_BuildAndInstall(strSourcePath As String, _
     Optional strCallbackUrl As String, _
     Optional strOperationId As String)
 
-    CallWorker PROJECT_NAME, 300, "BuildAndInstall", _
-        """" & strSourcePath & """", _
-        IIf(blnUnattended, "1", "0"), _
-        """" & strStatusFile & """", _
-        """" & FSO.BuildPath(SysCmd(acSysCmdAccessDir), "MSACCESS.EXE") & """", _
-        modInstall.GetThisProcessId, _
-        """" & strPhaseStarted & """", _
-        """" & strCallbackUrl & """", _
-        """" & strOperationId & """"
+    ' STAGED ON THE INSTANCE RATHER THAN PASSED THROUGH THE COMMAND LINE.
+    '
+    ' The script took these positionally -- eight quoted arguments, order
+    ' significant, every one of them a path or a flag that had to survive two
+    ' rounds of shell quoting. The worker takes a JSON request instead, and
+    ' BuildWorkerRequest builds it from the instance rather than from arguments,
+    ' the way it already reads CurrentProject and the window handle.
+    '
+    ' Cleared on the way out, so a later job of a different type cannot pick up a
+    ' status file that belonged to a rebuild.
+    m_blnRebuildUnattended = blnUnattended
+    m_strRebuildStatusFile = strStatusFile
+    m_strRebuildPhaseStarted = strPhaseStarted
+    m_strRebuildCallbackUrl = strCallbackUrl
+    m_strRebuildOperationId = strOperationId
+
+    ' NO RESULT FILE, AND NOTHING WAITS HERE.
+    '
+    ' This job closes the session that asked for it -- that is its first act,
+    ' because the add-in cannot be rebuilt while this process holds it open. So
+    ' there is nobody left to read an envelope, exactly as with the uninstall.
+    ' The caller's channel is the STATUS FILE, which the worker writes as it goes
+    ' and which survives this process. WaitForRebuildHandoff is watching it
+    ' already.
+    CallWorker PROJECT_NAME, 300, "BuildAndInstall", strSourcePath
+
+    m_blnRebuildUnattended = False
+    m_strRebuildStatusFile = vbNullString
+    m_strRebuildPhaseStarted = vbNullString
+    m_strRebuildCallbackUrl = vbNullString
+    m_strRebuildOperationId = vbNullString
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : Run_InstallAddIn
+' Author    : bclothier
+' Date      : 10/3/2026
+' Purpose   : Install THIS add-in file through the worker: the rebuild's install steps
+'           : without the build, with the same progress dialog. Like the rebuild it
+'           : closes this session first, so nothing waits here; the status file is the
+'           : channel back, and modInstall.InstallThroughWorker watches it for the
+'           : hand-off.
+'---------------------------------------------------------------------------------------
+'
+Public Function Run_InstallAddIn(strStatusFile As String, strPhaseStarted As String, _
+    blnOpenAfterInstall As Boolean, blnCompiled As Boolean)
+
+    m_strInstallStatusFile = strStatusFile
+    m_strInstallPhaseStarted = strPhaseStarted
+    m_blnInstallOpenAfter = blnOpenAfterInstall
+    m_blnInstallCompiled = blnCompiled
+
+    CallWorker PROJECT_NAME, 300, "InstallAddIn"
+
+    m_strInstallStatusFile = vbNullString
+    m_strInstallPhaseStarted = vbNullString
+    m_blnInstallOpenAfter = False
+    m_blnInstallCompiled = False
 
 End Function
 
@@ -103,6 +272,18 @@ Public Function IsDatabaseAccessible() As Variant
     ' itself. See the 2026-08-12 entry in DECISIONS.md for the measured 432.
     Dim cJob As clsJob
     Dim strFile As String
+
+    ' A FORMAT THE OUT-OF-PROCESS ENGINE CANNOT READ IS NOT AN INACCESSIBLE DATABASE.
+    '
+    ' Checked HERE rather than at the caller, because this is the entry point every
+    ' caller goes through. The guard first lived in modBuild, and a test calling this
+    ' method directly walked straight past it into a launch, a guaranteed-wrong 3956 and
+    ' the full timeout -- which is exactly what a second real caller would have done.
+    '
+    ' Returns Empty, the established "we could not find out", so nothing new has to be
+    ' understood by callers: they already collapse unknown at their own policy boundary.
+    ' The warning naming both versions belongs there too, where the decision is visible.
+    If Not Me.CurrentDatabaseFormatIsReadableOutOfProcess Then Exit Function
 
     ' Three outcomes, not two: True, False, or Empty. Empty means the worker never
     ' answered (disabled, failed launch, timeout, or explicit unknown). Callers that
@@ -136,9 +317,38 @@ End Function
 Public Function Run_SaveVbaProject() As Boolean
 
     Dim cJob As clsJob
+    Dim strResultFile As String
 
-    Set cJob = CallWorker("VbaProjectSave", 30, "SaveVbaProject")
-    If cJob Is Nothing Then Exit Function
+    ' A RESULT FILE MUST BE RESERVED HERE, and this caller waits on it.
+    '
+    ' Without one the request carries an empty result_file, so the worker does the
+    ' save and then has nowhere to publish its verdict. The job SUCCEEDS and the
+    ' caller still waits out its entire timeout, because it is waiting for a file
+    ' that can never appear -- thirty seconds, then an error, for work that was
+    ' already done. That is the failure this line prevents, and it is invisible
+    ' from the worker's side: the job's own logs show it finishing normally.
+    strResultFile = ReserveJobResultFile("SaveVbaProject")
+    If Len(strResultFile) = 0 Then Exit Function
+
+    Set cJob = CallWorker("VbaProjectSave", 30, "SaveVbaProject", _
+        """" & strResultFile & """")
+    If cJob Is Nothing Then
+        ' The job never queued, so nothing will ever consume the file that was
+        ' reserved for it. Left behind it would accumulate one orphan per attempt.
+        DeleteFile strResultFile
+        Exit Function
+    End If
+
+    ' THE JOB MUST BE TOLD WHERE ITS RESULT WILL BE, and this is not the same as
+    ' putting the path in the request.
+    '
+    ' The request tells the WORKER where to write. This tells the poller where to
+    ' read. PollJobResults skips any queued job whose ResultFile is empty, so
+    ' without this line the worker writes a perfectly good envelope that nothing
+    ' ever opens -- and the caller waits out its whole timeout beside a finished
+    ' result sitting on disk.
+    cJob.ResultFile = strResultFile
+
     Me.WaitForQueue 30, "SaveVbaProject", 0.1
     If Not IsEmpty(cJob.Result) Then Run_SaveVbaProject = CBool(cJob.Result)
 
@@ -221,10 +431,31 @@ Public Sub WaitForQueue(dblTimeout As Double, Optional strAction As String = "Al
         For Each varJob In colRemove
             If Me.Queue.Exists(varJob) Then
                 Set cJob = Me.Queue(varJob)
-                Log.Error eelError, T("Job {0} ({1}) timed out after {2} seconds.", _
+
+                ' WHAT STATE WAS THE JOB ACTUALLY IN WHEN WE GAVE UP?
+                '
+                ' A timeout on its own cannot say, and the candidate causes need
+                ' opposite fixes. Read BEFORE ExpireJob, which deletes the result
+                ' file -- after it, every timeout looks like 'never launched'.
+                '
+                '   done            the worker finished and published, and we
+                '                   expired it anyway. That is a RACE in this
+                '                   loop, not a slow job, and raising the
+                '                   timeout would hide it rather than fix it.
+                '   running         genuinely slower than the budget. A timeout
+                '                   is the honest answer and the budget is the
+                '                   thing to revisit.
+                '   died            the worker started and stopped without
+                '                   publishing. The job is at fault, not the wait.
+                '   never_launched  the process never started at all -- a launch
+                '                   failure that currently costs a full timeout
+                '                   to discover.
+                Log.Error eelError, T("Job {0} ({1}) timed out after {2} seconds. Job state at timeout: {3}.", _
                     var0:=cJob.KeyHash, var1:=cJob.Action, _
-                    var2:=Round(Perf.MicroTimer - cJob.Start, 0)), _
+                    var2:=Round(Perf.MicroTimer - cJob.Start, 0), _
+                    var3:=modRunVbaJobs.JobState(cJob.ResultFile)), _
                     ModuleName(Me) & ".WaitForQueue"
+
                 ExpireJob cJob
             End If
         Next varJob
@@ -237,6 +468,14 @@ Public Sub WaitForQueue(dblTimeout As Double, Optional strAction As String = "Al
         If dblStart + dblTimeout < Perf.MicroTimer Then
             Log.Error eelError, T("Timed out waiting for job queue"), ModuleName(Me) & ".WaitForQueue"
             Log.Add " (" & Me.Queue.Count & " jobs still in the queue.)", False
+
+            ' Name what is still outstanding and what state each one is in, for
+            ' the same reason as the per-job timeout above: this line is the only
+            ' record that survives, and "the queue did not clear" does not say
+            ' whether anything ran. Read before ExpireFileChannelJobs, which
+            ' deletes the result files this reading depends on.
+            LogOutstandingJobStates
+
             ExpireFileChannelJobs
             Exit Do
         End If
@@ -244,87 +483,6 @@ Public Sub WaitForQueue(dblTimeout As Double, Optional strAction As String = "Al
     Perf.OperationEnd
 
 End Sub
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : VerifyWorker
-' Author    : Adam Waller
-' Date      : 3/2/2023
-' Purpose   : Verify that the work script is installed and unchanged.
-'---------------------------------------------------------------------------------------
-'
-Private Function VerifyWorker() As Boolean
-
-    Static blnVerified As Boolean
-
-    Dim strContent As String
-    Dim strFilePath As String
-
-    ' Only need to verify this once per session.
-    If blnVerified Then
-        VerifyWorker = True
-        Exit Function
-    End If
-
-    ' Compare hash of file with hash of content
-    strContent = GetWorkerScriptContent
-    strFilePath = WorkerFilePath
-    If FSO.FileExists(strFilePath) Then
-        If GetFileHash(WorkerFilePath) = GetStringHash(strContent, True) Then
-            ' Existing file matches template.
-            blnVerified = True
-        End If
-    End If
-
-    ' Update the file if needed.
-    If Not blnVerified Then
-        WriteFile strContent, strFilePath, "Windows-1252"
-        blnVerified = True
-    End If
-    VerifyWorker = True
-
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : GetWorkerScriptContent
-' Author    : Adam Waller
-' Date      : 3/2/2023
-' Purpose   : Return the content of the script, ready to save to a `Worker.vbs` file.
-'---------------------------------------------------------------------------------------
-'
-Private Function GetWorkerScriptContent() As String
-
-    Dim strContent As String
-    Dim varLines As Variant
-    Dim strLine As String
-    Dim blnSave As Boolean
-    Dim lngLine As Long
-
-    ' Get VBA code from this class
-    strContent = GetCodeVBProject.VBComponents(TypeName(Me)).CodeModule.Lines(1, 99999)
-
-    ' Split into lines
-    varLines = Split(strContent, vbCrLf)
-
-    ' Look for the marker where the placeholder starts, and keep everything after that.
-    With New clsConcat
-        For lngLine = 0 To UBound(varLines) - 1
-            strLine = varLines(lngLine)
-            If blnSave Then
-                .Add strLine, vbCrLf
-            ElseIf strLine = "' *** BEGIN WORKER SCRIPT ***" Then
-                blnSave = True
-                ' Add line to top of VBScript to launch the main sub
-                .Add "Main ' Launch main subroutine", vbCrLf, vbCrLf
-            End If
-        Next lngLine
-        ' Return script content
-        GetWorkerScriptContent = .GetStr
-    End With
-
-End Function
-
 
 '---------------------------------------------------------------------------------------
 ' Procedure : WorkerFilePath
@@ -374,16 +532,31 @@ Private Function CallWorker(strKey As String, dblTimeoutSeconds As Double, _
     Dim intParam As Integer
     Dim strHash As String
     Dim cJob As clsJob
+    Dim strParams As String
 
-    ' The user can turn the helper script off when their environment does not allow
-    ' Access to launch an extracted script (#727). Every job becomes a no-op, which
-    ' means a caller that forgets to branch degrades instead of launching wscript.
-    ' Nothing is added to the queue, so a caller that waits returns straight away and
-    ' reads an empty result -- see the fallbacks in modBuild and modVbeUtility.
-    ' This is also the seam for any future out-of-process backend: keeping the launch
-    ' in one place means a replacement would not touch a single call site.
-    If Not modInstall.UseWorkerScript Then
-        Log.Add "Worker script is disabled. Skipping job: " & strAction, False
+    ' THE ESCAPE HATCH FOR AN ENVIRONMENT THAT CANNOT RUN A HELPER PROCESS AT ALL.
+    '
+    ' This option was added for #758, where AppLocker blocked Worker.vbs from
+    ' %APPDATA% and the reporter noted the add-in "functioned without the worker in
+    ' version 4.1.2". It was never "use VBScript instead of something else" -- it was
+    ' "do the work in-process and accept the manual steps", and that is still exactly
+    ' what it means now the backend is a compiled binary rather than a script.
+    '
+    ' AN EXE IS NOT AUTOMATICALLY PERMITTED WHERE A SCRIPT IS NOT. AppLocker keeps
+    ' executables and scripts in SEPARATE rule collections, so a policy that enforces
+    ' scripts while leaving executables unconfigured lets the worker run where the
+    ' script could not -- but a PATH rule over a user-writable folder, which is what
+    ' #758 actually hit, blocks both equally. Assume the worst: some installations can
+    ' run neither, and every caller must still work without one.
+    '
+    ' Every job becomes a no-op: nothing is queued, a caller that waits returns
+    ' straight away and reads an empty result. See the in-process fallbacks in
+    ' modBuild (accessibility unknown, build proceeds) and modVbeUtility (report what
+    ' the project's Saved flag actually says). RebuildAddIn is the one action with no
+    ' in-process equivalent and refuses up front rather than half-running -- see
+    ' clsVersionControl.RebuildAddIn.
+    If Not modInstall.UseWorker Then
+        Log.Add "Out-of-process worker is disabled. Skipping job: " & strAction, False
         Exit Function
     End If
 
@@ -395,28 +568,20 @@ Private Function CallWorker(strKey As String, dblTimeoutSeconds As Double, _
         Exit Function
     End If
 
-    ' Verify that the work script is installed and current
-    VerifyWorker
+    ' Flatten this job's own arguments here, where the ParamArray actually lives.
+    ' They are handed to BuildWorkerCommand as a plain string rather than forwarded:
+    ' passing a ParamArray on to another procedure does not reliably carry its
+    ' contents, and when it silently arrives empty the command still looks well
+    ' formed -- it simply omits the result file, so the worker runs with nowhere to
+    ' report and the caller waits out its entire timeout.
+    For intParam = 0 To UBound(varParams)
+        strParams = strParams & " " & CStr(varParams(intParam))
+    Next intParam
 
     ' Build command with parameters
     With New clsConcat
 
-        ' Build base command to launch worker
-        .Add "wscript """, WorkerFilePath, """"
-
-        ' Add database file as first parameter
-        .Add " """, CurrentProject.FullName, """"
-
-        ' Add unique key as second parameter
-        .Add " ", strHash
-
-        ' Add specified action
-        .Add " ", strAction
-
-        ' Add any parameters
-        For intParam = 0 To UBound(varParams)
-            .Add " ", CStr(varParams(intParam))
-        Next intParam
+        .Add BuildWorkerCommand(strHash, strAction, strParams)
 
         ' Add to job queue (before launching, just in case it runs very fast)
         Set cJob = New clsJob
@@ -437,6 +602,284 @@ Private Function CallWorker(strKey As String, dblTimeoutSeconds As Double, _
 
 End Function
 
+
+'---------------------------------------------------------------------------------------
+' Procedure : BuildWorkerCommand
+' Author    : bclothier
+' Date      : 9/11/2026
+' Purpose   : Build the command line that launches one background job.
+'           :
+'           : TWO BACKENDS, AND THE ACTION DECIDES WHICH. The actions are being moved
+'           : off the helper script one at a time. An action the worker binary
+'           : implements is launched as --job <requestfile>. WorkerJobType maps an
+'           : action name to a job type and is the single place that knows the mapping.
+'           :
+'           : THE INTERMEDIATE STATE IS OVER: every action is now a worker job and no
+'           : .vbs is written. An action with no job type is a programming error, and
+'           : BuildWorkerCommand refuses it rather than routing it anywhere.
+'           :
+'           : Routing an unmapped action to the binary is the specific mistake this
+'           : gate exists to prevent. The worker refuses an unrecognised job_type by
+'           : name -- which is the right behaviour -- but it refuses on stdout, and a
+'           : job launched hidden with no result file has nobody reading stdout. The
+'           : caller therefore waits out its entire timeout to learn nothing: measured,
+'           : SaveVbaProject took the full 30 seconds and reported a failed save that
+'           : had never been attempted. A loud failure is only loud if something is
+'           : listening.
+'           :
+'           : Split out of CallWorker so the command can be asserted directly by a test.
+'           : Friend rather than Private for that reason. Checking afterwards for a
+'           : running process would pass equally well when the launch simply failed,
+'           : so the command itself is what gets examined.
+'           :
+'           : strParams arrives already flattened, each argument carrying its own
+'           : leading space. The caller keeps that loop because that is where its
+'           : ParamArray lives -- forwarding a ParamArray to another procedure does not
+'           : reliably carry its contents, and when it arrives empty the command still
+'           : looks well formed while omitting the result file entirely.
+'---------------------------------------------------------------------------------------
+'
+Friend Function BuildWorkerCommand(strKey As String, strAction As String, _
+    Optional strParams As String) As String
+
+    Dim strJobType As String
+    Dim strRequestFile As String
+    Dim strRequest As String
+
+    strJobType = WorkerJobType(strAction)
+
+    ' THERE IS NO LONGER A FALLBACK BACKEND. Every action is a worker job; the
+    ' helper script that used to catch unmigrated actions has been removed, so an
+    ' unrecognised action is a programming error rather than a routing decision.
+    ' Refused loudly here because the alternative -- returning an empty command --
+    ' produced a job that launched nothing and then waited out its full timeout
+    ' before reporting a failure that had never been attempted.
+    If Len(strJobType) = 0 Then
+        Log.Error eelError, T("No worker job type for action: {0}", var0:=strAction), _
+            ModuleName(Me) & ".BuildWorkerCommand"
+        Exit Function
+    End If
+
+    ' Migrated: the job's inputs travel in a FILE, not on the command line. The
+    ' binary takes one switch and reads what it needs from the JSON inside. A
+    ' command line is capped at roughly 32k and pushes everything through shell
+    ' quoting; a file has no quoting layer.
+    strRequestFile = WorkerJobsFolder & PathSep & strKey & ".request.json"
+    strRequest = BuildWorkerRequest(strJobType, strParams)
+
+    LogUnhandledErrors
+    On Error Resume Next
+    VerifyPath WorkerJobsFolder & PathSep
+    WriteFile strRequest, strRequestFile
+    ' Returns empty on failure. A command naming a request file that does not exist
+    ' launches a worker that fails immediately, and the caller would wait out its
+    ' whole timeout to learn something knowable right here.
+    If CatchAny(eelWarning, T("Unable to write the worker request: {0}", var0:=strRequestFile), _
+        ModuleName(Me) & ".BuildWorkerCommand") Then Exit Function
+
+    ' Run by the worker embedded in THIS add-in: the installed one when it is the same
+    ' build, otherwise a staged copy (see modWorkerBinary.WorkerLaunchPath).
+    BuildWorkerCommand = """" & modWorkerBinary.WorkerLaunchPath(strAction) & """ --job """ & strRequestFile & """"
+
+End Function
+
+'---------------------------------------------------------------------------------------
+' Procedure : BuildWorkerRequest
+' Author    : bclothier
+' Date      : 9/16/2026
+' Purpose   : The JSON request one job is described by.
+'           :
+'           : Built through the JSON converter rather than by concatenation, so a value
+'           : containing quotes or backslashes -- every one of these is a file path --
+'           : cannot break the request it travels in.
+'           :
+'           : THE CURRENT DATABASE IS THE SUBJECT, ALWAYS. It travels as `payload`
+'           : because that is the field the worker's request schema already carries, and
+'           : it must be CurrentProject and never CodeDB: a job aimed at the add-in
+'           : itself would still report success, so the mistake would not surface as an
+'           : error -- it would surface as a correct-looking answer about the wrong file.
+'           :
+'           : strParams is the flattened argument string the script took positionally.
+'           : For the actions that reach the binary it carries the result file, which
+'           : the worker needs in its own field, so it is trimmed of the quoting the
+'           : command line required and passed as `result_file`.
+'---------------------------------------------------------------------------------------
+'
+Private Function BuildWorkerRequest(strJobType As String, strParams As String) As String
+
+    Dim dRequest As Dictionary
+    Dim strResultFile As String
+
+    strResultFile = Trim$(strParams)
+    If Left$(strResultFile, 1) = """" Then strResultFile = Mid$(strResultFile, 2)
+    If Right$(strResultFile, 1) = """" Then strResultFile = Left$(strResultFile, Len(strResultFile) - 1)
+
+    Set dRequest = New Dictionary
+    dRequest.Add "job_type", strJobType
+
+    ' WHAT THE JOB ACTS ON, and it is not the same file for every job.
+    '
+    ' Almost every job acts on the database the user has open, so that is the
+    ' default. The uninstall is the exception: it removes the ADD-IN, and a
+    ' request built the ordinary way would name the user's own database as the
+    ' file to delete.
+    '
+    ' The mistake would be invisible in the common case. When the add-in is
+    ' itself the current database the two paths are equal, so a wrong target
+    ' behaves correctly right up until somebody uninstalls from a different
+    ' database -- and then it deletes their work instead.
+    ' The Install button's install is the other: it installs THIS add-in file, which
+    ' is the code running here rather than whatever database happens to be current.
+    If strJobType = "uninstall" Then
+        dRequest.Add "payload", modInstall.GetInstalledAddInFileName
+    ElseIf strJobType = "install_addin" Then
+        dRequest.Add "payload", CodeProject.FullName
+    Else
+        dRequest.Add "payload", CurrentProject.FullName
+    End If
+
+    ' `strParams` IS THE RESULT FILE FOR EVERY JOB EXCEPT THIS ONE.
+    '
+    ' The migrated jobs pass a reserved result path here and the worker publishes
+    ' into it. The rebuild passes its SOURCE FOLDER instead, because it has no
+    ' result file to reserve -- it closes the session that asked for it, so there
+    ' is nobody left to collect an envelope, and its channel is the status file.
+    '
+    ' Without this branch the source folder was written into `result_file`, and
+    ' the worker then tried to publish its envelope into a DIRECTORY. Measured:
+    ' the job never reached dispatch, nothing was written to the status file, and
+    ' the caller saw its Access close and nothing happen -- with no entry in the
+    ' worker's own log to say why, because the failure came before the job ran.
+    If strJobType = "build_and_install" Or strJobType = "install_addin" Then
+        dRequest.Add "result_file", vbNullString
+    Else
+        dRequest.Add "result_file", strResultFile
+    End If
+
+    ' MAY THE WORKER REPORT ON SCREEN? Only when the caller cannot report for
+    ' itself, and only the uninstall is in that position: it closes this very
+    ' session as its first act, so by the time there is an outcome there is no
+    ' process left here to show it.
+    '
+    ' Every other job leaves this session running to read the result and decide
+    ' what to say, so they stay silent. That default is the important half: a
+    ' dialog raised in a process with no interactive user does not fail a job,
+    ' it HANGS it, and hangs whatever waits on the result.
+    If strJobType = "uninstall" Then dRequest.Add "notify", True
+
+    ' THE WINDOW HANDLE OF THIS SESSION, for jobs that must act on it.
+    '
+    ' A handle names ONE window. The alternative -- letting the worker bind by
+    ' file moniker from the database path -- identifies a FILE, so with two Access
+    ' sessions holding the same database it resolves to whichever the moniker
+    ' picks, and it cannot bind at all when the current database is the add-in
+    ' itself. For a job that saves a project, binding the wrong session would
+    ' report success about somebody else's work.
+    '
+    ' Sent on every request, including jobs that must NOT bind. A field present
+    ' and unread costs nothing; a field missing when a job needs it costs a
+    ' round trip to discover.
+    dRequest.Add "hwnd", Application.hWndAccessApp
+
+    ' THE REBUILD NEEDS MORE THAN A SUBJECT, because it is the only job that
+    ' outlives this session AND does work in a third process. Every other job
+    ' acts on one file and reports back; this one closes the caller, spawns its
+    ' own Access to build in, then spawns another to install with. Each field
+    ' below is something it cannot look up for itself once this session is gone.
+    If strJobType = "build_and_install" Then
+
+        ' Where the source lives, and where MSACCESS.EXE is. The second is read
+        ' from this session rather than guessed: an installation can sit
+        ' anywhere, and the worker has no Access to ask once we have quit.
+        ' TRIMMED, because CallWorker joins arguments with a leading separator:
+        ' `strParams = strParams & " " & value`, so the FIRST argument arrives
+        ' with a space in front of it. The other jobs never notice -- they strip
+        ' the surrounding quotes and the space with them -- and this one read the
+        ' value raw, producing a source path beginning with a space that no build
+        ' could find.
+        dRequest.Add "source_path", Trim$(strParams)
+        dRequest.Add "access_path", FSO.BuildPath(SysCmd(acSysCmdAccessDir), "MSACCESS.EXE")
+
+        ' The installed library the build is driven THROUGH -- not the file being
+        ' built. BuildHeadless runs in a spawned instance that opens the repo
+        ' .accda, and the code doing the building comes from the installed add-in.
+        dRequest.Add "installed_lib", Left$(modInstall.GetInstalledAddInFileName, _
+            Len(modInstall.GetInstalledAddInFileName) - Len(".accda"))
+
+        ' WHICH FILE TO WATCH, named for what it does. It cannot redirect the
+        ' install -- /cmd INSTALL builds its destination from persisted settings
+        ' and takes no destination argument -- so calling it a path to install TO
+        ' would be a lie that produces a false failure when a caller believes it.
+        dRequest.Add "verify_path", modInstall.GetInstalledAddInFileName
+
+        ' The pid to wait for. This session holds the add-in open, so the build
+        ' cannot start until it has gone.
+        dRequest.Add "launch_pid", modInstall.GetThisProcessId
+
+        dRequest.Add "unattended", m_blnRebuildUnattended
+        dRequest.Add "status_file", m_strRebuildStatusFile
+        dRequest.Add "phase_started", m_strRebuildPhaseStarted
+        dRequest.Add "callback_url", m_strRebuildCallbackUrl
+        dRequest.Add "operation_id", m_strRebuildOperationId
+
+    End If
+
+    ' THE INSTALL BUTTON'S INSTALL: the rebuild's install fields, minus the build.
+    ' The installed path is the one the SAVED settings name, since that is where the
+    ' installer will write; this session's pid and Access location for the same
+    ' reasons as the rebuild.
+    If strJobType = "install_addin" Then
+        dRequest.Add "verify_path", modInstall.GetAddInFileName(m_blnInstallCompiled)
+        dRequest.Add "open_after_install", m_blnInstallOpenAfter
+        dRequest.Add "access_path", FSO.BuildPath(SysCmd(acSysCmdAccessDir), "MSACCESS.EXE")
+        dRequest.Add "launch_pid", modInstall.GetThisProcessId
+        dRequest.Add "unattended", False
+        dRequest.Add "status_file", m_strInstallStatusFile
+        dRequest.Add "phase_started", m_strInstallPhaseStarted
+    End If
+
+    BuildWorkerRequest = ConvertToJson(dRequest)
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : WorkerJobType
+' Author    : bclothier
+' Date      : 9/16/2026
+' Purpose   : The worker binary's job type for an action, or an EMPTY STRING when the
+'           : action has not been migrated and still belongs to the helper script.
+'           :
+'           : Empty means "not mine", and that is the whole point: an action absent from
+'           : this list must fall back to the script rather than be handed to a binary
+'           : that does not implement it. Returning the action's own name instead was
+'           : tried and was wrong -- it produced a request the worker refused by name,
+'           : on stdout, in a hidden process with no result file, so the caller waited
+'           : out its full timeout and reported a failure that had never been attempted.
+'           :
+'           : The two vocabularies are deliberately separate. Action names are this
+'           : class's own and appear in the queue, in logs and in every caller; job
+'           : types are the worker's published command surface. One translation point
+'           : means an action moves between backends without touching a caller.
+'---------------------------------------------------------------------------------------
+'
+Private Function WorkerJobType(strAction As String) As String
+    Select Case strAction
+        Case "CheckDatabaseAccessible"
+            WorkerJobType = "check_db_accessible"
+        Case "SaveVbaProject"
+            WorkerJobType = "save_vba_project"
+        Case "Uninstall"
+            WorkerJobType = "uninstall"
+        Case "BuildAndInstall"
+            WorkerJobType = "build_and_install"
+        Case "InstallAddIn"
+            WorkerJobType = "install_addin"
+        Case Else
+            ' Unknown. BuildWorkerCommand refuses rather than routing anywhere.
+            WorkerJobType = vbNullString
+    End Select
+End Function
 
 '---------------------------------------------------------------------------------------
 ' Procedure : JobKeyHash
@@ -500,7 +943,9 @@ Friend Function ReserveJobResultFile(Optional strAction As String = "CheckDataba
     Set colStale = New Collection
     For Each varFile In oFS.GetFolder(strFolder).Files
         If varFile.DateLastModified < Now - (StaleJobHours / 24) Then
-            colStale.Add varFile.Path
+            ' Not a job that is still running: one wedged for an hour is waiting
+            ' for an answer, and without its files there is nothing to collect.
+            If Not modRunVbaJobs.JobIsLive(varFile.Path) Then colStale.Add varFile.Path
         End If
     Next varFile
     For Each varFile In colStale
@@ -532,30 +977,166 @@ End Function
 ' Author    : Ricardo Hernandez (Notarnet)
 ' Date      : 9/1/2026
 ' Purpose   : Decide whether what was read from a result file is a terminal answer.
-'           : "1" and "0" are True/False. "U" is explicit unknown (Empty). Anything
-'           : else is not an answer yet and leaves varResult untouched so a transient
-'           : read cannot become a negative result. Friend scope keeps this testable
-'           : without exposing it through COM.
+'           :
+'           : THREE OUTCOMES, AND THE RETURN VALUE IS A SEPARATE QUESTION FROM THE
+'           : VERDICT. The function returns True when the file contained a complete
+'           : answer -- whatever that answer was -- and False when it did not. The
+'           : answer itself comes back in varResult as True, False, or Empty for an
+'           : explicit unknown. Those two must stay separate: "the job is finished and
+'           : the result is unknown" and "the file is not finished being written" are
+'           : both Empty in varResult, and only the return value tells them apart.
+'           : Getting this wrong would either complete a job that has not answered or
+'           : leave a finished job in the queue until it times out.
+'           :
+'           : The worker publishes a JSON envelope carrying "accessible": true, false
+'           : or null. An earlier format put a single character on line 1 ("1", "0",
+'           : "U"); that form is no longer written and is not accepted here, because a
+'           : parser that took both would keep passing if the worker silently reverted.
+'           :
+'           : Anything unrecognised leaves varResult untouched and returns False, so a
+'           : half-written file cannot become a negative result. That matters more than
+'           : it sounds: the worker stages to a temporary name and renames into place,
+'           : so a reader should never see a partial file -- but the reader must not
+'           : depend on the writer being careful.
+'           :
+'           : Friend scope keeps this testable without exposing it through COM.
 '---------------------------------------------------------------------------------------
 '
 Friend Function JobResultFromContent(ByVal strContent As String, _
                                      ByRef varResult As Variant) As Boolean
 
-    Dim strValue As String
+    Dim dEnvelope As Dictionary
+    Dim strTrimmed As String
+    Dim strVerdictField As String
 
-    ' Split on an empty string returns an array with no elements.
-    If Len(strContent) > 0 Then strValue = Trim$(Split(strContent, vbCrLf)(0))
+    strTrimmed = Trim$(strContent)
+    If Len(strTrimmed) = 0 Then Exit Function
 
-    Select Case strValue
-        Case "1"
-            varResult = True
-            JobResultFromContent = True
-        Case "0"
-            varResult = False
-            JobResultFromContent = True
-        Case "U"
-            varResult = Empty
-            JobResultFromContent = True
+    ' Cheap shape check before the parser. ParseJson RAISES on malformed input, and
+    ' a truncated file is the expected case here rather than an exceptional one -- a
+    ' job whose result is still being written is read on every poll. Letting that
+    ' raise and catching it would work, but it would also fill the log with errors
+    ' for something entirely normal.
+    If Left$(strTrimmed, 1) <> "{" Then Exit Function
+
+    ' Even with the shape check, the parse can still fail on a file that is
+    ' truncated mid-object, which looks well formed at the first character. The
+    ' error is expected and must be cleared: LogUnhandledErrors would otherwise
+    ' report a routine partial read, and during an unattended build that means a
+    ' modal dialog for something that resolves itself on the next poll.
+    LogUnhandledErrors
+    On Error Resume Next
+    Set dEnvelope = ParseJson(strTrimmed)
+    If Err Then
+        Err.Clear
+        Exit Function
+    End If
+    On Error GoTo 0
+
+    If dEnvelope Is Nothing Then Exit Function
+
+    ' A job that reported failure is a FINISHED job with an UNKNOWN verdict, not a
+    ' job that answered False. Collapsing it to False would hand the caller a
+    ' definite answer it would act on -- and the whole reason the envelope carries a
+    ' reason is so the caller can log a cause instead of an absence.
+    If Not dEnvelope.Exists("success") Then Exit Function
+    If Not CBool(dEnvelope("success")) Then
+        varResult = Empty
+        JobResultFromContent = True
+        Exit Function
+    End If
+
+    ' A successful envelope must carry a VERDICT FIELD, and which field that is
+    ' depends on the job.
+    '
+    ' THIS WAS HARDCODED TO "accessible" AND IT MADE A WORKING JOB LOOK BROKEN.
+    ' When the accessibility probe was the only job type, one field name was the
+    ' whole contract. Two more job types now answer through this same reader and
+    ' they answer in their own words: a save reports "saved", an uninstall reports
+    ' "removed". Their envelopes were well formed, complete, and unreadable -- so
+    ' the job stayed in the queue and the caller waited out its entire timeout for
+    ' work that had already succeeded.
+    '
+    ' The field is named by the JOB rather than guessed from the envelope's shape.
+    ' Accepting the first boolean-looking field would make the reader agree with
+    ' whatever it was sent, including an envelope carrying the wrong one.
+    strVerdictField = VerdictFieldFor(dEnvelope)
+
+    ' No recognised verdict field is a contract mismatch, not an unknown: treating
+    ' it as unknown would let a worker that publishes the wrong shape look like one
+    ' reporting honestly.
+    If Len(strVerdictField) = 0 Then Exit Function
+
+    ' Null is the explicit unknown -- the job ran and could not tell. It arrives
+    ' from the parser as Null rather than Empty, so both are accepted here; the
+    ' caller's contract is Empty, which is what gets assigned.
+    If IsNull(dEnvelope(strVerdictField)) Or IsEmpty(dEnvelope(strVerdictField)) Then
+        varResult = Empty
+    Else
+        varResult = CBool(dEnvelope(strVerdictField))
+    End If
+
+    JobResultFromContent = True
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : VerdictFieldFor
+' Author    : bclothier
+' Date      : 9/18/2026
+' Purpose   : Which field in this envelope carries the job's answer.
+'           :
+'           : EACH JOB TYPE ANSWERS IN ITS OWN WORD, and that is the right shape: a
+'           : probe reports whether the database is "accessible", a save reports
+'           : whether the project is "saved", an uninstall reports whether the add-in
+'           : was "removed". A single generic name would read worse in every envelope
+'           : and tell a reader less.
+'           :
+'           : MATCHED BY JOB ID, NOT BY LOOKING FOR A BOOLEAN. Taking whichever
+'           : boolean-looking field appears first would make this agree with whatever
+'           : it was sent -- including an envelope carrying the wrong field for its
+'           : job, which is exactly the mismatch worth catching. The id is the job's
+'           : own declaration of what it is, so a disagreement between the id and the
+'           : fields present is reported as no verdict rather than resolved by guessing.
+'           :
+'           : An unrecognised id falls back to checking every known field. A worker
+'           : newer than this add-in may publish a job type this build has never heard
+'           : of, and refusing a well-formed envelope on that basis would strand a job
+'           : in the queue until it timed out -- the failure this whole function
+'           : exists to avoid.
+'---------------------------------------------------------------------------------------
+'
+Private Function VerdictFieldFor(dEnvelope As Dictionary) As String
+
+    Dim strId As String
+    Dim varField As Variant
+
+    If dEnvelope Is Nothing Then Exit Function
+
+    ' Nz2 rather than CStr, and the difference matters here. The parser yields a
+    ' Variant, and JSON null arrives as Null -- on which CStr raises rather than
+    ' returning an empty string. An id of null must fall through to the Case Else
+    ' and be resolved by the fields present, not take down the poll it runs inside.
+    If dEnvelope.Exists("id") Then strId = Nz2(dEnvelope("id"), vbNullString)
+
+    Select Case strId
+        Case "check_db_accessible"
+            If dEnvelope.Exists("accessible") Then VerdictFieldFor = "accessible"
+        Case "save_vba_project"
+            If dEnvelope.Exists("saved") Then VerdictFieldFor = "saved"
+        Case "uninstall"
+            If dEnvelope.Exists("removed") Then VerdictFieldFor = "removed"
+        Case Else
+            ' Unknown job type: accept any field this build recognises rather than
+            ' stranding the job. Ordered, so a malformed envelope carrying two of
+            ' them resolves the same way every time instead of by dictionary order.
+            For Each varField In Array("accessible", "saved", "removed")
+                If dEnvelope.Exists(CStr(varField)) Then
+                    VerdictFieldFor = CStr(varField)
+                    Exit For
+                End If
+            Next varField
     End Select
 
 End Function
@@ -574,6 +1155,118 @@ End Function
 Friend Function AccessibilityFromProbeResult(ByVal varResult As Variant) As Boolean
     If IsEmpty(varResult) Then Exit Function
     AccessibilityFromProbeResult = CBool(varResult)
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : WorkerCanReadDatabaseFormat
+' Purpose   : Can the out-of-process engine read this database's file format at all?
+'           :
+'           : ASKED BEFORE THE PROBE IS LAUNCHED, because a "no" here is not a fact about
+'           : the database -- it is a fact about the worker. A file format newer than the
+'           : standalone engine understands is refused with error 3956 ("requires a newer
+'           : version of Microsoft Access") no matter how accessible the file actually is,
+'           : so probing it would spend a worker launch and a timeout window to obtain a
+'           : verdict that is guaranteed wrong.
+'           :
+'           : THE COMPARISON IS ASKED OF THE ENGINE, NOT HARD-CODED. An explicit list of
+'           : readable formats would be a guess with a shelf life: it has to be revisited
+'           : every time either the file format or the engine moves, and the failure mode
+'           : is silent -- a newly readable format keeps being skipped. DBEngine.Version
+'           : reports what the engine supports and Database.Version what the file needs,
+'           : so when a future ACE learns to read 16.7 this starts probing it with no
+'           : code change here.
+'           :
+'           : Numeric comparison via Val, not string comparison: "16.7" > "16.0" happens
+'           : to sort correctly, but a hypothetical "16.10" would not.
+'           :
+'           : Unreadable is NOT a failure and must not be logged as one. Nothing went
+'           : wrong -- the check simply cannot be performed out of process, and the caller
+'           : takes the safe branch on purpose. The warning belongs at that policy
+'           : boundary in modBuild, which is also where the reason is worth naming.
+'           :
+'           : WHY THE HOSTS DISAGREE IS UNRESOLVED. The same ProgID, the same resolved
+'           : ACEDAO.DLL and the same DBEngine.Version of 16.0 will open a 16.7 file from
+'           : inside Access or Excel and refuse it from a bare process. DAO and OLEDB
+'           : both refuse it, and no newer DAO ProgID is registered, so this is routed
+'           : around rather than explained.
+'---------------------------------------------------------------------------------------
+'
+Friend Function WorkerCanReadDatabaseFormat(ByVal dblFileVersion As Double, _
+    ByVal dblEngineVersion As Double) As Boolean
+
+    ' An unreadable version on either side is not evidence of anything. Probe, and let
+    ' the probe report what it finds: refusing to check on the strength of a value we
+    ' could not read would turn a missing reading into a verdict.
+    If dblFileVersion <= 0 Or dblEngineVersion <= 0 Then
+        WorkerCanReadDatabaseFormat = True
+        Exit Function
+    End If
+
+    WorkerCanReadDatabaseFormat = (dblFileVersion <= dblEngineVersion)
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : CurrentDatabaseFormatIsReadableOutOfProcess
+' Purpose   : Take both version readings for the database the probe would target, and
+'           : report whether it is worth probing.
+'           :
+'           : THE SUBJECT IS THE CURRENT DATABASE, matching the probe's payload. It must
+'           : be CurrentDb and never CodeDb: CodeDb is the add-in, and reading its format
+'           : instead would answer confidently about the wrong file -- the same trap
+'           : BuildWorkerRequest documents, pointing the other way.
+'           :
+'           : Any failure to read a version returns True, so a database that cannot be
+'           : interrogated is probed rather than skipped.
+'---------------------------------------------------------------------------------------
+'
+Friend Function CurrentDatabaseFormatIsReadableOutOfProcess() As Boolean
+
+    Dim dblFile As Double
+    Dim dblEngine As Double
+
+    On Error Resume Next
+    dblFile = Val(CurrentDb.Version)
+    dblEngine = Val(DBEngine.Version)
+    If Err.Number <> 0 Then
+        Err.Clear
+        CurrentDatabaseFormatIsReadableOutOfProcess = True
+        Exit Function
+    End If
+    On Error GoTo 0
+
+    CurrentDatabaseFormatIsReadableOutOfProcess = _
+        WorkerCanReadDatabaseFormat(dblFile, dblEngine)
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : CurrentDatabaseFormatDescription
+' Purpose   : The two version readings, for the warning that says why the check was
+'           : skipped. A warning naming neither version leaves the reader to rediscover
+'           : which formats are involved, which is most of the work.
+'---------------------------------------------------------------------------------------
+'
+Friend Function CurrentDatabaseFormatDescription() As String
+
+    Dim strFile As String
+    Dim strEngine As String
+
+    On Error Resume Next
+    strFile = CStr(CurrentDb.Version)
+    strEngine = CStr(DBEngine.Version)
+    Err.Clear
+    On Error GoTo 0
+
+    If Len(strFile) = 0 Then strFile = "unknown"
+    If Len(strEngine) = 0 Then strEngine = "unknown"
+
+    CurrentDatabaseFormatDescription = "file format " & strFile & _
+        ", out-of-process engine " & strEngine
+
 End Function
 
 
@@ -620,6 +1313,12 @@ Friend Sub ExpireJob(cJob As clsJob)
     If cJob Is Nothing Then Exit Sub
     cJob.ResultExpired = True
     If Len(cJob.ResultFile) > 0 Then
+        ' BOTH FILES, and the ready file first. A job expires precisely when the worker
+        ' was slow, so it is the case MOST likely to publish afterwards -- a launch
+        ' stall of nineteen seconds against a fifteen-second deadline has been measured.
+        ' Deleting only the reservation would leave its answer behind for good: nothing
+        ' polls an unqueued job, so no later pass would ever collect or clean it.
+        DeleteFile cJob.ResultFile & RESULT_READY_SUFFIX
         DeleteFile cJob.ResultFile
         cJob.ResultFile = vbNullString
     End If
@@ -675,17 +1374,34 @@ Private Sub ConsumeJobResultFile(cJob As clsJob)
 
     Dim strContent As String
     Dim varResult As Variant
+    Dim strReady As String
+
+    ' POLL THE READY FILE, NEVER THE RESERVATION.
+    '
+    ' cJob.ResultFile is the reservation -- the empty file created at dispatch that owns
+    ' this job's name, and the path the worker was handed. THIS LOOP is what made
+    ' publishing fail: it re-opened that path roughly every 7 ms, and a rename with
+    ' REPLACE_EXISTING cannot complete while its destination is open, so the worker lost
+    ' the race and reported failure for jobs that had already produced a correct answer.
+    '
+    ' The worker now publishes to the ready path instead. Nothing holds that open: its
+    ' existence is tested here, and it is read exactly once, after it appears.
+    strReady = cJob.ResultFile & RESULT_READY_SUFFIX
 
     If cJob.ResultExpired Then
+        ' Both files go. The reservation is this job's claim on its name and the ready
+        ' file is its answer; leaving either behind would outlive the job it belongs to.
+        DeleteFile strReady
         DeleteFile cJob.ResultFile
         cJob.ResultFile = vbNullString
         Exit Sub
     End If
 
-    If Not FileExistsSafe(cJob.ResultFile) Then Exit Sub
-    If Not TryReadJobResult(cJob.ResultFile, strContent) Then Exit Sub
+    If Not FileExistsSafe(strReady) Then Exit Sub
+    If Not TryReadJobResult(strReady, strContent) Then Exit Sub
     If Not JobResultFromContent(strContent, varResult) Then Exit Sub
     If Not Me.Queue.Exists(cJob.KeyHash) Then
+        DeleteFile strReady
         DeleteFile cJob.ResultFile
         cJob.ResultFile = vbNullString
         Exit Sub
@@ -695,6 +1411,7 @@ Private Sub ConsumeJobResultFile(cJob As clsJob)
     Me.ReturnWorker cJob.KeyHash, varResult
     If Me.Queue.Exists(cJob.KeyHash) Then Exit Sub
 
+    DeleteFile strReady
     DeleteFile cJob.ResultFile
     cJob.ResultFile = vbNullString
 
@@ -747,6 +1464,51 @@ Private Function FileExistsSafe(strPath As String) As Boolean
     FileExistsSafe = FSO.FileExists(strPath)
     If Err.Number Then Err.Clear
 End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : LogOutstandingJobStates
+' Author    : bclothier
+' Date      : 9/18/2026
+' Purpose   : Record what each job still in the queue was doing when we gave up.
+'           :
+'           : A timeout says only that the deadline passed, and the candidate causes
+'           : need opposite responses: a job that had already PUBLISHED points at a
+'           : race in the wait loop, one still RUNNING points at the budget, one that
+'           : DIED points at the job, and one that NEVER LAUNCHED points at the launch.
+'           : Without this, all four produce the same line.
+'           :
+'           : Must be called BEFORE the expiry that deletes the result files, or every
+'           : state reads as never launched -- which would be the one reading this
+'           : cannot afford to invent, since it is also a real state.
+'           :
+'           : Never raises and never fails the caller. A diagnostic that broke the path
+'           : it reports on would cost more than the information is worth.
+'---------------------------------------------------------------------------------------
+'
+Private Sub LogOutstandingJobStates()
+
+    Dim varKey As Variant
+    Dim cJob As clsJob
+
+    LogUnhandledErrors
+    On Error Resume Next
+
+    If Me.Queue Is Nothing Then GoTo Finished
+
+    For Each varKey In Me.Queue.Keys
+        Set cJob = Me.Queue(varKey)
+        If Not cJob Is Nothing Then
+            Log.Add "  [job] " & cJob.Action & " (" & cJob.KeyHash & ") state: " & _
+                modRunVbaJobs.JobState(cJob.ResultFile), False
+        End If
+    Next varKey
+
+Finished:
+    If Err Then Err.Clear
+    On Error GoTo 0
+
+End Sub
 
 
 '---------------------------------------------------------------------------------------
@@ -844,1093 +1606,4 @@ Public Function ReturnWorker(strKey As String, varParams As Variant)
     Set cJob = Nothing
     Me.Queue.Remove strKey
 
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' *** BEGIN WORKER SCRIPT ***
-'---------------------------------------------------------------------------------------
-' WARNING: Everything below this marker is extracted verbatim by GetWorkerScriptContent
-' and deployed as Worker.vbs (Windows Script Host), NOT VBA. It only compiles in the
-' VBA IDE because of placeholder objects (e.g. Private WScript As Object).
-'
-' VBScript compatibility rules:
-'   - Never skip optional arguments with ", ," (e.g. Replace(a, b, c, , 1) crashes in
-'     VBScript with type mismatch 13; pass start/count explicitly). See issue #722.
-'   - Do not use VBA-only constants or intrinsics that VBScript does not define.
-'---------------------------------------------------------------------------------------
-' Procedure : Main
-' Author    : Adam Waller
-' Date      : 3/2/2023
-' Purpose   : Main entry point for worker script
-'---------------------------------------------------------------------------------------
-'
-Sub Main()
-
-    Dim objFSO
-    Dim objApp
-    Dim strLibPath
-    Dim strKey
-    Dim strValue
-    Dim varReturn
-    Dim strUnattended
-    Dim strStatusFile
-    Dim strAction
-    Dim strAttachError
-    Dim strAccessPath
-    Dim strLaunchPid
-    Dim strPhaseStarted
-    Dim strCallbackUrl
-    Dim strOperationId
-    Dim strResultFile
-
-
-    Set objFSO = CreateObject("Scripting.FileSystemObject")
-
-    ' We are expecting some very specific command line arguments in this worker script.
-    If WScript.Arguments.Count < 3 Then
-        MsgBox "Invalid arguments provided to worker script", vbExclamation
-        WScript.Quit
-    End If
-
-    ' First argument is the path of the caller's current database, second the key,
-    ' third the action.
-    strValue = WScript.Arguments(0)
-    strKey = WScript.Arguments(1)
-    strAction = WScript.Arguments(2)
-
-    ' Attach to the instance that launched this script. Every action but one is an
-    ' in-process helper for a live database, and needs both the file and the reference.
-    '
-    ' BuildAndInstall is the exception, and must not even attempt this. GetObject binds
-    ' a file moniker, which Access only honours for a database extension, so the bind
-    ' fails whenever the caller's current database is the add-in itself -- and it can
-    ' take twenty seconds to say so, which is time spent before this script can report
-    ' that it started. Everything that action needs arrives in its own arguments, so it
-    ' does not care what the caller had open, or whether it had anything open at all.
-    '
-    ' CheckDatabaseAccessible is the second, and for the same reason read the other way
-    ' round: it builds its own DAO engine and opens the file itself, so the only thing it
-    ' ever used the reference for was handing the answer back. That made the attach a
-    ' dependency taken out purely in order to speak, and it is the one that cannot
-    ' succeed for an add-in path. It reports through a result file instead, so its value
-    ' no longer depends on reaching Access at all.
-    Set objApp = Nothing
-    If strAction <> "BuildAndInstall" And strAction <> "CheckDatabaseAccessible" Then
-
-        If Not objFSO.FileExists(strValue) Then
-            MsgBox "Database file must exist", vbExclamation
-            WScript.Quit
-        End If
-
-        On Error Resume Next
-        Set objApp = GetObject(strValue)
-        strAttachError = "Error " & Err.Number & ": " & Err.Description
-        Err.Clear
-        If Not objApp Is Nothing Then
-            Set objApp.VBE.ActiveVBProject = CurrentVBProject(objApp)
-            Err.Clear
-        End If
-        On Error GoTo 0
-        If objApp Is Nothing Then
-            MsgBox "Could not attach to Microsoft Access for:" & vbCrLf & strValue & _
-                vbCrLf & vbCrLf & strAttachError, vbExclamation
-            WScript.Quit
-        End If
-    End If
-
-    ' Determine specified action (More complex actions can be split out into subs)
-    Select Case strAction
-
-        Case "Uninstall"
-            ' Remove the add-in database file and this worker script.
-            ' (This must be done after closing Access)
-            ' Args: Access application instance, add-in path
-            UninstallAddIn objApp, WScript.Arguments(3)
-
-        Case "BuildAndInstall"
-            ' Rebuild the add-in from source and install the result.
-            ' (This must be done after closing Access)
-            ' Args: Access application instance, source path, unattended flag, status
-            ' file, MSACCESS.EXE path, launching process id
-            strUnattended = "0"
-            strStatusFile = ""
-            strAccessPath = ""
-            strLaunchPid = ""
-            strPhaseStarted = ""
-            strCallbackUrl = ""
-            strOperationId = ""
-            If WScript.Arguments.Count >= 5 Then strUnattended = WScript.Arguments(4)
-            If WScript.Arguments.Count >= 6 Then strStatusFile = WScript.Arguments(5)
-            If WScript.Arguments.Count >= 7 Then strAccessPath = WScript.Arguments(6)
-            If WScript.Arguments.Count >= 8 Then strLaunchPid = WScript.Arguments(7)
-            If WScript.Arguments.Count >= 9 Then strPhaseStarted = WScript.Arguments(8)
-            If WScript.Arguments.Count >= 10 Then strCallbackUrl = WScript.Arguments(9)
-            If WScript.Arguments.Count >= 11 Then strOperationId = WScript.Arguments(10)
-            BuildAndInstall WScript.Arguments(3), strUnattended, strStatusFile, _
-                strAccessPath, strLaunchPid, strPhaseStarted, strCallbackUrl, _
-                strOperationId
-
-        Case "CheckDatabaseAccessible"
-            ' Args: result file. The subject is the caller's current database, which
-            ' arrives as argument 0 like everywhere else.
-            '
-            ' The file has to exist, and this action no longer passes through the branch
-            ' that checks it. Guard it here instead, and on a miss write nothing: during
-            ' a full build the database is renamed aside for a moment, and a path that
-            ' resolves to nothing is not an answer. Writing a 0 would turn it into a
-            ' definite "not accessible" and cost the caller a reopen it does not need.
-            strResultFile = ""
-            If WScript.Arguments.Count > 3 Then strResultFile = WScript.Arguments(3)
-            If WaitForDatabaseFile(objFSO, strValue) Then
-                WriteJobResult strResultFile, CheckDatabaseAccessible(strValue)
-            Else
-                ' Path still missing after a brief retry (a full build can rename
-                ' the database aside). Publish unknown so the parent can finish
-                ' conservatively without waiting the full job timeout.
-                WriteJobResult strResultFile, Empty
-            End If
-
-        Case "SaveVbaProject"
-            varReturn = SaveVbaProject(objApp)
-
-        Case Else
-            MsgBox "Unknown Action: " & strAction, vbExclamation
-
-    End Select
-
-    ' Make sure we still have a valid reference to the application before
-    ' attempting any callback operations.
-    If Not objApp Is Nothing Then
-
-        ' Build path to library so we can ensure that we are calling
-        ' the add-in function, not a function in the current database.
-        strLibPath = GetAddInVBProject(objApp).FileName
-        ' Remove file extension from library path.
-        strLibPath = Left(strLibPath, Len(strLibPath) - Len(".accda"))
-
-        ' Return key to caller to signal job completion
-        objApp.Run strLibPath & ".WorkerCallback", strKey, varReturn
-    End If
-
-End Sub
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : SafeProjectFileName
-' Author    : Adam Waller
-' Date      : 6/9/2026
-' Purpose   : Guarded read of a VBProject's FileName for the isolated worker script.
-'           : The VBProjects collection can contain non-VBA entries (registered type
-'           : libraries or wizards) that raise an error when .FileName is accessed,
-'           : and the project set can be in flux while the database is reopened
-'           : (e.g. in shared mode). Returns an empty string on failure. (#709)
-'---------------------------------------------------------------------------------------
-'
-Function SafeProjectFileName(objProj)
-    On Error Resume Next
-    SafeProjectFileName = objProj.FileName
-    On Error GoTo 0
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : CurrentVBProject
-' Author    : Adam Waller
-' Date      : 3/3/2023
-' Purpose   : Get a reference to the VB Project associated with the current database.
-'           : (Look for a matching file name between the VB Projects and the database.)
-'---------------------------------------------------------------------------------------
-'
-Function CurrentVBProject(objApp)
-
-    Dim objProj
-    Dim strUncPath
-
-    ' Use currently active project by default
-    Set CurrentVBProject = objApp.VBE.ActiveVBProject
-
-    ' VBProject filenames are UNC paths
-    strUncPath = GetUncPath(objApp.CurrentProject.FullName)
-
-    If StrComp(SafeProjectFileName(objApp.VBE.ActiveVBProject), strUncPath, vbTextCompare) <> 0 Then
-        ' Search for project with matching filename.
-        For Each objProj In objApp.VBE.VBProjects
-            If StrComp(SafeProjectFileName(objProj), strUncPath, vbTextCompare) = 0 Then
-                Set CurrentVBProject = objProj
-                Exit For
-            End If
-        Next
-    End If
-
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : GetAddInVBProject
-' Author    : Adam Waller
-' Date      : 3/3/2023
-' Purpose   : Get a reference to the add-in project, even if it has the same name as
-'           : the current project.
-'---------------------------------------------------------------------------------------
-'
-Function GetAddInVBProject(objApp)
-
-    Dim objProj
-    Dim strUncPath
-    Dim objFSO
-    Dim strProjFile
-
-    Set objFSO = CreateObject("Scripting.FileSystemObject")
-
-    ' VBProject filenames are UNC paths
-    strUncPath = GetUncPath(objApp.CurrentProject.FullName)
-
-    ' Search for project with matching filename.
-    For Each objProj In objApp.VBE.VBProjects
-        strProjFile = SafeProjectFileName(objProj)
-        If Len(strProjFile) > 0 Then
-            If StrComp(objFSO.GetBaseName(strProjFile), "Version Control", vbTextCompare) = 0 Then
-                ' Check for different file path
-                If StrComp(strProjFile, strUncPath, vbTextCompare) <> 0 Then
-                    Set GetAddInVBProject = objProj
-                    Exit For
-                End If
-            End If
-        End If
-    Next
-
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : GetUncPath
-' Author    : Adam Waller
-' Date      : 7/14/2020
-' Purpose   : Returns the UNC path for a network location (if applicable)
-'---------------------------------------------------------------------------------------
-'
-Function GetUncPath(strPath)
-
-    Dim strDrive
-    Dim strUNC
-    Dim objFSO
-
-    Set objFSO = CreateObject("Scripting.FileSystemObject")
-
-    strUNC = strPath
-    strDrive = objFSO.GetDriveName(strPath)
-    If strDrive <> vbNullString Then
-        With objFSO.GetDrive(strDrive)
-            If .DriveType = 3 Then  ' Remote
-                ' VBScript requires start; VBA allows ", ," (issue #722).
-                strUNC = Replace(strPath, strDrive, .ShareName, 1, 1, vbTextCompare)
-            End If
-        End With
-    End If
-    GetUncPath = strUNC
-
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : UninstallAddIn
-' Author    : Adam Waller
-' Date      : 5/22/2023
-' Purpose   : Remove add-in files that would normally be in use during the uninstall
-'           : process. Then remove this worker script file itself.
-'           : NOTE: No message is given if the uninstall succeeds.
-'---------------------------------------------------------------------------------------
-'
-Function UninstallAddIn(objApp, strAddInFile)
-
-    Dim objFSO
-    Dim strLockFile
-    Dim strFolder
-    Dim intCnt
-
-    Set objFSO = CreateObject("Scripting.FileSystemObject")
-
-    ' Close the Microsoft Access application
-    objApp.Quit
-    Set objApp = Nothing
-
-    ' Build lock file name from add-in name (.laccdb, not .laccda)
-    strLockFile = Replace(strAddInFile, ".accda", ".laccdb", 1, 1, vbTextCompare)
-    strLockFile = Replace(strLockFile, ".accde", ".laccdb", 1, 1, vbTextCompare)
-
-    ' Resume next on any errors while attempting to delete the file.
-    On Error Resume Next
-
-    ' Wait up to 10 seconds to delete the main add-in file and database lock file.
-    For intCnt = 1 To 10
-        If objFSO.FileExists(strLockFile) Then objFSO.DeleteFile strLockFile
-        If objFSO.FileExists(strAddInFile) Then objFSO.DeleteFile strAddInFile
-        If Not objFSO.FileExists(strAddInFile) Then
-            ' Clear any errors from failed delete attempts
-            If Err Then Err.Clear
-            Exit For
-        End If
-        WScript.Sleep 1000  ' Pause one second
-    Next
-
-    ' Ready or not, here we go with one final attempt. (This time we will show the error message.)
-    If objFSO.FileExists(strAddInFile) Then objFSO.DeleteFile strAddInFile
-    If Err Then
-        MsgBox "Unable to delete add-in file: " & strAddInFile & vbCrLf & vbCrLf & _
-            " The file might be in use by another instance of Microsoft Access." & vbCrLf & vbCrLf & _
-            "Error " & Err.Number & ": " & Err.Description, vbExclamation
-    Else
-        ' Delete leftover result files, then this worker script.
-        strFolder = objFSO.GetParentFolderName(WScript.ScriptFullName) & "\WorkerJobs"
-        If objFSO.FolderExists(strFolder) Then objFSO.DeleteFolder strFolder, True
-        objFSO.DeleteFile WScript.ScriptFullName
-        WScript.Quit
-    End If
-
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : CheckDatabaseAccessible
-' Author    : Adam Waller
-' Date      : 4/2/2026
-' Purpose   : Test whether the database file can be opened by an external client.
-'           : Uses a separate DAO engine instance (out-of-process) to detect the
-'           : JET/ACE engine-level lock state (error 3734) that blocks connections
-'           : after build/merge operations involving schema changes.
-'---------------------------------------------------------------------------------------
-'
-Function CheckDatabaseAccessible(strPath)
-    Dim objEngine
-    Dim objDb
-    On Error Resume Next
-    Set objEngine = CreateObject("DAO.DBEngine.120")
-    Set objDb = objEngine.OpenDatabase(strPath, False, True)
-    If Err.Number = 0 Then
-        objDb.Close
-        Set objDb = Nothing
-        CheckDatabaseAccessible = True
-    Else
-        CheckDatabaseAccessible = False
-    End If
-    Set objEngine = Nothing
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : WriteJobResult
-' Author    : Adam Waller
-' Date      : 8/23/2026
-' Purpose   : Report a job's return value through a file, for an action that does not
-'           : attach and so has no callback to make. Written as 1 or 0 rather than as a
-'           : boolean so that nothing in the channel depends on locale, and with the same
-'           : stream and charset as WriteRebuildStatusFile, which is the other file this
-'           : script writes for the add-in to read back.
-'           : Writes "1", "0", or "U" (unknown). Empty is a published unknown, not
-'           : "do not write": the parent must be able to finish without waiting out
-'           : the job timeout when the path is briefly gone.
-'---------------------------------------------------------------------------------------
-'
-Sub WriteJobResult(strFile, varValue)
-
-    Dim stm
-    Dim strToken
-
-    If Len(strFile) = 0 Then Exit Sub
-
-    If IsEmpty(varValue) Then
-        strToken = "U"
-    ElseIf varValue Then
-        strToken = "1"
-    Else
-        strToken = "0"
-    End If
-
-    On Error Resume Next
-    Set stm = CreateObject("ADODB.Stream")
-    stm.Type = 2
-    stm.Charset = "utf-8"
-    stm.Open
-    stm.WriteText strToken
-    stm.SaveToFile strFile, 2
-    stm.Close
-    On Error GoTo 0
-
-End Sub
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : WaitForDatabaseFile
-' Author    : Adam Waller
-' Date      : 9/7/2026
-' Purpose   : The database can be renamed aside for a moment during a full build.
-'           : Retry briefly so a transient miss is not published as unknown, then
-'           : give up so the parent is not left on the full job timeout.
-'---------------------------------------------------------------------------------------
-'
-Function WaitForDatabaseFile(objFSO, strPath)
-    Dim i
-    If objFSO.FileExists(strPath) Then
-        WaitForDatabaseFile = True
-        Exit Function
-    End If
-    For i = 1 To 5
-        WScript.Sleep 50
-        If objFSO.FileExists(strPath) Then
-            WaitForDatabaseFile = True
-            Exit Function
-        End If
-    Next
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : SaveVbaProject
-' Author    : Adam Waller
-' Date      : 7/29/2026
-' Purpose   : Save the current database's VBA project by executing the VBE Save command
-'           : out of process. The identical in-process call reports success and saves
-'           : nothing; issued from here it saves. Main has already pointed ActiveVBProject
-'           : at the current database's project. Returns the project's actual Saved state,
-'           : not whether the command was issued.
-'           :
-'           : Do NOT reset the project here before saving. A reset ends whatever code is
-'           : running, which during an export is the add-in waiting in WaitForQueue for this
-'           : job -- so it terminates its own caller and empties the job queue. Tried and
-'           : reverted; see modVbeUtility.SaveCurrentVBProject.
-'---------------------------------------------------------------------------------------
-'
-Function SaveVbaProject(objApp)
-
-    Dim objCtl
-    Dim objProj
-
-    On Error Resume Next
-
-    Set objProj = CurrentVBProject(objApp)
-    If objProj Is Nothing Then
-        SaveVbaProject = False
-        Exit Function
-    End If
-
-    If Not objProj.Saved Then
-        Set objApp.VBE.ActiveVBProject = objProj
-        ' ID 3 is the language-independent VBE Save command.
-        Set objCtl = objApp.VBE.CommandBars.FindControl(, 3)
-        If Not objCtl Is Nothing Then objCtl.Execute
-    End If
-
-    SaveVbaProject = objProj.Saved
-    Set objCtl = Nothing
-    Set objProj = Nothing
-
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : BuildAndInstall
-' Author    : Adam Waller
-' Date      : 5/8/2026
-' Purpose   : Rebuild the VCS add-in from source files and install the result.
-'           : Waits for the launching Access instance to exit, opens a new one to build
-'           : via the installed library, polls the build log for completion, then
-'           : launches the install phase via /cmd INSTALL (or SILENT when unattended).
-'           :
-'           : Takes no Access reference: Main does not attach for this action. What
-'           : used to be read back over COM -- the executable path -- and the means of
-'           : closing the caller are arguments instead, so a rebuild works no matter
-'           : what the caller had open.
-'---------------------------------------------------------------------------------------
-'
-Function BuildAndInstall(strSourcePath, strUnattended, strStatusFile, _
-    strAccessPath, strLaunchPid, strPhaseStarted, strCallbackUrl, strOperationId)
-
-    Dim objFSO
-    Dim objNewAccess
-    Dim WshShell
-    Dim strMSAccessPath
-    Dim strInstalledLib
-    Dim strRepoAddinPath
-    Dim strLogsPath
-    Dim strLockFile
-    Dim intCnt
-    Dim blnUnattended
-    Dim strInstalledFile
-    Dim dtBefore
-    Dim strCmd
-    Dim strCallbackInfo
-    Dim strBuildResult
-    Dim strInstallStatusFile
-
-    Set objFSO = CreateObject("Scripting.FileSystemObject")
-    Set WshShell = CreateObject("WScript.Shell")
-
-    blnUnattended = (strUnattended = "1")
-    If Len(strPhaseStarted) = 0 Then strPhaseStarted = IsoDateTime(Now)
-
-    ' Write this before anything that can fail. It is also the handshake the caller
-    ' waits on, and the only proof available to it that this script survived its own
-    ' startup. (See clsVersionControl.RebuildAddIn.)
-    WriteRebuildStatusFile strStatusFile, "building", "", "", strPhaseStarted
-
-    ' Supplied by the caller, which used to be read back over COM as objApp.SysCmd(9).
-    ' Main no longer attaches for this action, so there is nothing to ask.
-    strMSAccessPath = strAccessPath
-    If Len(strMSAccessPath) = 0 Then
-        FailRebuild Nothing, False, strStatusFile, blnUnattended, "build-failed", _
-            "Could not determine the path of MSACCESS.EXE.", "", strPhaseStarted
-        Exit Function
-    End If
-
-    ' Installed library path (Worker.vbs lives next to the installed .accda)
-    strInstalledLib = objFSO.GetParentFolderName(WScript.ScriptFullName) & "\Version Control"
-
-    ' Repo .accda path: source folder is "Version Control.accda.src" so the
-    ' .accda sits in the same parent directory.
-    Dim strSrcClean
-    strSrcClean = strSourcePath
-    If Right(strSrcClean, 1) = "\" Then strSrcClean = Left(strSrcClean, Len(strSrcClean) - 1)
-    strRepoAddinPath = objFSO.GetParentFolderName(strSrcClean) & "\Version Control.accda"
-
-    ' Build log folder
-    If Right(strSourcePath, 1) = "\" Then
-        strLogsPath = strSourcePath & "logs\"
-    Else
-        strLogsPath = strSourcePath & "\logs\"
-    End If
-
-    ' RebuildAddIn closes its own instance, on a timer armed once it saw the status
-    ' write above. Waiting on the process id is what proves the files it held are free,
-    ' and unlike a COM quit it works whatever that instance had open.
-    If Not WaitForProcessExit(strLaunchPid, 60) Then
-        FailRebuild Nothing, False, strStatusFile, blnUnattended, "build-failed", _
-            "The Access instance that launched the rebuild (process " & strLaunchPid & _
-            ") did not exit, so the files it holds open could not be replaced.", _
-            "", strPhaseStarted
-        Exit Function
-    End If
-
-    ' Build lock file path for the repo .accda
-    strLockFile = Replace(strRepoAddinPath, ".accda", ".laccdb", 1, 1, vbTextCompare)
-
-    ' Wait for lock files to clear (up to 10 seconds)
-    For intCnt = 1 To 10
-        If Not objFSO.FileExists(strLockFile) Then Exit For
-        WScript.Sleep 1000
-    Next
-
-    ' Snapshot existing build log files
-    Dim dictExistingLogs
-    Set dictExistingLogs = CreateObject("Scripting.Dictionary")
-    SnapshotLogFiles objFSO, strLogsPath, "Build_", dictExistingLogs
-
-    ' --- BUILD PHASE ---
-    On Error Resume Next
-    Set objNewAccess = CreateObject("Access.Application")
-    If Err.Number <> 0 Then
-        FailRebuild Nothing, False, strStatusFile, blnUnattended, "build-failed", _
-            "Failed to create Access application instance." & vbCrLf & vbCrLf & _
-            "Error " & Err.Number & ": " & Err.Description, "", strPhaseStarted
-        Exit Function
-    End If
-    On Error GoTo 0
-
-    ' Stage error trapping so expected On Error Resume Next blocks are not interrupted.
-    ' eetBreakOnUnhandledErrors = 2 (VBScript cannot use the VBA enum)
-    objNewAccess.SetOption "Error Trapping", 2
-
-    objNewAccess.Visible = True
-    objNewAccess.OpenCurrentDatabase strRepoAddinPath
-
-    ' Close the installer form if AutoExec opened it
-    On Error Resume Next
-    objNewAccess.DoCmd.Close 2, "frmVCSInstall"  ' acForm = 2
-    Err.Clear
-    On Error GoTo 0
-
-    ' MCP-launched builder: prefer a full-power core before the CPU-bound
-    ' build. Missing on an older installed add-in; the MCP watcher also
-    ' promotes new MSACCESS.EXE, so a failed Run is not fatal.
-    If Len(strCallbackUrl) > 0 Then
-        On Error Resume Next
-        objNewAccess.Run strInstalledLib & ".PreferFullPowerCore"
-        Err.Clear
-        On Error GoTo 0
-    End If
-
-    ' Trigger build via the installed library. When an MCP callback identity was passed
-    ' through the disconnected worker, use the same APIAsync entry point as ordinary
-    ' database builds. This reuses Log.Add and Log.Progress rather than inventing a
-    ' second stream. The worker still owns compile/install and their durable status.
-    On Error Resume Next
-    If Len(strCallbackUrl) > 0 And Len(strOperationId) > 0 Then
-        strCallbackInfo = "{""callback_url"":""" & JsonEscape(strCallbackUrl) & _
-            """,""operation_id"":""" & JsonEscape(strOperationId) & _
-            """,""client"":""rebuild-worker""}"
-        strBuildResult = objNewAccess.Run(strInstalledLib & ".APIAsync", _
-            strCallbackInfo, "Build", strSourcePath)
-        If InStr(1, strBuildResult, """async""", vbTextCompare) = 0 Then
-            Err.Raise 1001, "BuildAndInstall", _
-                "The asynchronous build entry point did not accept the rebuild."
-        End If
-    Else
-        objNewAccess.Run strInstalledLib & ".HandleRibbonCommand", "btnBuild", strSourcePath
-    End If
-    If Err.Number <> 0 Then
-        Dim strBuildErr
-        strBuildErr = "Error " & Err.Number & ": " & Err.Description
-        Err.Clear
-        On Error GoTo 0
-        FailRebuild objNewAccess, True, strStatusFile, blnUnattended, "build-failed", _
-            "Failed to trigger build command." & vbCrLf & vbCrLf & strBuildErr, "", strPhaseStarted
-        Exit Function
-    End If
-    On Error GoTo 0
-
-    ' Poll for build log completion (2s interval, up to 120s)
-    Dim strNewLog
-    Dim strLogContent
-    Dim intWait
-    strNewLog = ""
-    For intWait = 1 To 60
-        WScript.Sleep 2000
-        strNewLog = FindNewBuildLog(objFSO, strLogsPath, "Build_", dictExistingLogs)
-        If Len(strNewLog) > 0 Then
-            strLogContent = ReadTextFile(objFSO, strNewLog)
-            If InStr(1, strLogContent, "TOTAL RUNTIME:", vbTextCompare) > 0 Then
-                Exit For
-            End If
-            strNewLog = ""
-        End If
-    Next
-
-    ' Check build result. The build instance is deliberately left running until the
-    ' compile gate below has had its turn, since that gate needs the rebuilt project
-    ' open, and a failing gate leaves the instance open for the developer.
-    If Len(strNewLog) = 0 Then
-        FailRebuild objNewAccess, True, strStatusFile, blnUnattended, "build-failed", _
-            "Build timed out. No completed build log was found." & vbCrLf & vbCrLf & _
-            "Check the logs folder for details:" & vbCrLf & strLogsPath, "", strPhaseStarted
-        Exit Function
-    End If
-
-    ' Re-read the log to confirm success
-    strLogContent = ReadTextFile(objFSO, strNewLog)
-    Dim blnSuccess
-    blnSuccess = (InStr(1, strLogContent, "Done. (", vbTextCompare) > 0) And _
-                  (InStr(1, strLogContent, "CRITICAL:", vbTextCompare) = 0)
-
-    If Not blnSuccess Then
-        FailRebuild objNewAccess, True, strStatusFile, blnUnattended, "build-failed", _
-            "Build failed. Check the build log for details:" & vbCrLf & vbCrLf & strNewLog, _
-            strNewLog, strPhaseStarted
-        Exit Function
-    End If
-
-    ' --- COMPILE GATE ---
-    ' A build log only proves the source files imported. Compile before installing so
-    ' code that does not build never reaches the installed add-in.
-    WriteRebuildStatusFile strStatusFile, "compiling", "", strNewLog, strPhaseStarted
-    If Not CompileBuiltAddIn(objNewAccess) Then
-        On Error Resume Next
-        objNewAccess.VBE.MainWindow.Visible = True
-        On Error GoTo 0
-        FailRebuild objNewAccess, False, strStatusFile, blnUnattended, "compile-failed", _
-            "The rebuilt add-in does not compile, so it was not installed." & vbCrLf & vbCrLf & _
-            strRepoAddinPath & vbCrLf & vbCrLf & _
-            "Microsoft Access has been left open on the rebuilt file. Use " & _
-            "Debug > Compile in the VBA editor to find the error, fix the source " & _
-            "files, and run Rebuild Add-In again.", strNewLog, strPhaseStarted
-        Exit Function
-    End If
-
-    ' Close the build Access instance
-    QuitAccessInstance objNewAccess
-    WScript.Sleep 2000
-
-    ' --- INSTALL PHASE ---
-    ' Wait for lock files from the build to clear
-    For intCnt = 1 To 10
-        If Not objFSO.FileExists(strLockFile) Then Exit For
-        WScript.Sleep 1000
-    Next
-    If objFSO.FileExists(strLockFile) Then
-        FailRebuild Nothing, False, strStatusFile, blnUnattended, "install-failed", _
-            "The build Access instance did not release the rebuilt database before installation:" & _
-            vbCrLf & strRepoAddinPath, strNewLog, strPhaseStarted
-        Exit Function
-    End If
-
-    strInstalledFile = FindInstalledAddInFile(objFSO)
-    dtBefore = #1/1/2000#
-    If Len(strInstalledFile) > 0 Then
-        If objFSO.FileExists(strInstalledFile) Then
-            dtBefore = objFSO.GetFile(strInstalledFile).DateLastModified
-        End If
-    End If
-
-    WriteRebuildStatusFile strStatusFile, "installing", "", strNewLog, strPhaseStarted
-
-    If blnUnattended Then
-        ' Keep the installer's own terminal status separate. It records "complete"
-        ' immediately before DoCmd.Quit; publishing that to the rebuild status lets
-        ' the MCP watcher return while the installer Access process is still open.
-        strInstallStatusFile = ""
-        If Len(strStatusFile) > 0 Then
-            strInstallStatusFile = strStatusFile & ".install"
-            On Error Resume Next
-            If objFSO.FileExists(strInstallStatusFile) Then objFSO.DeleteFile strInstallStatusFile
-            On Error GoTo 0
-        End If
-        If Len(strInstallStatusFile) > 0 Then
-            strCmd = """" & strMSAccessPath & """ """ & strRepoAddinPath & _
-                """ /cmd ""INSTALL SILENT " & strInstallStatusFile & """"
-        Else
-            strCmd = """" & strMSAccessPath & """ """ & strRepoAddinPath & """ /cmd ""INSTALL SILENT"""
-        End If
-        WshShell.Run strCmd, 7, True
-        On Error Resume Next
-        If Len(strInstallStatusFile) > 0 Then
-            If objFSO.FileExists(strInstallStatusFile) Then objFSO.DeleteFile strInstallStatusFile
-        End If
-        On Error GoTo 0
-    Else
-        ' Launch Access with /cmd INSTALL (blocks until user clicks OK on success dialog)
-        strCmd = """" & strMSAccessPath & """ """ & strRepoAddinPath & """ /cmd INSTALL"
-        WshShell.Run strCmd, 1, True
-    End If
-
-    strInstalledFile = FindInstalledAddInFile(objFSO)
-    If Len(strInstalledFile) = 0 Then
-        FailRebuild Nothing, False, strStatusFile, blnUnattended, "install-failed", _
-            "Install finished but the installed add-in file was not found.", strNewLog, strPhaseStarted
-        Exit Function
-    End If
-    If objFSO.GetFile(strInstalledFile).DateLastModified <= dtBefore Then
-        FailRebuild Nothing, False, strStatusFile, blnUnattended, "install-failed", _
-            "Install finished but the installed add-in file was not updated:" & vbCrLf & strInstalledFile, _
-            strNewLog, strPhaseStarted
-        Exit Function
-    End If
-
-    WriteRebuildStatusFile strStatusFile, "complete", "", strNewLog, strPhaseStarted
-
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : WaitForProcessExit
-' Author    : Adam Waller
-' Date      : 8/12/2026
-' Purpose   : Block until a process id is gone, and report whether it went. This is how
-'           : the rebuild knows the launching instance released the files it held,
-'           : without needing a COM reference to it.
-'           : An unanswerable process query returns True rather than stalling the
-'           : rebuild on a question Windows would not answer; the lock-file wait that
-'           : follows is the second line of defense.
-'---------------------------------------------------------------------------------------
-'
-Function WaitForProcessExit(strPid, intTimeoutSeconds)
-
-    Dim objWmi
-    Dim colProcs
-    Dim intCnt
-
-    ' Nothing to wait for
-    If Len(strPid) = 0 Then
-        WaitForProcessExit = True
-        Exit Function
-    End If
-
-    Set objWmi = Nothing
-    On Error Resume Next
-    Set objWmi = GetObject("winmgmts:\\.\root\cimv2")
-    Err.Clear
-    On Error GoTo 0
-    If objWmi Is Nothing Then
-        WaitForProcessExit = True
-        Exit Function
-    End If
-
-    For intCnt = 1 To intTimeoutSeconds
-        Set colProcs = Nothing
-        On Error Resume Next
-        Set colProcs = objWmi.ExecQuery( _
-            "SELECT ProcessId FROM Win32_Process WHERE ProcessId = " & strPid)
-        Err.Clear
-        On Error GoTo 0
-        If colProcs Is Nothing Then
-            WaitForProcessExit = True
-            Exit Function
-        End If
-        If colProcs.Count = 0 Then
-            WaitForProcessExit = True
-            Exit Function
-        End If
-        WScript.Sleep 1000
-    Next
-
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : FailRebuild
-' Author    : Adam Waller
-' Date      : 8/12/2026
-' Purpose   : Record a terminal rebuild failure. Optionally quit the build instance.
-'           : Shows a MsgBox only when attended. Compile-gate callers pass blnQuit=False
-'           : so Access stays open on the rebuilt file.
-'---------------------------------------------------------------------------------------
-'
-Sub FailRebuild(objApp, blnQuit, strStatusFile, blnUnattended, strStatus, strError, strBuildLog, strPhaseStarted)
-    If blnQuit Then QuitAccessInstance objApp
-    WriteRebuildStatusFile strStatusFile, strStatus, strError, strBuildLog, strPhaseStarted
-    If Not blnUnattended Then
-        MsgBox strError, vbCritical, "Rebuild Add-In"
-    End If
-End Sub
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : WriteRebuildStatusFile
-' Author    : Adam Waller
-' Date      : 8/12/2026
-' Purpose   : Hand-rolled JSON writer for the worker script. No-ops when the path is
-'           : empty. UTF-8 via ADODB.Stream so paths round-trip for the agent Read tool.
-'---------------------------------------------------------------------------------------
-'
-Sub WriteRebuildStatusFile(strFile, strStatus, strError, strBuildLog, strPhaseStarted)
-    Dim objFSO
-    Dim strFolder
-    Dim strJson
-    Dim strUpdated
-    Dim stm
-
-    If Len(strFile) = 0 Then Exit Sub
-
-    Set objFSO = CreateObject("Scripting.FileSystemObject")
-    strFolder = objFSO.GetParentFolderName(strFile)
-    If Len(strFolder) > 0 Then
-        If Not objFSO.FolderExists(strFolder) Then
-            On Error Resume Next
-            objFSO.CreateFolder strFolder
-            On Error GoTo 0
-        End If
-    End If
-
-    strUpdated = IsoDateTime(Now)
-    If Len(strPhaseStarted) = 0 Then strPhaseStarted = strUpdated
-
-    strJson = "{" & vbCrLf & _
-        "  ""status"": """ & JsonEscape(strStatus) & """," & vbCrLf & _
-        "  ""error"": """ & JsonEscape(strError) & """," & vbCrLf & _
-        "  ""buildLog"": """ & JsonEscape(strBuildLog) & """," & vbCrLf & _
-        "  ""phaseStarted"": """ & JsonEscape(strPhaseStarted) & """," & vbCrLf & _
-        "  ""updated"": """ & JsonEscape(strUpdated) & """" & vbCrLf & _
-        "}"
-
-    On Error Resume Next
-    Set stm = CreateObject("ADODB.Stream")
-    stm.Type = 2
-    stm.Charset = "utf-8"
-    stm.Open
-    stm.WriteText strJson
-    stm.SaveToFile strFile, 2
-    stm.Close
-    On Error GoTo 0
-End Sub
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : JsonEscape
-' Author    : Adam Waller
-' Date      : 8/12/2026
-' Purpose   : Escape a string for inclusion in a JSON value. Backslash first.
-'---------------------------------------------------------------------------------------
-'
-Function JsonEscape(strValue)
-    Dim strOut
-    strOut = strValue
-    If IsNull(strOut) Then strOut = ""
-    strOut = Replace(strOut, "\", "\\")
-    strOut = Replace(strOut, """", "\""")
-    strOut = Replace(strOut, vbCrLf, "\n")
-    strOut = Replace(strOut, vbCr, "\n")
-    strOut = Replace(strOut, vbLf, "\n")
-    JsonEscape = strOut
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : IsoDateTime
-' Author    : Adam Waller
-' Date      : 8/12/2026
-' Purpose   : yyyy-mm-dd hh:nn:ss for status-file timestamps (VBScript has no Format$).
-'---------------------------------------------------------------------------------------
-'
-Function IsoDateTime(dtValue)
-    IsoDateTime = Year(dtValue) & "-" & Right("0" & Month(dtValue), 2) & "-" & _
-        Right("0" & Day(dtValue), 2) & " " & Right("0" & Hour(dtValue), 2) & ":" & _
-        Right("0" & Minute(dtValue), 2) & ":" & Right("0" & Second(dtValue), 2)
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : FindInstalledAddInFile
-' Author    : Adam Waller
-' Date      : 8/12/2026
-' Purpose   : Return the installed add-in path next to Worker.vbs (.accda or .accde).
-'---------------------------------------------------------------------------------------
-'
-Function FindInstalledAddInFile(objFSO)
-    Dim strFolder
-    Dim strAccda
-    Dim strAccde
-    strFolder = objFSO.GetParentFolderName(WScript.ScriptFullName)
-    strAccda = strFolder & "\Version Control.accda"
-    strAccde = strFolder & "\Version Control.accde"
-    If objFSO.FileExists(strAccda) Then
-        FindInstalledAddInFile = strAccda
-    ElseIf objFSO.FileExists(strAccde) Then
-        FindInstalledAddInFile = strAccde
-    Else
-        FindInstalledAddInFile = ""
-    End If
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : QuitAccessInstance
-' Author    : Adam Waller
-' Date      : 7/31/2026
-' Purpose   : Close an Access instance created by this script and release the reference.
-'           : Quitting can fail when the instance is already gone, and every caller
-'           : treats that the same way, so the error is swallowed here.
-'---------------------------------------------------------------------------------------
-'
-Sub QuitAccessInstance(objApp)
-    On Error Resume Next
-    objApp.Quit
-    On Error GoTo 0
-    Set objApp = Nothing
-End Sub
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : CompileBuiltAddIn
-' Author    : Adam Waller
-' Date      : 7/31/2026
-' Purpose   : Compile the freshly rebuilt add-in in the instance that built it, and
-'           : return whether the project ended up in a compiled state. This is the gate
-'           : that keeps code which does not compile from being installed: the build log
-'           : only reports that source files imported, and the build itself never
-'           : compiles (a project that does not compile still has to be buildable).
-'           :
-'           : The project is saved as well as compiled, so the installed copy ships
-'           : compiled. Both commands are issued from out of process, which is where VBE
-'           : and project-save operations have proven reliable for this add-in (see
-'           : SaveVbaProject above, and modVbeUtility.SaveCurrentVBProject).
-'---------------------------------------------------------------------------------------
-'
-Function CompileBuiltAddIn(objApp)
-
-    Const VBE_CMD_RESET_ID = 228            ' Language-independent VBE Reset
-    Const AC_CMD_COMPILE_AND_SAVE = 126     ' acCmdCompileAndSaveAllModules
-    Const AC_CMD_COMPILE = 125              ' acCmdCompileAllModules
-
-    Dim objProj
-    Dim objCtl
-
-    On Error Resume Next
-
-    ' The build closed and recreated the database, so the project Main activated no
-    ' longer exists. Compiling follows the active project, not the current database,
-    ' so point the VBE at the rebuilt one before issuing the command.
-    Set objProj = CurrentVBProject(objApp)
-    If objProj Is Nothing Then Exit Function
-    Set objApp.VBE.ActiveVBProject = objProj
-
-    ' Clear run-state left behind by RunAfterBuild. Without this the compile can raise
-    ' the modal "this action will reset your project" prompt, and nothing is present to
-    ' dismiss it in a disconnected rebuild. Safe from here: no VBA is running in that
-    ' instance, so the reset cannot end its own caller.
-    Set objCtl = objApp.VBE.CommandBars.FindControl(, VBE_CMD_RESET_ID)
-    If Not objCtl Is Nothing Then objCtl.Execute
-    WScript.Sleep 1000
-
-    ' Compile and save, so the installed copy ships compiled.
-    objApp.DoCmd.RunCommand AC_CMD_COMPILE_AND_SAVE
-    Err.Clear
-
-    ' A save that is refused (2046) must not read as a compile failure, so fall back to
-    ' a plain compile before deciding.
-    If Not objApp.IsCompiled Then
-        objApp.DoCmd.RunCommand AC_CMD_COMPILE
-        Err.Clear
-    End If
-
-    CompileBuiltAddIn = objApp.IsCompiled
-
-    Set objCtl = Nothing
-    Set objProj = Nothing
-
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : SnapshotLogFiles
-' Author    : Adam Waller
-' Date      : 5/8/2026
-' Purpose   : Collect existing log file names matching a prefix into a dictionary.
-'---------------------------------------------------------------------------------------
-'
-Sub SnapshotLogFiles(objFSO, strFolder, strPrefix, dictOut)
-    Dim objFile
-    If Not objFSO.FolderExists(strFolder) Then Exit Sub
-    For Each objFile In objFSO.GetFolder(strFolder).Files
-        If Left(objFile.Name, Len(strPrefix)) = strPrefix Then
-            dictOut.Add objFile.Name, True
-        End If
-    Next
-End Sub
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : FindNewBuildLog
-' Author    : Adam Waller
-' Date      : 5/8/2026
-' Purpose   : Find a build log file that wasn't in the original snapshot.
-'---------------------------------------------------------------------------------------
-'
-Function FindNewBuildLog(objFSO, strFolder, strPrefix, dictExisting)
-    Dim objFile
-    FindNewBuildLog = ""
-    If Not objFSO.FolderExists(strFolder) Then Exit Function
-    For Each objFile In objFSO.GetFolder(strFolder).Files
-        If Left(objFile.Name, Len(strPrefix)) = strPrefix Then
-            If Not dictExisting.Exists(objFile.Name) Then
-                FindNewBuildLog = objFile.Path
-                Exit Function
-            End If
-        End If
-    Next
-End Function
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : ReadTextFile
-' Author    : Adam Waller
-' Date      : 5/8/2026
-' Purpose   : Read entire contents of a text file.
-'---------------------------------------------------------------------------------------
-'
-Function ReadTextFile(objFSO, strPath)
-    Dim objStream
-    ReadTextFile = ""
-    If Not objFSO.FileExists(strPath) Then Exit Function
-    Set objStream = objFSO.OpenTextFile(strPath, 1, False)
-    If Not objStream.AtEndOfStream Then ReadTextFile = objStream.ReadAll
-    objStream.Close
-    Set objStream = Nothing
 End Function

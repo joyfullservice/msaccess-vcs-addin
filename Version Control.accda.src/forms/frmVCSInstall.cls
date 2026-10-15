@@ -71,9 +71,18 @@ Private Sub cmdInstall_Click()
     ' Bail out if we have a problem with the install.
     If strMsg <> vbNullString Then GoTo CleanExit
 
-    ' Run the installer
+    ' Run the installer. With the background worker on, the worker installs -- the same
+    ' routine and progress dialog as Rebuild Add-In -- and closes this Access itself.
+    ' With it off, this Access installs it, as before.
+    If modInstall.InstallRoute(Nz(chkUseWorker, False)) = "worker" Then
+        DoCmd.Hourglass False
+        LeaveInstallErrorTrapping
+        modInstall.InstallThroughWorker chkAddTrustedLocation, chkUseRibbon, chkOpenAfterInstall, _
+            Nz(txtInstallFolder, vbNullString), chkCreateCompiledVersion
+        Exit Sub
+    End If
     modInstall.InstallVCSAddin chkAddTrustedLocation, chkUseRibbon, chkOpenAfterInstall, txtInstallFolder, _
-        chkCreateCompiledVersion, chkUseWorkerScript
+        chkCreateCompiledVersion, chkUseWorker
     DoCmd.Hourglass False
     Exit Sub
 
@@ -157,7 +166,7 @@ Private Sub Form_Load()
         chkOpenAfterInstall = .blnOpenAfterInstall
         chkUseRibbon = .blnUseRibbonAddIn
         chkCreateCompiledVersion = .blnUseCompiledAddIn
-        chkUseWorkerScript = .blnUseWorkerScript
+        chkUseWorker = .blnUseWorker
         With txtInstallFolder
             .Value = GetInstallSettings.strInstallFolder
             .Locked = True ' Only enable this text box if not installed.

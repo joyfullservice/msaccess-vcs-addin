@@ -990,13 +990,31 @@ Private Function DatabaseAccessibleToOtherClients() As Boolean
 
     Dim varResult As Variant
 
-    If Not modInstall.UseWorkerScript Then Exit Function
+    If Not modInstall.UseWorker Then Exit Function
 
     varResult = Worker.IsDatabaseAccessible
     If IsEmpty(varResult) Then
-        Log.Error eelWarning, T("No result from the worker. Assuming the database is not accessible to other clients."), _
-            ModuleName & ".DatabaseAccessibleToOtherClients"
+
+        ' UNKNOWN HAS TWO CAUSES AND THEY READ VERY DIFFERENTLY IN A LOG.
+        '
+        ' A format the out-of-process engine cannot read is a permanent property of this
+        ' database: nothing failed, the check simply is not answerable from outside this
+        ' process, and the reopen below is chosen deliberately. Reporting that as "no
+        ' result from the worker" sent a reader looking for a fault that did not exist --
+        ' which is what error 3956 did for several days.
+        '
+        ' Anything else is a genuine absence: disabled, a failed launch, or a timeout.
+        If Not Worker.CurrentDatabaseFormatIsReadableOutOfProcess Then
+            Log.Error eelWarning, T("Cannot verify external accessibility: {0}. Reopening in shared mode.", _
+                var0:=Worker.CurrentDatabaseFormatDescription), _
+                ModuleName & ".DatabaseAccessibleToOtherClients"
+        Else
+            Log.Error eelWarning, T("No result from the worker. Assuming the database is not accessible to other clients."), _
+                ModuleName & ".DatabaseAccessibleToOtherClients"
+        End If
+
         Exit Function
+
     End If
     DatabaseAccessibleToOtherClients = Worker.AccessibilityFromProbeResult(varResult)
 

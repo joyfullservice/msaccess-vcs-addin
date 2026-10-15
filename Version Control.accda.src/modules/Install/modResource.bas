@@ -19,6 +19,11 @@ Private Const AGENT_DOCS_FOLDER As String = "vcs-agent-docs"
 Private Const AGENT_DOC_PREFIX As String = "Agent Doc "
 Private Const RESOURCE_UPDATES_LOG As String = "ResourceUpdates.log"
 
+' Access refuses an executable's file type in an attachment field, both loading it in
+' and saving it out (HRESULT &H800C000E). Such a file is embedded and extracted under
+' this added suffix, and renamed to its real name once written.
+Private Const STAGED_SUFFIX As String = ".bin"
+
 
 '---------------------------------------------------------------------------------------
 ' Procedure : LoadResources
@@ -30,34 +35,68 @@ Private Const RESOURCE_UPDATES_LOG As String = "ResourceUpdates.log"
 '
 Public Sub VerifyResources()
 
-    Dim varFile As Variant
+    Dim dManifest As Dictionary
+    Dim varKey As Variant
 
-    ' Ribbon XML and COM add-in for the ribbon
-    VerifyResource "Ribbon XML", "\Ribbon\Ribbon.xml"
-    VerifyResource "COM Addin x32", "\Ribbon\Build\MSAccessVCSLib_win32.dll"
-    VerifyResource "COM Addin x64", "\Ribbon\Build\MSAccessVCSLib_win64.dll"
-    VerifyResource "Hook x32", "\Hook\Build\MSAccessVCSHook_win32.dll"
-    VerifyResource "Hook x64", "\Hook\Build\MSAccessVCSHook_win64.dll"
-
-    ' Template .gitignore and .gitattributes files
-    VerifyResource "Default .gitignore", "\.gitignore.default"
-    VerifyResource "Default .gitattributes", "\.gitattributes.default"
-
-    ' AGENTS.md entry file and its reference documents, for AI agent assistance
-    VerifyResource "AGENTS.md", "\Version Control.accda.src\AGENTS.md"
-    For Each varFile In GetAgentDocFiles
-        VerifyResource AGENT_DOC_PREFIX & varFile, _
-            "\Version Control.accda.src\" & AGENT_DOCS_FOLDER & "\" & varFile
-    Next varFile
-
-    ' Web test runner HTML (repo-root packaging asset; embedded at build like
-    ' Ribbon.xml; extracted to a temp folder at runtime — not the install folder).
-    VerifyResource "Test Runner HTML", "\TestRunner\runner.html"
-
-    ' Standalone test-results dashboard (inlined snapshot for file:// viewing).
-    VerifyResource "Test Results HTML", "\TestRunner\results.html"
+    Set dManifest = GetResourceManifest
+    For Each varKey In dManifest.Keys
+        VerifyResource CStr(varKey), CStr(dManifest(varKey))
+    Next varKey
 
 End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : GetResourceManifest
+' Author    : bclothier
+' Date      : 10/1/2026
+' Purpose   : Every embedded resource: key -> source file, relative to the repository
+'           : root. The one list that VerifyResources embeds from, so what ships and
+'           : what the tests check cannot drift apart.
+'---------------------------------------------------------------------------------------
+'
+Public Function GetResourceManifest() As Dictionary
+
+    Dim varFile As Variant
+    Dim varBitness As Variant
+
+    Set GetResourceManifest = New Dictionary
+    With GetResourceManifest
+
+        ' Ribbon XML and COM add-in for the ribbon
+        .Add "Ribbon XML", "\Ribbon\Ribbon.xml"
+        .Add "COM Addin x32", "\Ribbon\Build\MSAccessVCSLib_win32.dll"
+        .Add "COM Addin x64", "\Ribbon\Build\MSAccessVCSLib_win64.dll"
+        .Add "Hook x32", "\Hook\Build\MSAccessVCSHook_win32.dll"
+        .Add "Hook x64", "\Hook\Build\MSAccessVCSHook_win64.dll"
+
+        ' Background worker, one build per Office bitness (see modWorkerBinary)
+        For Each varBitness In Array("32", "64")
+            .Add modWorkerBinary.WorkerResourceKey(CStr(varBitness)), _
+                "\Worker\Build\" & modWorkerBinary.WorkerFileName(CStr(varBitness))
+        Next varBitness
+
+        ' Template .gitignore and .gitattributes files
+        .Add "Default .gitignore", "\.gitignore.default"
+        .Add "Default .gitattributes", "\.gitattributes.default"
+
+        ' AGENTS.md entry file and its reference documents, for AI agent assistance
+        .Add "AGENTS.md", "\Version Control.accda.src\AGENTS.md"
+        For Each varFile In GetAgentDocFiles
+            .Add AGENT_DOC_PREFIX & varFile, _
+                "\Version Control.accda.src\" & AGENT_DOCS_FOLDER & "\" & varFile
+        Next varFile
+
+        ' Web test runner HTML (repo-root packaging asset; embedded at build like
+        ' Ribbon.xml; extracted to a temp folder at runtime — not the install folder).
+        .Add "Test Runner HTML", "\TestRunner\runner.html"
+
+        ' Standalone test-results dashboard (inlined snapshot for file:// viewing).
+        .Add "Test Results HTML", "\TestRunner\results.html"
+
+    End With
+
+End Function
 
 
 '---------------------------------------------------------------------------------------
@@ -81,6 +120,26 @@ Public Function GetResourceHash(strKey As String) As String
     ' Return hash if we found a record
     If Not rst.EOF Then GetResourceHash = GetRstResourceHash(rst)
     rst.Close
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : ResourceMatchesFile
+' Author    : bclothier
+' Date      : 10/1/2026
+' Purpose   : True when the embedded resource is byte for byte the file at strPath.
+'           : A missing file, or a key that was never embedded, is not a match.
+'---------------------------------------------------------------------------------------
+'
+Public Function ResourceMatchesFile(strKey As String, strPath As String) As Boolean
+
+    Dim strHash As String
+
+    If Not FSO.FileExists(strPath) Then Exit Function
+    strHash = GetResourceHash(strKey)
+    If strHash = vbNullString Then Exit Function
+    ResourceMatchesFile = (strHash = GetFileHash(strPath))
 
 End Function
 
@@ -116,6 +175,44 @@ Public Sub ExtractResource(strKey As String, strFolder As String)
             End If
         End With
     End If
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : ExtractResourceTo
+' Author    : bclothier
+' Date      : 10/1/2026
+' Purpose   : Extract a resource to an exact file path, whatever name it was embedded
+'           : under. A file type Access will not save from an attachment (an
+'           : executable) is saved under a neutral name and renamed.
+'---------------------------------------------------------------------------------------
+'
+Public Sub ExtractResourceTo(strKey As String, strPath As String)
+
+    Dim dbs As DAO.Database
+    Dim rst As DAO.Recordset2
+    Dim rstFiles As DAO.Recordset2
+    Dim strSaveAs As String
+
+    Set dbs = CodeDb
+    Set rst = dbs.OpenRecordset( _
+        "select * from tblResources where ResourceName='" & strKey & "'", dbOpenDynaset)
+
+    If Not rst.EOF Then
+        Set rstFiles = rst.Fields("Content").Value
+        If Not rstFiles.EOF Then
+            strSaveAs = strPath
+            If IsBlockedAttachmentType(strPath) Then strSaveAs = strPath & STAGED_SUFFIX
+            If FSO.FileExists(strSaveAs) Then DeleteFile strSaveAs
+            rstFiles.Fields("FileData").SaveToFile strSaveAs
+            If strSaveAs <> strPath Then
+                If FSO.FileExists(strPath) Then DeleteFile strPath
+                FSO.MoveFile strSaveAs, strPath
+            End If
+        End If
+    End If
+    rst.Close
 
 End Sub
 
@@ -274,7 +371,20 @@ End Sub
 '---------------------------------------------------------------------------------------
 '
 Private Sub LoadResource(rst As DAO.Recordset2, strFile As String)
+
     Dim rstFiles As Recordset2
+    Dim strFolder As String
+    Dim strLoad As String
+
+    ' A blocked file type is loaded from a copy carrying a neutral suffix. The content,
+    ' and so the hash VerifyResource compares, is the original's.
+    strLoad = strFile
+    If IsBlockedAttachmentType(strFile) Then
+        strFolder = GetTempFolder("vcs_resource")
+        strLoad = strFolder & PathSep & FSO.GetFileName(strFile) & STAGED_SUFFIX
+        FSO.CopyFile strFile, strLoad
+    End If
+
     Set rstFiles = rst.Fields("Content").Value
     With rstFiles
         If .EOF Then
@@ -282,10 +392,30 @@ Private Sub LoadResource(rst As DAO.Recordset2, strFile As String)
         Else
             .Edit
         End If
-        .Fields("FileData").LoadFromFile strFile
+        .Fields("FileData").LoadFromFile strLoad
         .Update
     End With
+
+    If Len(strFolder) > 0 Then FSO.DeleteFolder strFolder, True
+
 End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : IsBlockedAttachmentType
+' Author    : bclothier
+' Date      : 10/1/2026
+' Purpose   : True for a file type Access will not load into, or save from, an
+'           : attachment field (it fails with &H800C000E). Only the types this add-in
+'           : ships are listed -- the worker executable and the scratch companion
+'           : library; Access blocks others too.
+'---------------------------------------------------------------------------------------
+'
+Private Function IsBlockedAttachmentType(strPath As String) As Boolean
+    Select Case LCase$(FSO.GetExtensionName(strPath))
+        Case "exe", "accda": IsBlockedAttachmentType = True
+    End Select
+End Function
 
 
 '---------------------------------------------------------------------------------------
