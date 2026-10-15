@@ -1,0 +1,368 @@
+Public Module TestRecorderTests
+
+    ' ===========================================================================
+    ' The recorder that reports every other suite, and the filter and identity
+    ' helpers that go with it.
+    '
+    ' THIS SUITE DOES NOT USE THE RECORDER TO REPORT ITSELF. A harness asked to
+    ' judge its own output would agree with whatever it produced, including a
+    ' wrong answer. So this suite keeps the old independent counters below, and
+    ' every recorder it examines is a fresh instance created here -- never the
+    ' one reporting the run.
+    '
+    ' HOW THE EXPECTATIONS ARE WRITTEN. Keys, statuses and field names are spelled
+    ' out longhand, because they are a contract with the add-in's test runner,
+    ' which reads them without sharing any code with this package. A test that
+    ' built its expectation from the recorder's own constants would pass whatever
+    ' those constants became.
+    ' ===========================================================================
+
+    Private Const PROGID_FILESYSTEM As String = "Scripting.FileSystemObject"
+
+    Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+    Private Declare PtrSafe Function GetTickCount64 Lib "kernel32" () As LongLong
+
+    ' The whole text of a file, or "" when there is none. Plain text only.
+    Private Function ReadText(ByVal path As String) As String
+        On Error GoTo Failed
+        Dim oFso As Object
+        Set oFso = CreateObject(PROGID_FILESYSTEM)
+        If Not oFso.FileExists(path) Then Return ""
+        Return oFso.OpenTextFile(path, 1).ReadAll()
+    Failed:
+        Return ""
+    End Function
+
+    Private Sub DeleteQuietly(ByVal path As String)
+        On Error Resume Next
+        Dim oFso As Object
+        Set oFso = CreateObject(PROGID_FILESYSTEM)
+        If oFso.FileExists(path) Then oFso.DeleteFile path, True
+        Err.Clear
+    End Sub
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    ' The entry for one test, as raw JSON, or "" when the run has no such test.
+    Private Function EntryOf(ByVal runJson As String, ByVal key As String) As String
+        Return JsonHelpers.ParseRawValue(JsonHelpers.ParseRawValue(runJson, "tests"), key)
+    End Function
+
+    Private Function CountOf(ByVal haystack As String, ByVal needle As String) As Long
+        Dim n As Long = 0
+        Dim p As Long = InStr(1, haystack, needle, vbBinaryCompare)
+        Do While p > 0
+            n = n + 1
+            p = InStr(p + Len(needle), haystack, needle, vbBinaryCompare)
+        Loop
+        Return n
+    End Function
+
+    Private Function Quoted(ByVal s As String) As String
+        Return Chr(34) & s & Chr(34)
+    End Function
+
+    Public Function RunAll() As String
+        Reset()
+
+        Const PATH_WORKER As String = "C:\Build\MSAccessVCSWorker_win64.exe"
+
+        ' == a passing check is reported, by name, in the runner's own shape ====
+        '
+        ' The whole reason the recorder exists: before it, this is exactly the
+        ' information that was thrown away.
+        Dim r1 As New TestRecorder
+        r1.Init "Worker"
+        r1.BeginSuite "DialogPolicyTests", True
+        r1.Record "Alpha", True, ""
+        r1.EndSuite
+        Dim j1 As String = r1.ToJson(PATH_WORKER)
+        Dim e1 As String = EntryOf(j1, "Worker_DialogPolicyTests.Alpha")
+
+        Check "Named_PassingCheckHasAnEntry", Len(e1) > 0
+        CheckEq "Named_StatusIsPassed", "PASSED", JsonHelpers.ParseString(e1, "status")
+        CheckEq "Named_ModuleNameCarriesBinary", "Worker_DialogPolicyTests", JsonHelpers.ParseString(e1, "moduleName")
+        CheckEq "Named_ProcNameIsTheCheck", "Alpha", JsonHelpers.ParseString(e1, "procName")
+        CheckEq "Named_FolderIsPerBinary", "Tests.Worker", JsonHelpers.ParseString(e1, "folder")
+        CheckEq "Named_SourceTypeIsExternal", "external", JsonHelpers.ParseString(e1, "sourceType")
+        ' Read raw: ParseLong returns 0 for a MISSING field, which would let an
+        ' absent "line" pass as the expected 0.
+        CheckEq "Named_LineIsZero", "0", JsonHelpers.ParseRawValue(e1, "line")
+        Check "Named_HasDuration", Len(JsonHelpers.ParseRawValue(e1, "durationMs")) > 0
+        Check "Named_HasLastRunAt", Len(JsonHelpers.ParseString(e1, "lastRunAt")) > 0
+        CheckEq "Named_OneAssertion", "1", CStr(CountOf(JsonHelpers.ParseRawValue(e1, "assertions"), Quoted("seq") & ":"))
+
+        Dim tags1 As String = JsonHelpers.ParseRawValue(e1, "tags")
+        Check "Tags_External", InStr(tags1, Quoted("external")) > 0
+        Check "Tags_Binary", InStr(tags1, Quoted("worker")) > 0
+        Check "Tags_SharedWhenShared", InStr(tags1, Quoted("shared")) > 0
+
+        CheckEq "TopLevel_Binary", "Worker", JsonHelpers.ParseString(j1, "binary")
+        CheckEq "TopLevel_Path", PATH_WORKER, JsonHelpers.ParseString(j1, "path")
+
+        ' A suite that is not from the shared package is not tagged as one. Its
+        ' positive companion is the folder: an empty result would pass the tag
+        ' check on its own.
+        Dim r2 As New TestRecorder
+        r2.Init "Library"
+        r2.BeginSuite "JobWaitTests", False
+        r2.Record "Alpha", True, ""
+        r2.EndSuite
+        Dim e2 As String = EntryOf(r2.ToJson("C:\Build\MSAccessVCSLib_win64.dll"), "Library_JobWaitTests.Alpha")
+        CheckEq "Tags_LibraryFolder", "Tests.Library", JsonHelpers.ParseString(e2, "folder")
+        Check "Tags_NotSharedWhenNot", InStr(JsonHelpers.ParseRawValue(e2, "tags"), Quoted("shared")) = 0
+
+        ' == a repeated name is ONE test with several assertions ===============
+        '
+        ' A helper run in a loop records the same name each time. That must not
+        ' produce duplicate keys, and it must not let a later pass hide an
+        ' earlier failure.
+        Dim r3 As New TestRecorder
+        r3.Init "Worker"
+        r3.BeginSuite "ErrorBoundaryTests", False
+        r3.Record "Beta", True, ""
+        r3.Record "Beta", False, "second went wrong"
+        r3.Record "Beta", True, ""
+        r3.Record "Gamma", True, ""
+        r3.EndSuite
+        Dim j3 As String = r3.ToJson(PATH_WORKER)
+        Dim e3 As String = EntryOf(j3, "Worker_ErrorBoundaryTests.Beta")
+
+        CheckEq "Repeat_OneKey", "1", CStr(CountOf(j3, Quoted("Worker_ErrorBoundaryTests.Beta") & ":"))
+        CheckEq "Repeat_EveryAssertionKept", "3", CStr(CountOf(JsonHelpers.ParseRawValue(e3, "assertions"), Quoted("seq") & ":"))
+        CheckEq "Repeat_FailedIfAnyFailed", "FAILED", JsonHelpers.ParseString(e3, "status")
+        Check "Repeat_MessageIsTheFailure", InStr(JsonHelpers.ParseString(e3, "errorMessage"), "second went wrong") > 0
+        CheckEq "Repeat_NeighbourUnaffected", "PASSED", JsonHelpers.ParseString(EntryOf(j3, "Worker_ErrorBoundaryTests.Gamma"), "status")
+
+        ' == the same check name in two suites gives two tests =================
+        '
+        ' NoDialogCreated appears in ten suites. Keyed by check name alone, the
+        ' last suite's result would overwrite every earlier one.
+        Dim r4 As New TestRecorder
+        r4.Init "Worker"
+        r4.BeginSuite "DialogPolicyTests", True
+        r4.Record "NoDialogCreated", True, ""
+        r4.EndSuite
+        r4.BeginSuite "VbeModeTests", True
+        r4.Record "NoDialogCreated", False, "a dialog appeared"
+        r4.EndSuite
+        Dim j4 As String = r4.ToJson(PATH_WORKER)
+        CheckEq "AcrossSuites_FirstKeepsItsResult", "PASSED", JsonHelpers.ParseString(EntryOf(j4, "Worker_DialogPolicyTests.NoDialogCreated"), "status")
+        CheckEq "AcrossSuites_SecondKeepsItsResult", "FAILED", JsonHelpers.ParseString(EntryOf(j4, "Worker_VbeModeTests.NoDialogCreated"), "status")
+
+        ' == a hostile failure message survives intact ========================
+        '
+        ' The runners this replaces found the end of the failures array by
+        ' counting brackets, ignoring quoting, so an unbalanced bracket inside a
+        ' message corrupted the merge. The message must come back exactly, and
+        ' the totals after it must still parse.
+        Dim hostile As String = "unbalanced ] and [ and " & Chr(34) & "quoted" & Chr(34) & " and back\slash"
+        Dim r5 As New TestRecorder
+        r5.Init "Worker"
+        r5.BeginSuite "ContractTests", True
+        r5.Record "Tricky", False, hostile
+        r5.EndSuite
+        Dim j5 As String = r5.ToJson(PATH_WORKER)
+        Dim e5 As String = EntryOf(j5, "Worker_ContractTests.Tricky")
+        CheckEq "RoundTrip_ErrorMessage", hostile, JsonHelpers.ParseString(e5, "errorMessage")
+        CheckEq "RoundTrip_AssertionContext", hostile, JsonHelpers.ParseString(JsonHelpers.ParseRawValue(e5, "assertions"), "context")
+        CheckEq "RoundTrip_TotalsStillParse", "1", CStr(JsonHelpers.ParseLong(j5, "tests_run"))
+
+        ' == a suite that raises is recorded, and the run goes on ==============
+        Dim r6 As New TestRecorder
+        r6.Init "Worker"
+        r6.BeginSuite "UninstallJobTests", False
+        r6.Record "Before", True, ""
+        r6.SuiteRaised 5, "Invalid procedure call or argument"
+        r6.EndSuite
+        r6.BeginSuite "StartedMarkerTests", False
+        r6.Record "After", True, ""
+        r6.EndSuite
+        Dim j6 As String = r6.ToJson(PATH_WORKER)
+        Dim e6 As String = EntryOf(j6, "Worker_UninstallJobTests.RunAll")
+        CheckEq "Raised_IsErrored", "ERRORED", JsonHelpers.ParseString(e6, "status")
+        Check "Raised_MessageNamesTheError", InStr(JsonHelpers.ParseString(e6, "errorMessage"), "Invalid procedure call") > 0
+        CheckEq "Raised_EarlierCheckKept", "PASSED", JsonHelpers.ParseString(EntryOf(j6, "Worker_UninstallJobTests.Before"), "status")
+        CheckEq "Raised_LaterSuiteStillReported", "PASSED", JsonHelpers.ParseString(EntryOf(j6, "Worker_StartedMarkerTests.After"), "status")
+        ' The summary must not read as all-passed when a suite blew up.
+        Check "Raised_SummaryNotAllPassed", JsonHelpers.ParseLong(j6, "tests_passed") < JsonHelpers.ParseLong(j6, "tests_run")
+
+        ' == the summary fields earlier hosts read are still right =============
+        Dim r7 As New TestRecorder
+        r7.Init "Worker"
+        r7.BeginSuite "SuiteA", False
+        r7.Record "One", True, ""
+        r7.Record "Two", True, ""
+        r7.EndSuite
+        r7.BeginSuite "SuiteB", False
+        r7.Record "Three", True, ""
+        r7.Record "Four", False, "four failed"
+        r7.EndSuite
+        Dim j7 As String = r7.ToJson(PATH_WORKER)
+        CheckEq "Summary_TestsRunCountsAssertions", "4", CStr(JsonHelpers.ParseLong(j7, "tests_run"))
+        CheckEq "Summary_TestsPassed", "3", CStr(JsonHelpers.ParseLong(j7, "tests_passed"))
+        CheckEq "Summary_Suites", "2", CStr(JsonHelpers.ParseLong(j7, "suites"))
+        ' The failure strings gain the one thing they always lacked: which suite.
+        Check "Summary_FailureNamesItsModule", InStr(JsonHelpers.ParseRawValue(j7, "failures"), "Worker_SuiteB.Four") > 0
+        Check "Summary_SuiteResultsNamed", InStr(JsonHelpers.ParseRawValue(j7, "suite_results"), Quoted("Worker_SuiteB")) > 0
+
+        ' == a run-level error is reported as an error =========================
+        Dim r8 As New TestRecorder
+        r8.Init "Worker"
+        r8.SetError "unknown suite: Zed"
+        Dim j8 As String = r8.ToJson(PATH_WORKER)
+        CheckEq "Error_TopLevelField", "unknown suite: Zed", JsonHelpers.ParseString(j8, "error")
+        CheckEq "Error_NothingCountedAsRun", "0", JsonHelpers.ParseRawValue(j8, "tests_run")
+
+        ' == SuiteFilter =========================================================
+        Check "Filter_EmptySelectsAll", SuiteFilter.Selects("", "DialogPolicyTests")
+        Check "Filter_NamedIsSelected", SuiteFilter.Selects("VbeModeTests,DialogPolicyTests", "DialogPolicyTests")
+        Check "Filter_UnnamedIsNot", Not SuiteFilter.Selects("VbeModeTests,ContractTests", "DialogPolicyTests")
+        Check "Filter_IgnoresCase", SuiteFilter.Selects("dialogpolicytests", "DialogPolicyTests")
+        Check "Filter_IgnoresSpaces", SuiteFilter.Selects("  VbeModeTests ,  DialogPolicyTests  ", "DialogPolicyTests")
+        ' A name must match whole: a prefix would let "Dialog" run a suite nobody named.
+        Check "Filter_NoPrefixMatch", Not SuiteFilter.Selects("Dialog", "DialogPolicyTests")
+
+        Const KNOWN As String = "DialogPolicyTests,VbeModeTests,ContractTests"
+        CheckEq "Filter_UnknownIsReported", "Zed", SuiteFilter.UnknownNames("DialogPolicyTests,Zed", KNOWN)
+        CheckEq "Filter_EveryUnknownIsReported", "Zed,Yak", SuiteFilter.UnknownNames("Zed,VbeModeTests,Yak", KNOWN)
+        CheckEq "Filter_AllKnownReportsNone", "", SuiteFilter.UnknownNames("VbeModeTests, contracttests", KNOWN)
+        CheckEq "Filter_EmptyReportsNone", "", SuiteFilter.UnknownNames("", KNOWN)
+
+        ' == ModuleIdentity ======================================================
+        Dim own As String = ModuleIdentity.OwnModulePath()
+        Check "Identity_NotEmpty", Len(own) > 0
+        Dim fileThere As Boolean = False
+        If Len(own) > 0 Then
+            Dim oFso As Object
+            Set oFso = CreateObject(PROGID_FILESYSTEM)
+            fileThere = oFso.FileExists(own)
+        End If
+        Check "Identity_FileExists", fileThere
+        Dim ext As String = LCase$(Right$(own, 4))
+        Check "Identity_IsExeOrDll", (ext = ".exe" Or ext = ".dll")
+
+        ' == the heartbeat ======================================================
+        '
+        ' A waiter in another process judges "stuck" by the silence since the
+        ' last beat, so the beat must appear at a suite's START (before any check
+        ' can take long), name what is running, and advance as suites finish.
+        ' The file is plain JSON in the temp folder; it is not an Access database.
+        Dim beatPath As String = Environ$("TEMP") & "\MSAccessVCSBeat_" & CStr(GetTickCount64()) & ".json"
+        Dim quietPath As String = beatPath & ".never"
+        DeleteQuietly beatPath
+
+        Dim hb As New TestRecorder
+        hb.Init "Worker"
+        hb.SetHeartbeat beatPath, 2
+        hb.BeginSuite "SuiteA", False
+        Dim beat1 As String = ReadText(beatPath)
+        Check "Heartbeat_WrittenAtSuiteStart", Len(beat1) > 0
+        CheckEq "Heartbeat_NamesTheSuite", "Worker_SuiteA", JsonHelpers.ParseString(beat1, "suite")
+        CheckEq "Heartbeat_PhaseIsSuite", "suite", JsonHelpers.ParseString(beat1, "phase")
+        CheckEq "Heartbeat_SuitesTotal", "2", JsonHelpers.ParseRawValue(beat1, "suites_total")
+        CheckEq "Heartbeat_SuitesDone", "0", JsonHelpers.ParseRawValue(beat1, "suites_done")
+        Check "Heartbeat_HasTick", Len(JsonHelpers.ParseRawValue(beat1, "tick")) > 0
+        CheckEq "Heartbeat_CarriesThisProcess", CStr(GetCurrentProcessId()), JsonHelpers.ParseRawValue(beat1, "pid")
+
+        hb.Record "One", True, ""
+        hb.EndSuite
+        hb.BeginSuite "SuiteB", False
+        Dim beat2 As String = ReadText(beatPath)
+        CheckEq "Heartbeat_AdvancesToNextSuite", "Worker_SuiteB", JsonHelpers.ParseString(beat2, "suite")
+        CheckEq "Heartbeat_CountsFinishedSuites", "1", JsonHelpers.ParseRawValue(beat2, "suites_done")
+
+        hb.ToJson "C:\Build\MSAccessVCSWorker_win64.exe"
+        CheckEq "Heartbeat_FinalBeatSaysDone", "done", JsonHelpers.ParseString(ReadText(beatPath), "phase")
+
+        ' Without a path, nothing is written. Paired with the checks above, since
+        ' an absent file alone is also what a broken writer would leave.
+        Dim quiet As New TestRecorder
+        quiet.Init "Worker"
+        quiet.BeginSuite "SuiteA", False
+        quiet.ToJson ""
+        Dim quietThere As Boolean
+        quietThere = (Len(ReadText(quietPath)) > 0)
+        Check "Heartbeat_NoneWithoutAPath", Not quietThere
+        DeleteQuietly beatPath
+
+        ' == nesting ============================================================
+        '
+        ' A run started inside another -- the worker's run_tests job, exercised
+        ' by a suite -- must take the recorder and then give the outer one back.
+        ' No Check may be called while the inner recorder is attached: this
+        ' suite's own checks also forward to TestLog, and would land in it.
+        Dim inner As New TestRecorder
+        inner.Init "Worker"
+        inner.BeginSuite "Nested", False
+        Dim outer As TestRecorder
+        Set outer = TestLog.Attach(inner)
+        TestLog.Named "Inside"
+        TestLog.Pass()
+        TestLog.Restore outer
+        Check "Nest_OuterRecorderWasHandedBack", Not outer Is Nothing
+        Check "Nest_InnerReceivedTheCheck", InStr(inner.ToJson(""), Quoted("Worker_Nested.Inside")) > 0
+
+        ' == nothing here may create a window ====================================
+        Check "NoDialogCreated", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+
+        ' == the negative control ================================================
+        '
+        ' A harness that cannot fail proves nothing, and every host that runs
+        ' these suites -- a script, the add-in's runner, a second Access
+        ' instance -- needs a way to show that a failure reaches it by name.
+        ' Setting this environment variable in the host adds ONE check that
+        ' always fails. It is absent from every normal run, so it can never be
+        ' the reason a real run is red; a host that sets it and still reports
+        ' green is the thing being caught.
+        If Len(Environ$("MSACCESSVCS_TEST_NEGATIVE_CONTROL")) > 0 Then
+            Check "NegativeControl_DeliberateFailure", False
+        End If
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

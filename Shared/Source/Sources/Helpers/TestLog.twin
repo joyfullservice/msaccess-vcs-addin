@@ -1,0 +1,91 @@
+Public Module TestLog
+
+    ' ===========================================================================
+    ' The bridge between the suites' own assertion helpers and the TestRecorder
+    ' reporting the run.
+    '
+    ' Every suite keeps its private Check / CheckEq helpers and its own counters,
+    ' unchanged, and each helper additionally tells this module what it just
+    ' decided: Named first, with the check's name, then Pass or Fail. That keeps
+    ' the change to each suite to a line per helper, and leaves the counters as
+    ' an independent tally the recorder's totals can be compared against.
+    '
+    ' With no recorder attached, everything here does nothing, so a suite can
+    ' still be run on its own exactly as before.
+    ' ===========================================================================
+
+    Private m_recorder As TestRecorder
+    Private m_pending  As String
+
+    ' Routes every following Pass / Fail to this recorder, and returns the one it
+    ' replaces. A test run can start INSIDE another -- the worker's run_tests job
+    ' is itself exercised by a suite -- so whoever attaches must hand the previous
+    ' recorder back with Restore; otherwise the rest of the outer run would report
+    ' into the inner one and vanish from its totals.
+    Public Function Attach(ByVal recorder As TestRecorder) As TestRecorder
+        Set Attach = m_recorder
+        Set m_recorder = recorder
+        m_pending = ""
+    End Function
+
+    ' Puts back the recorder Attach returned (Nothing included).
+    Public Sub Restore(ByVal previous As TestRecorder)
+        Set m_recorder = previous
+        m_pending = ""
+    End Sub
+
+    Public Sub Detach()
+        Set m_recorder = Nothing
+        m_pending = ""
+    End Sub
+
+    ' The name the next Pass or Fail is recorded under.
+    Public Sub Named(ByVal checkName As String)
+        m_pending = checkName
+    End Sub
+
+    Public Sub Pass()
+        If m_recorder Is Nothing Then Exit Sub
+        m_recorder.Record(TakeName("UnnamedCheck"), True, "")
+    End Sub
+
+    ' A failure with no Named before it came from a suite calling Fail
+    ' directly. Its message names the check when it starts "<Name>: "; when it
+    ' does not, it is a suite's own error handler reporting that RunAll raised,
+    ' and it is recorded as that -- the suite errored, it did not fail a check.
+    Public Sub Fail(ByVal msg As String)
+        If m_recorder Is Nothing Then Exit Sub
+        If Len(m_pending) > 0 Then
+            m_recorder.Record(TakeName(""), False, msg)
+            Exit Sub
+        End If
+        Dim leading As String = LeadingName(msg)
+        If Len(leading) > 0 Then
+            m_recorder.Record(leading, False, msg)
+        Else
+            m_recorder.SuiteRaised(0, msg)
+        End If
+    End Sub
+
+    Private Function TakeName(ByVal fallback As String) As String
+        Dim n As String = m_pending
+        m_pending = ""
+        If Len(n) = 0 Then n = fallback
+        Return n
+    End Function
+
+    ' The identifier before the first ": ", or "" when there is none -- letters,
+    ' digits and underscores only, so a sentence is never mistaken for a name.
+    Private Function LeadingName(ByVal msg As String) As String
+        Dim p As Long = InStr(1, msg, ": ", vbBinaryCompare)
+        If p <= 1 Then Return ""
+        Dim candidate As String = Left$(msg, p - 1)
+        Dim i As Long
+        For i = 1 To Len(candidate)
+            Dim c As String = Mid$(candidate, i, 1)
+            If Not (c Like "[A-Za-z0-9_]") Then Return ""
+        Next
+        Return candidate
+    End Function
+
+End Module

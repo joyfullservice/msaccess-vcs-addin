@@ -1,0 +1,262 @@
+Module VbeModeTests
+
+    ' ===========================================================================
+    ' Break-mode detection and clearing.
+    '
+    ' WHAT THIS SUITE CAN AND CANNOT REACH. Reading VBProject.Mode and executing
+    ' the VBE Reset both require a live Access instance, so those paths are
+    ' exercised by the out-of-process harness against a real session, not here.
+    ' What IS testable without Access is everything that decides what to do with
+    ' the answer, plus the guarantee that a missing instance returns a reason
+    ' instead of raising -- and that guarantee matters more than it looks, since
+    ' every one of these calls runs at a moment when something is already wrong
+    ' with the session.
+    '
+    ' The Nothing cases below are therefore not filler. They are the only way to
+    ' drive the failure branches without an Access instance, and they assert the
+    ' shape a caller depends on: False plus a populated reason, never a raise and
+    ' never a bare False that looks like "not in break mode".
+    ' ===========================================================================
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEqLong(ByVal testName As String, ByVal expected As Long, ByVal actual As Long)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & CStr(expected) & "] actual=[" & CStr(actual) & "]")
+        End If
+    End Sub
+
+    Public Function RunAll() As String
+        Reset()
+
+        ' ===================================================================
+        ' WHICH MODES DEMAND ACTION
+        '
+        ' Break is the only mode that blocks a later write. Asserting Run and
+        ' Design explicitly matters because the tempting shorthand -- "anything
+        ' that is not Design needs recovery" -- would fire on every healthy
+        ' running project.
+        ' ===================================================================
+        Check "Break_NeedsRecovery", VbeMode.ModeNeedsRecovery(VbeMode.MODE_BREAK)
+        Check "Run_DoesNotNeedRecovery", Not VbeMode.ModeNeedsRecovery(VbeMode.MODE_RUN)
+        Check "Design_DoesNotNeedRecovery", Not VbeMode.ModeNeedsRecovery(VbeMode.MODE_DESIGN)
+
+        ' The named constants must match the values the VBE actually reports.
+        ' Written longhand so that a later edit to the constants fails here
+        ' rather than silently changing what every caller believes.
+        CheckEqLong "ModeRun_IsZero", 0, VbeMode.MODE_RUN
+        CheckEqLong "ModeBreak_IsOne", 1, VbeMode.MODE_BREAK
+        CheckEqLong "ModeDesign_IsTwo", 2, VbeMode.MODE_DESIGN
+
+        ' ===================================================================
+        ' A FAILED READ IS NOT "NOT IN BREAK MODE"
+        '
+        ' This is the distinction the Boolean return exists to preserve. A
+        ' caller that collapses a failed probe into mode 0 concludes the
+        ' session is healthy at exactly the moment it cannot tell.
+        ' ===================================================================
+        Dim lngMode   As Long
+        Dim strReason As String
+
+        Check "NoInstance_ReadFails", _
+            Not VbeMode.TryReadMode(Nothing, lngMode, strReason)
+        Check "NoInstance_ReadGivesReason", Len(strReason) > 0
+        Check "NoInstance_ModeIsNotMistakableForRun", lngMode <> VbeMode.MODE_RUN
+
+        ' ===================================================================
+        ' CLEARING REPORTS THE ATTEMPT, AND FAILS AS DATA
+        '
+        ' Every one of these calls happens while the session is already in
+        ' trouble. A raise here would replace a recoverable condition with an
+        ' unrecoverable one, which is the failure this whole component exists
+        ' to remove.
+        ' ===================================================================
+        Dim strClearReason As String
+        Check "NoInstance_ClearFails", _
+            Not VbeMode.TryClearBreakMode(Nothing, strClearReason)
+        Check "NoInstance_ClearGivesReason", Len(strClearReason) > 0
+
+        ' ===================================================================
+        ' THE CAPTION IS DIAGNOSTIC PAYLOAD AND MUST NEVER BREAK A REPORT
+        '
+        ' It returns "" rather than failing, because a report that could not be
+        ' produced on account of its least important field would be a poor
+        ' trade. This is also the assertion that it is not on any decision
+        ' path: nothing consults it, so nothing can be broken by it.
+        ' ===================================================================
+        Check "NoInstance_CaptionIsEmptyNotAnError", _
+            VbeMode.CaptionForDiagnostics(Nothing) = ""
+
+        ' ===================================================================
+        ' WHICH PATH NEEDS A RESET IS TABLE DATA, NOT A PROBE
+        '
+        ' Re-asserted here, from the consumer's side, because the Reset is
+        ' destructive: it discards the project's module-level state. The
+        ' compile path needs it; the runtime path reaches Design on its own and
+        ' issuing one anyway would throw away the user's data for nothing.
+        ' ===================================================================
+        Check "CompilePath_NeedsReset", _
+            DialogPolicy.RequiresBreakModeClear(DialogPolicy.KIND_COMPILE_ERROR)
+        Check "RuntimePath_NeedsNoReset", _
+            Not DialogPolicy.RequiresBreakModeClear(DialogPolicy.KIND_RUNTIME_ERROR)
+        Check "UnrecognisedPath_NeedsNoReset", _
+            Not DialogPolicy.RequiresBreakModeClear(DialogPolicy.KIND_UNRECOGNISED)
+
+        ' ===================================================================
+        ' THE TWO DETECTORS COVER DISJOINT BLIND SPOTS AND MUST NOT VOTE
+        '
+        ' A Stop or breakpoint breaks with NO dialog, so the dialog detector
+        ' sees a healthy session. While blocked on a dialog, Mode still reads
+        ' Run, so the mode detector sees a healthy session. Combining them with
+        ' agreement would report healthy in exactly the two situations this
+        ' component exists to catch -- so the combination is OR.
+        '
+        ' Driven through the seam fakes (FakeModeObserver, FakeDialogDetector),
+        ' which is what lets both blind spots be reproduced with no Access and
+        ' no dialog in existence.
+        ' ===================================================================
+        Dim breakNoDialog As FakeModeObserver
+        Set breakNoDialog = New FakeModeObserver
+        breakNoDialog.Init(VbeMode.MODE_BREAK, "… - [break]")
+
+        Dim quietDetector As FakeDialogDetector
+        Set quietDetector = New FakeDialogDetector
+        quietDetector.Init(False, "", "[]", "[]")
+
+        Dim strNoDialog As String
+        strNoDialog = quietDetector.FindDialog(4242)
+        Dim strBrokeMode As String
+        strBrokeMode = breakNoDialog.CurrentMode(Nothing)
+
+        Check "StopCase_DialogDetectorSeesNothing", _
+            Not JsonHelpers.ParseBool(strNoDialog, "dialog_found")
+        CheckEqLong "StopCase_ModeDetectorSeesBreak", _
+            VbeMode.MODE_BREAK, JsonHelpers.ParseLong(strBrokeMode, "mode")
+        Check "StopCase_CombinedByOr_IsDetected", _
+            (JsonHelpers.ParseBool(strNoDialog, "dialog_found") _
+             Or VbeMode.ModeNeedsRecovery(JsonHelpers.ParseLong(strBrokeMode, "mode")))
+
+        ' The mirror case: a dialog is up and the mode still reads Run.
+        Dim runningMode As FakeModeObserver
+        Set runningMode = New FakeModeObserver
+        runningMode.Init(VbeMode.MODE_RUN, "… - [running]")
+
+        Dim busyDetector As FakeDialogDetector
+        Set busyDetector = New FakeDialogDetector
+        busyDetector.Init(True, "77001", "[2,9,20,65535]", "[""OK"",""Help"",""x"",""Compile error""]")
+
+        Dim strDialogUp As String
+        strDialogUp = busyDetector.FindDialog(4242)
+        Dim strRunning As String
+        strRunning = runningMode.CurrentMode(Nothing)
+
+        Check "DialogCase_ModeDetectorSeesNothing", _
+            Not VbeMode.ModeNeedsRecovery(JsonHelpers.ParseLong(strRunning, "mode"))
+        Check "DialogCase_DialogDetectorSeesIt", _
+            JsonHelpers.ParseBool(strDialogUp, "dialog_found")
+        Check "DialogCase_CombinedByOr_IsDetected", _
+            (JsonHelpers.ParseBool(strDialogUp, "dialog_found") _
+             Or VbeMode.ModeNeedsRecovery(JsonHelpers.ParseLong(strRunning, "mode")))
+
+        ' And the point of it all: agreement would have missed both. Asserted
+        ' directly rather than left as a comment, because this is the design
+        ' decision most likely to be "simplified" later by someone who reads
+        ' two detectors as redundancy.
+        Check "AgreementWouldMissTheStopCase", _
+            Not (JsonHelpers.ParseBool(strNoDialog, "dialog_found") _
+                 And VbeMode.ModeNeedsRecovery(JsonHelpers.ParseLong(strBrokeMode, "mode")))
+        Check "AgreementWouldMissTheDialogCase", _
+            Not (JsonHelpers.ParseBool(strDialogUp, "dialog_found") _
+                 And VbeMode.ModeNeedsRecovery(JsonHelpers.ParseLong(strRunning, "mode")))
+
+        ' ===================================================================
+        ' CLEAR THEN CONFIRM -- never clear then assume.
+        '
+        ' The double answers Break first and Run afterwards, so a caller that
+        ' assumes instead of re-reading cannot satisfy both assertions.
+        ' ===================================================================
+        Dim transitional As FakeModeObserver
+        Set transitional = New FakeModeObserver
+        transitional.Init(VbeMode.MODE_BREAK, "… - [break]")
+        transitional.SetModeAfterFirstCall(VbeMode.MODE_DESIGN)
+
+        Dim clearer As FakeBreakModeClearer
+        Set clearer = New FakeBreakModeClearer
+        clearer.Init(True)
+
+        Dim strBefore As String
+        strBefore = transitional.CurrentMode(Nothing)
+        CheckEqLong "ClearThenConfirm_BreakObservedFirst", _
+            VbeMode.MODE_BREAK, JsonHelpers.ParseLong(strBefore, "mode")
+
+        Dim strCleared As String
+        strCleared = clearer.Clear(Nothing)
+        Check "ClearThenConfirm_ClearReportedSuccess", _
+            JsonHelpers.ParseBool(strCleared, "success")
+
+        Dim strAfter As String
+        strAfter = transitional.CurrentMode(Nothing)
+        CheckEqLong "ClearThenConfirm_ModeReadBackAfterwards", _
+            VbeMode.MODE_DESIGN, JsonHelpers.ParseLong(strAfter, "mode")
+        CheckEqLong "ClearThenConfirm_ModeObservedTwiceNotAssumed", _
+            2, transitional.CallCount()
+        CheckEqLong "ClearThenConfirm_ResetIssuedExactlyOnce", 1, clearer.ClearCount()
+
+        ' A clear that fails still comes back as data, carrying why.
+        Dim brokenClearer As FakeBreakModeClearer
+        Set brokenClearer = New FakeBreakModeClearer
+        brokenClearer.Init(False)
+        Dim strFailedClear As String
+        strFailedClear = brokenClearer.Clear(Nothing)
+        Check "ClearFailure_IsDataNotARaise", _
+            Not JsonHelpers.ParseBool(strFailedClear, "success")
+        Check "ClearFailure_CarriesAReason", _
+            Len(JsonHelpers.ParseString(strFailedClear, "error_message")) > 0
+
+        ' ===================================================================
+        ' Nothing above may have raised UI.
+        ' ===================================================================
+        Check "NoDialogCreated", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+        Check "DialogProbe_ActuallyEnumerated", WindowProbe.LastEnumerationVisited() > 0
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

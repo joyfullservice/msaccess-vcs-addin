@@ -1,0 +1,339 @@
+Module WindowOpsTests
+
+    ' ===========================================================================
+    ' The three window operations the watchdog is built on: find a dialog
+    ' belonging to a given process, activate one of its controls, and dump every
+    ' window that process owns.
+    '
+    ' HOW THESE ARE TESTED WITHOUT ACCESS, AND WHY THAT IS NOT A COMPROMISE.
+    ' These are pure Win32. A dialog is a dialog whether Access raised it or this
+    ' test did, so the suite creates REAL dialog windows in this process and
+    ' asserts against them. What that proves is exactly what the watchdog needs:
+    ' that enumeration is scoped to the right process, that control IDs and text
+    ' come back, that a wrong ID is reported rather than posted to.
+    '
+    ' A real MessageBox cannot be used, because it is MODAL -- it would block the
+    ' thread that has to make the assertions. Instead the fixture creates a
+    ' non-modal window OF THE SAME CLASS (#32770) with child controls carrying
+    ' known IDs, which is what the code under test actually matches on. The class
+    ' and the control IDs are the entire input; modality is not.
+    '
+    ' THIS SUITE RUNS IN BOTH BINARIES, and for the foreground ladder that is not
+    ' incidental. WindowProbe lives in the shared package, so the worker EXE and
+    ' the Ribbon DLL -- hosted by Microsoft Access -- both compile it. The two are
+    ' not equivalent hosts for this particular code: SetForegroundWindow succeeds
+    ' only under conditions that include "the calling process is the foreground
+    ' process", and a background worker EXE almost never is, while Access
+    ' frequently is. So the same ladder can reach a different rung depending on
+    ' which binary is running it, and running the suite on both sides is how that
+    ' difference becomes visible instead of being assumed away.
+    '
+    ' WHICH RUNG IS THEREFORE NOT ASSERTED -- see the ladder section below for
+    ' what is.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function CreateWindowEx Lib "user32" Alias "CreateWindowExW" _
+        (ByVal dwExStyle As Long, _
+         ByVal lpClassName As LongPtr, _
+         ByVal lpWindowName As LongPtr, _
+         ByVal dwStyle As Long, _
+         ByVal x As Long, ByVal y As Long, _
+         ByVal nWidth As Long, ByVal nHeight As Long, _
+         ByVal hWndParent As LongPtr, _
+         ByVal hMenu As LongPtr, _
+         ByVal hInstance As LongPtr, _
+         ByVal lpParam As LongPtr) As LongPtr
+
+    Private Declare PtrSafe Function DestroyWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
+    Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+    Private Declare PtrSafe Function IsWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
+
+    ' Ordinary overlapped window, not visible. WS_CHILD for the controls so they
+    ' are enumerated by EnumChildWindows the way a real dialog's controls are.
+    Private Const WS_OVERLAPPED As Long = &H0
+    Private Const WS_CHILD      As Long = &H40000000
+
+    ' The control IDs used by the fixtures. Chosen to mirror the real dialogs:
+    ' 2 and 65535 are a plain message box's OK and its message static.
+    Private Const FIXTURE_OK_ID      As Long = 2
+    Private Const FIXTURE_MESSAGE_ID As Long = 65535
+    Private Const FIXTURE_ABSENT_ID  As Long = 1234
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+
+    Private Sub Reset()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    ' String equality, beside the Long one. Reports BOTH values on failure --
+    ' a rung name that came back wrong is only diagnosable if you can see what
+    ' it actually was.
+    Private Sub CheckEqStr(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Private Sub CheckEqLong(ByVal testName As String, ByVal expected As Long, ByVal actual As Long)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & CStr(expected) & "] actual=[" & CStr(actual) & "]")
+        End If
+    End Sub
+
+    ' Builds a non-modal #32770 window with two child controls, mirroring the
+    ' shape of a plain message box. Returns the dialog handle, or 0.
+    Private Function CreateFixtureDialog() As LongPtr
+        On Error GoTo Failed
+
+        Dim strClass As String
+        strClass = "#32770"
+
+        Dim strCaption As String
+        strCaption = "WindowOpsTests fixture"
+
+        Dim hDlg As LongPtr
+        hDlg = CreateWindowEx(0, StrPtr(strClass), StrPtr(strCaption), WS_OVERLAPPED, _
+                              0, 0, 100, 100, 0, 0, 0, 0)
+        If hDlg = 0 Then Return 0
+
+        ' Child controls. The hMenu argument of a child window IS its control id,
+        ' which is what GetDlgCtrlID reads back and what GetDlgItem resolves.
+        Dim strButton As String
+        strButton = "BUTTON"
+        Dim strStatic As String
+        strStatic = "STATIC"
+
+        Dim strOk As String
+        strOk = "OK"
+        Dim strMsg As String
+        strMsg = "fixture message text"
+
+        CreateWindowEx(0, StrPtr(strButton), StrPtr(strOk), WS_CHILD, _
+                       0, 0, 10, 10, hDlg, CLngPtr(FIXTURE_OK_ID), 0, 0)
+        CreateWindowEx(0, StrPtr(strStatic), StrPtr(strMsg), WS_CHILD, _
+                       0, 0, 10, 10, hDlg, CLngPtr(FIXTURE_MESSAGE_ID), 0, 0)
+
+        Return hDlg
+
+    Failed:
+        Return 0
+    End Function
+
+    Public Function RunAll() As String
+        Reset()
+
+        Dim lngOwnPid As Long
+        lngOwnPid = GetCurrentProcessId()
+
+        ' ===================================================================
+        ' FINDING A DIALOG
+        ' ===================================================================
+        Dim hDlg As LongPtr
+        hDlg = CreateFixtureDialog()
+
+        ' If the fixture itself failed there is nothing to test, and saying so
+        ' is better than reporting a string of failures that blame the code
+        ' under test for the harness not working.
+        Check "Fixture_DialogWasCreated", hDlg <> 0
+
+        If hDlg <> 0 Then
+            Dim strFound As String
+            strFound = WindowProbe.FindDialogForProcess(lngOwnPid)
+
+            Check "Find_Succeeded", JsonHelpers.ParseBool(strFound, "success")
+            Check "Find_FoundTheDialog", JsonHelpers.ParseBool(strFound, "dialog_found")
+
+            ' The enumeration must prove it ran. "Nothing found" and "never
+            ' looked" both leave the flag False, and only this tells them apart.
+            Check "Find_ActuallyEnumerated", _
+                JsonHelpers.ParseLong(strFound, "windows_visited") > 0
+
+            Check "Find_ReportedTheControlIds", _
+                InStr(1, JsonHelpers.ParseRawValue(strFound, "control_ids"), "65535") > 0
+            Check "Find_ReportedTheControlText", _
+                InStr(1, JsonHelpers.ParseRawValue(strFound, "control_text"), "fixture message text") > 0
+
+            ' The handle must come back as the one that was created, since every
+            ' later operation addresses the dialog through it.
+            Check "Find_ReportedTheRightHandle", _
+                JsonHelpers.ParseString(strFound, "hwnd") = CStr(hDlg)
+
+            ' ===============================================================
+            ' PID SCOPING -- the property that stops a watchdog dismissing a
+            ' window belonging to a session nobody asked it to touch.
+            ' ===============================================================
+            Dim strOther As String
+            strOther = WindowProbe.FindDialogForProcess(lngOwnPid + 99999)
+            Check "Find_ScopedToProcess_OtherPidFindsNothing", _
+                Not JsonHelpers.ParseBool(strOther, "dialog_found")
+            Check "Find_ScopedToProcess_StillEnumerated", _
+                JsonHelpers.ParseLong(strOther, "windows_visited") > 0
+
+            ' ===============================================================
+            ' ACTIVATION
+            ' ===============================================================
+
+            ' A control that does not exist on this dialog must be REPORTED,
+            ' never posted to. GetDlgItem returns null for it, and posting to
+            ' null fails silently -- the dialog stays up, nothing raises, and
+            ' the caller waits out its whole timeout. That exact failure wedged
+            ' a session twice while the control-ID table was being established.
+            Dim strAbsent As String
+            strAbsent = WindowProbe.ActivateControl(hDlg, FIXTURE_ABSENT_ID, 250)
+            Check "Activate_AbsentControl_NotDelivered", _
+                Not JsonHelpers.ParseBool(strAbsent, "delivered")
+            Check "Activate_AbsentControl_DidNotClose", _
+                Not JsonHelpers.ParseBool(strAbsent, "closed")
+            Check "Activate_AbsentControl_SaysWhy", _
+                Len(JsonHelpers.ParseString(strAbsent, "error_message")) > 0 _
+                Or Len(JsonHelpers.ParseString(strAbsent, "reason")) > 0
+
+            ' A control that DOES exist: the message reaches it. The fixture is
+            ' not a real dialog procedure, so clicking it does not close the
+            ' window -- which is the point of the next two assertions being
+            ' separate. Delivery is an API fact; closure is an observation.
+            Dim strPresent As String
+            strPresent = WindowProbe.ActivateControl(hDlg, FIXTURE_OK_ID, 250)
+            Check "Activate_PresentControl_Delivered", _
+                JsonHelpers.ParseBool(strPresent, "delivered")
+            Check "Activate_DeliveredButNotClosed_IsDistinguishable", _
+                Not JsonHelpers.ParseBool(strPresent, "closed")
+
+            ' A dead handle must fail as data rather than raising.
+            Dim strDead As String
+            strDead = WindowProbe.ActivateControl(0, FIXTURE_OK_ID, 250)
+            Check "Activate_NullDialog_FailsAsData", _
+                Not JsonHelpers.ParseBool(strDead, "delivered")
+
+            ' ===============================================================
+            ' THE DUMP
+            ' ===============================================================
+            Dim strDump As String
+            strDump = WindowProbe.DumpProcessWindows(lngOwnPid)
+
+            Check "Dump_IsNotEmpty", Len(strDump) > 2
+            Check "Dump_IncludesTheDialogClass", InStr(1, strDump, "#32770") > 0
+            Check "Dump_IncludesControlIds", InStr(1, strDump, "65535") > 0
+            Check "Dump_IncludesChildText", InStr(1, strDump, "fixture message text") > 0
+
+            ' Scoped like the finder. A dump of someone else's process is not a
+            ' diagnostic, it is a leak.
+            Dim strOtherDump As String
+            strOtherDump = WindowProbe.DumpProcessWindows(lngOwnPid + 99999)
+            Check "Dump_ScopedToProcess", InStr(1, strOtherDump, "fixture message text") = 0
+
+            DestroyWindow(hDlg)
+
+            ' After the fixture is gone the finder must say so -- otherwise
+            ' every "found" assertion above could be reporting a stale answer.
+            Dim strAfter As String
+            strAfter = WindowProbe.FindDialogForProcess(lngOwnPid)
+            Check "Find_AfterDestroy_ReportsNothing", _
+                Not JsonHelpers.ParseBool(strAfter, "dialog_found")
+        End If
+
+        ' ===================================================================
+        ' THE FOREGROUND LADDER
+        '
+        ' WHAT THIS SUITE CAN AND CANNOT PROVE, stated plainly because the gap
+        ' matters. Which RUNG fires depends on whether the calling process is
+        ' the foreground process -- a condition owned by the user's desktop, not
+        ' by this test. A test asserting "rung 1 succeeds" would pass on a
+        ' developer's machine with the IDE in front and fail on a build agent
+        ' with nothing focused, and it would be testing the harness either way.
+        '
+        ' So what is asserted here is everything that does NOT depend on focus:
+        ' the guards, the vocabulary, and that no input produces a raise. WHICH
+        ' rung a real wedge reaches is measured in integration, against a
+        ' real dialog in a real session.
+        ' ===================================================================
+        Dim strRung As String
+
+        ' A handle that is not a window must not be attempted -- and must not
+        ' raise. This runs on an observer thread with no frame above it.
+        strRung = WindowProbe.BringDialogForward(0, 0)
+        CheckEqStr "Fg_ZeroHandleNotAttempted", WindowProbe.FG_NOT_ATTEMPTED, strRung
+
+        ' A stale handle is the realistic version of the same case: the dialog
+        ' was dismissed between detection and this call.
+        strRung = WindowProbe.BringDialogForward(&HDEADBEEF&, 0)
+        CheckEqStr "Fg_DeadHandleNotAttempted", WindowProbe.FG_NOT_ATTEMPTED, strRung
+
+        ' Against a real window the answer must be one of the documented names.
+        ' Not WHICH one -- see the note above -- but that the vocabulary is
+        ' closed, because a caller matches on these strings.
+        Dim hFg As LongPtr
+        hFg = CreateFixtureDialog()
+        Check "Fg_FixtureCreated", hFg <> 0
+
+        If hFg <> 0 Then
+            strRung = WindowProbe.BringDialogForward(hFg, 0)
+            Check "Fg_ReturnsADocumentedRung", _
+                strRung = WindowProbe.FG_SET _
+                Or strRung = WindowProbe.FG_VIA_MAIN _
+                Or strRung = WindowProbe.FG_FLASHED _
+                Or strRung = WindowProbe.FG_REFUSED
+
+            ' Never silently nothing. An empty string would be a caller reading
+            ' "no rung" where the code had in fact tried every one.
+            Check "Fg_NeverReturnsEmpty", Len(strRung) > 0
+
+            ' Passing a main window exercises rung 2's path. The outcome still
+            ' depends on focus, so again only the vocabulary is asserted -- what
+            ' this pins is that supplying mainHwnd cannot make it raise or
+            ' return something unnamed.
+            strRung = WindowProbe.BringDialogForward(hFg, hFg)
+            Check "Fg_WithMainWindowStillReturnsADocumentedRung", _
+                strRung = WindowProbe.FG_SET _
+                Or strRung = WindowProbe.FG_VIA_MAIN _
+                Or strRung = WindowProbe.FG_FLASHED _
+                Or strRung = WindowProbe.FG_REFUSED
+
+            ' A main-window handle that is garbage must not derail the ladder:
+            ' rung 2 is skipped and rung 3 still runs.
+            strRung = WindowProbe.BringDialogForward(hFg, &HDEADBEEF&)
+            Check "Fg_BadMainWindowDoesNotPreventTheFlash", Len(strRung) > 0
+
+            DestroyWindow(hFg)
+
+            ' And once it is gone, back to not_attempted -- the same guard as
+            ' the dead-handle case, but reached through a handle that was real
+            ' a moment ago, which is exactly the race a watchdog hits.
+            strRung = WindowProbe.BringDialogForward(hFg, 0)
+            CheckEqStr "Fg_AfterDestroyNotAttempted", WindowProbe.FG_NOT_ATTEMPTED, strRung
+        End If
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

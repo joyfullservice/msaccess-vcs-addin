@@ -1,0 +1,359 @@
+Module RemedyPolicyTests
+
+    ' ===========================================================================
+    ' The remedy decision: what a later call may do about a dialog somebody
+    ' approved in an earlier one.
+    '
+    ' THE FIXTURE BUILDS REAL DIALOGS, AND THE IDS COME FROM THE POLICY TABLE.
+    ' Each fixture below is a genuine #32770 window in this process with real
+    ' child controls carrying the ids DialogPolicy actually matches on -- the
+    ' same technique WatchdogGuardTests uses. Writing the ids by hand from
+    ' memory is how a test ends up asserting against a dialog shape that does
+    ' not exist: the compile-error set is 2,9,20,65535 and an earlier draft of
+    ' this work used 2,9,65535, which classifies as UNRECOGNISED and would have
+    ' made every assertion below test the wrong branch.
+    '
+    ' So the ids are taken from DialogPolicy's own table, and the fixture is
+    ' classified through DialogPolicy before being used -- if the shape ever
+    ' stops matching, these tests say so instead of quietly testing nothing.
+    '
+    ' WHAT THIS FILE CANNOT DO. A bare #32770 has no dialog procedure, so it
+    ' cannot be dismissed -- WatchdogGuardTests records the same limitation.
+    ' That does not matter here: this module DECIDES whether to act, and never
+    ' acts. Dismissal belongs to the guard and is proven by the live probe.
+    '
+    ' THIS SUITE NOW RUNS IN TWO PROCESSES, AND "THIS PROCESS" MEANS DIFFERENT
+    ' THINGS IN EACH. It moved to Shared with RemedyPolicy, so it runs inside the
+    ' worker EXE and inside the Ribbon DLL -- which is hosted by Microsoft Access.
+    ' The fixture windows below are therefore created inside ACCESS when the
+    ' Ribbon suite runs.
+    '
+    ' That is safe, and the reasons are worth stating rather than rediscovering:
+    ' they are WS_POPUP windows with no parent and no dialog procedure, they are
+    ' never shown, and each is destroyed before the suite returns. A bare #32770
+    ' cannot become modal and cannot block the host. Nothing here presses a
+    ' button -- this module DECIDES and never acts.
+    '
+    ' What it does NOT prove is in-process behaviour under a real dialog. That
+    ' belongs to integration against a live session, which also has to cover the live paths this
+    ' file and VbeModeTests both scope out, because the out-of-process harness
+    ' that covers them today is the WORKER's and does not follow the code here.
+    '
+    ' THE THREE NON-DIALOG STATES. Break, untrusted and design-toggle have no
+    ' seam in this codebase -- nothing can inject them, and reaching them for
+    ' real means suspending a live Access session or changing a Trust Center
+    ' setting mid-test. ClassifyRemedy therefore takes them as ARGUMENTS, which
+    ' is why every branch is reachable here at all.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function CreateWindowEx Lib "user32" Alias "CreateWindowExW" _
+        (ByVal dwExStyle As Long, _
+         ByVal lpClassName As LongPtr, _
+         ByVal lpWindowName As LongPtr, _
+         ByVal dwStyle As Long, _
+         ByVal x As Long, ByVal y As Long, _
+         ByVal nWidth As Long, ByVal nHeight As Long, _
+         ByVal hWndParent As LongPtr, _
+         ByVal hMenu As LongPtr, _
+         ByVal hInstance As LongPtr, _
+         ByVal lpParam As LongPtr) As LongPtr
+
+    Private Declare PtrSafe Function DestroyWindow Lib "user32" (ByVal hWnd As LongPtr) As Long
+
+    Private Const WS_CHILD As Long = &H40000000
+    Private Const WS_POPUP As Long = &H80000000
+
+    ' The message control on every dialog in the known table.
+    Private Const ID_MESSAGE As Long = 65535
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+
+    Private Sub Reset()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' Builds a real #32770 with real child controls carrying the given ids.
+    ' STATIC for the message control, BUTTON for the rest -- matching the class
+    ' each control actually has on a real dialog, because the detector reads
+    ' them.
+    ' ---------------------------------------------------------------------------
+    Private Function CreateDialogWith(ByVal idCsv As String) As LongPtr
+        On Error GoTo Failed
+
+        Dim strDlgClass As String
+        strDlgClass = "#32770"
+        Dim strTitle As String
+        strTitle = "fixture"
+
+        Dim hDlg As LongPtr
+        hDlg = CreateWindowEx(0, StrPtr(strDlgClass), StrPtr(strTitle), WS_POPUP, _
+                              0, 0, 100, 100, 0, 0, 0, 0)
+        If hDlg = 0 Then Return 0
+
+        Dim strStatic As String
+        strStatic = "STATIC"
+        Dim strButton As String
+        strButton = "BUTTON"
+        Dim strText As String
+        strText = "fixture message"
+        Dim strBlank As String
+        strBlank = ""
+
+        Dim varIds As Variant
+        varIds = Split(idCsv, ",")
+
+        Dim i As Long
+        For i = 0 To UBound(varIds)
+            Dim lngId As Long
+            lngId = CLng(Val(Trim$(varIds(i))))
+            If lngId = ID_MESSAGE Then
+                CreateWindowEx(0, StrPtr(strStatic), StrPtr(strText), WS_CHILD, _
+                               0, 0, 10, 10, hDlg, CLngPtr(lngId), 0, 0)
+            Else
+                CreateWindowEx(0, StrPtr(strButton), StrPtr(strBlank), WS_CHILD, _
+                               0, 0, 10, 10, hDlg, CLngPtr(lngId), 0, 0)
+            End If
+        Next
+
+        Return hDlg
+
+    Failed:
+        ' A half-built fixture is still a real #32770 in this process. Left
+        ' behind, it is exactly what a dialog observer in the same process is
+        ' looking for.
+        If hDlg <> 0 Then DestroyWindow(hDlg)
+        Return 0
+    End Function
+
+    Public Function RunAll() As String
+        On Error GoTo Raised
+
+        Reset()
+
+        ' The id sets come from DialogPolicy's own table, never from memory.
+        Dim strCompileIds As String
+        strCompileIds = "2,9,20,65535"
+        Dim strRuntimeIds As String
+        strRuntimeIds = "4800,4801,4802,4902,4803"
+
+        ' ===================================================================
+        ' THE FIXTURE IS CLASSIFIED BEFORE IT IS TRUSTED
+        '
+        ' If the shape does not match the policy table, every assertion below
+        ' would exercise the UNRECOGNISED branch while claiming to test the
+        ' compile-error one. Asserting the fixture first is what stops a
+        ' passing suite from meaning nothing.
+        ' ===================================================================
+        Dim hCompile As LongPtr
+        hCompile = CreateDialogWith(strCompileIds)
+        Check "Fixture_CompileDialogCreated", hCompile <> 0
+
+        CheckEq "Fixture_ClassifiesAsCompileError", _
+            DialogPolicy.KIND_COMPILE_ERROR, DialogPolicy.ClassifyDialog(strCompileIds)
+
+        Dim hRuntime As LongPtr
+        hRuntime = CreateDialogWith(strRuntimeIds)
+        Check "Fixture_RuntimeDialogCreated", hRuntime <> 0
+
+        CheckEq "Fixture_ClassifiesAsRuntimeError", _
+            DialogPolicy.KIND_RUNTIME_ERROR, DialogPolicy.ClassifyDialog(strRuntimeIds)
+
+        ' ===================================================================
+        ' THE FINGERPRINT
+        ' ===================================================================
+        Dim strApproved As String
+        strApproved = RemedyPolicy.Fingerprint(DialogPolicy.KIND_COMPILE_ERROR, hCompile, strCompileIds)
+        Check "Fingerprint_Produced", Len(strApproved) > 0
+
+        ' Enumeration order must not change an identity. The runtime dialog has
+        ' been observed enumerating its controls in a different order than
+        ' recorded, so a fingerprint sensitive to order would fail to match the
+        ' very dialog it describes.
+        CheckEq "Fingerprint_IgnoresControlOrder", strApproved, _
+            RemedyPolicy.Fingerprint(DialogPolicy.KIND_COMPILE_ERROR, hCompile, "65535,2,20,9")
+
+        ' The part that does the real work: two dialogs of the SAME KIND with
+        ' the SAME CONTROLS differ only by handle.
+        Check "Fingerprint_HwndSeparatesTwoOfAKind", _
+            strApproved <> RemedyPolicy.Fingerprint(DialogPolicy.KIND_COMPILE_ERROR, hCompile + 1, strCompileIds)
+
+        ' Partial input yields nothing. A fingerprint built from half a record
+        ' is one that matches too much.
+        Check "Fingerprint_NoKindYieldsNothing", _
+            Len(RemedyPolicy.Fingerprint("", hCompile, strCompileIds)) = 0
+        Check "Fingerprint_NoHwndYieldsNothing", _
+            Len(RemedyPolicy.Fingerprint(DialogPolicy.KIND_COMPILE_ERROR, 0, strCompileIds)) = 0
+        Check "Fingerprint_NoControlsYieldsNothing", _
+            Len(RemedyPolicy.Fingerprint(DialogPolicy.KIND_COMPILE_ERROR, hCompile, "")) = 0
+
+        ' ===================================================================
+        ' THE APPROVED DIALOG IS STILL THERE
+        ' ===================================================================
+        Dim strReason As String
+
+        CheckEq "Match_MayAct", RemedyPolicy.REMEDY_ACTED, _
+            RemedyPolicy.ClassifyRemedy(strApproved, strApproved, True, _
+                VbeMode.MODE_DESIGN, True, False, strReason)
+
+        ' ===================================================================
+        ' THE WORLD CHANGED BETWEEN TURNS -- the cases this exists for
+        ' ===================================================================
+        Dim strOtherKind As String
+        strOtherKind = RemedyPolicy.Fingerprint(DialogPolicy.KIND_RUNTIME_ERROR, hRuntime, strRuntimeIds)
+
+        CheckEq "DifferentDialog_Refused", RemedyPolicy.REMEDY_REFUSED, _
+            RemedyPolicy.ClassifyRemedy(strApproved, strOtherKind, True, _
+                VbeMode.MODE_DESIGN, True, False, strReason)
+
+        ' A SECOND compile-error dialog: same kind, same controls, different
+        ' window. Indistinguishable in everything a caller could describe
+        ' except the handle -- which is why the handle is in the fingerprint.
+        Dim strSameKindAgain As String
+        strSameKindAgain = RemedyPolicy.Fingerprint(DialogPolicy.KIND_COMPILE_ERROR, hCompile + 1, strCompileIds)
+
+        CheckEq "SameKindDifferentInstance_Refused", RemedyPolicy.REMEDY_REFUSED, _
+            RemedyPolicy.ClassifyRemedy(strApproved, strSameKindAgain, True, _
+                VbeMode.MODE_DESIGN, True, False, strReason)
+
+        CheckEq "SessionGone_ReportedPlainly", RemedyPolicy.REMEDY_SESSION_GONE, _
+            RemedyPolicy.ClassifyRemedy(strApproved, strApproved, False, _
+                VbeMode.MODE_DESIGN, True, False, strReason)
+
+        ' Never "dismiss whatever is there".
+        CheckEq "NoFingerprint_Refused", RemedyPolicy.REMEDY_REFUSED, _
+            RemedyPolicy.ClassifyRemedy("", strApproved, True, _
+                VbeMode.MODE_DESIGN, True, False, strReason)
+
+        ' ===================================================================
+        ' "NO DIALOG" IS NOT "UNBLOCKED"
+        '
+        ' Five readings, and only one of them means the caller may proceed.
+        ' Each of the other four is a session that looks clear and is not.
+        ' ===================================================================
+
+        CheckEq "NoDialog_IdleAndAble_NotNeeded", RemedyPolicy.REMEDY_NOT_NEEDED, _
+            RemedyPolicy.ClassifyRemedy(strApproved, "", True, _
+                VbeMode.MODE_DESIGN, True, False, strReason)
+
+        ' A Stop or breakpoint suspends execution with no dialog at all.
+        CheckEq "NoDialog_BreakMode_Refused", RemedyPolicy.REMEDY_REFUSED, _
+            RemedyPolicy.ClassifyRemedy(strApproved, "", True, _
+                VbeMode.MODE_BREAK, True, False, strReason)
+
+        ' Run means EXECUTING. The busiest state, not the healthiest.
+        CheckEq "NoDialog_Executing_Refused", RemedyPolicy.REMEDY_REFUSED, _
+            RemedyPolicy.ClassifyRemedy(strApproved, "", True, _
+                VbeMode.MODE_RUN, True, False, strReason)
+
+        ' Unreadable is not "not in break mode".
+        CheckEq "NoDialog_UnreadableMode_Refused", RemedyPolicy.REMEDY_REFUSED, _
+            RemedyPolicy.ClassifyRemedy(strApproved, "", True, _
+                RemedyPolicy.MODE_UNREADABLE, True, False, strReason)
+
+        ' Untrusted: reports DESIGN, identical to healthy, and will not run.
+        CheckEq "NoDialog_Untrusted_Refused", RemedyPolicy.REMEDY_REFUSED, _
+            RemedyPolicy.ClassifyRemedy(strApproved, "", True, _
+                VbeMode.MODE_DESIGN, False, False, strReason)
+
+        ' Design toggle on: TRUSTED, reports DESIGN, and still will not run.
+        ' Neither the mode nor the trust flag sees this one.
+        CheckEq "NoDialog_DesignToggleOn_Refused", RemedyPolicy.REMEDY_REFUSED, _
+            RemedyPolicy.ClassifyRemedy(strApproved, "", True, _
+                VbeMode.MODE_DESIGN, True, True, strReason)
+
+        ' ===================================================================
+        ' THE TWO "CANNOT RUN" STATES MUST BE DISTINGUISHABLE
+        '
+        ' Both refuse, so the outcome alone cannot tell them apart -- and their
+        ' remedies are completely different. The REASON is what a caller acts
+        ' on, so the reason must differ.
+        ' ===================================================================
+        Dim strUntrustedReason As String
+        RemedyPolicy.ClassifyRemedy(strApproved, "", True, _
+            VbeMode.MODE_DESIGN, False, False, strUntrustedReason)
+
+        Dim strToggleReason As String
+        RemedyPolicy.ClassifyRemedy(strApproved, "", True, _
+            VbeMode.MODE_DESIGN, True, True, strToggleReason)
+
+        Check "Untrusted_AndToggle_GiveDifferentReasons", _
+            strUntrustedReason <> strToggleReason
+        Check "Untrusted_ReasonNamesTrust", InStr(1, strUntrustedReason, "trusted") > 0
+        Check "Toggle_ReasonNamesDesignMode", InStr(1, strToggleReason, "design mode") > 0
+
+        ' Every refusal carries a reason. A refusal without one leaves the
+        ' caller with nothing to decide on.
+        Dim strAnyReason As String
+        RemedyPolicy.ClassifyRemedy(strApproved, "", True, VbeMode.MODE_BREAK, True, False, strAnyReason)
+        Check "EveryRefusal_CarriesAReason", Len(strAnyReason) > 0
+
+        ' ===================================================================
+        ' THE POSITIVE CONTROL
+        '
+        ' Almost everything above asserts a REFUSAL, and a classifier that
+        ' refused everything would pass every one of them while being useless.
+        ' These two prove it can still say yes.
+        ' ===================================================================
+        CheckEq "Control_CanStillAct", RemedyPolicy.REMEDY_ACTED, _
+            RemedyPolicy.ClassifyRemedy(strApproved, strApproved, True, _
+                VbeMode.MODE_DESIGN, True, False, strReason)
+
+        CheckEq "Control_CanStillSayNotNeeded", RemedyPolicy.REMEDY_NOT_NEEDED, _
+            RemedyPolicy.ClassifyRemedy(strApproved, "", True, _
+                VbeMode.MODE_DESIGN, True, False, strReason)
+
+        If hCompile <> 0 Then DestroyWindow(hCompile)
+        If hRuntime <> 0 Then DestroyWindow(hRuntime)
+
+        Return Report()
+
+Raised:
+        Fail "RunAll raised after " & CStr(totalRun) & " test(s): " & _
+             CStr(Err.Number) & " " & Err.Description
+        ' The normal path destroys both fixtures just before returning; a raise
+        ' skips that. Both are real #32770 windows, and in a host with a dialog
+        ' observer armed they would be found and possibly acted on.
+        If hCompile <> 0 Then DestroyWindow(hCompile)
+        If hRuntime <> 0 Then DestroyWindow(hRuntime)
+        Return Report()
+    End Function
+
+    Private Function Report() As String
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

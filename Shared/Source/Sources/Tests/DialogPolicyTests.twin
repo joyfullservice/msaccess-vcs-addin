@@ -1,0 +1,234 @@
+Module DialogPolicyTests
+
+    ' ===========================================================================
+    ' Deciding what a dialog is, and which control that requires.
+    '
+    ' These run against ID SETS as data -- no windows, no Access, no dialogs.
+    ' That is deliberate and is not a compromise: the mapping from control IDs to
+    ' a decision is pure, and the expensive part (producing a real dialog) proves
+    ' something different, which is that the IDs are what this table says. Those
+    ' live in the integration suite against real dialogs.
+    '
+    ' WHAT THE NUMBERS IN HERE ARE. They were discovered by raising each dialog
+    ' and enumerating it, not derived from any convention, and two of them
+    ' contradict the convention outright. If a future Access build changes them,
+    ' these tests keep passing while the real thing breaks -- which is why the
+    ' unrecognised path exists and why it is tested hardest here.
+    ' ===========================================================================
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Private Sub CheckEqLong(ByVal testName As String, ByVal expected As Long, ByVal actual As Long)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & CStr(expected) & "] actual=[" & CStr(actual) & "]")
+        End If
+    End Sub
+
+    ' The four catalogued dialogs, as the detector reports them.
+    Private Const IDS_COMPILE_ERROR As String = "[2,9,20,65535]"
+    Private Const IDS_RUNTIME_ERROR As String = "[4800,4801,4802,4902,4803]"
+    ' Includes control 20, empty, as the live dialog does. An earlier version of
+    ' this constant omitted it -- copied from a record made incidentally rather
+    ' than by enumeration -- and because BOTH the table and this fixture carried
+    ' the same omission, every test here passed while the real dialog matched
+    ' nothing. Two copies of one mistake agree with each other perfectly.
+    Private Const IDS_RESET_CONFIRM As String = "[1,2,9,20,65535]"
+
+    ' The set the table used to claim. Kept as a NEGATIVE fixture: it must not
+    ' classify as anything, because no such dialog exists.
+    Private Const IDS_RESET_CONFIRM_WRONG As String = "[1,2,9,65535]"
+    Private Const IDS_MESSAGE_BOX   As String = "[2,65535]"
+
+    Public Function RunAll() As String
+        Reset()
+
+        ' ===================================================================
+        ' IDENTIFICATION: each catalogued set resolves to its own kind.
+        ' ===================================================================
+        CheckEq "Classify_CompileError", DialogPolicy.KIND_COMPILE_ERROR, _
+            DialogPolicy.ClassifyDialog(IDS_COMPILE_ERROR)
+        CheckEq "Classify_RuntimeError", DialogPolicy.KIND_RUNTIME_ERROR, _
+            DialogPolicy.ClassifyDialog(IDS_RUNTIME_ERROR)
+        CheckEq "Classify_ResetConfirm", DialogPolicy.KIND_RESET_CONFIRM, _
+            DialogPolicy.ClassifyDialog(IDS_RESET_CONFIRM)
+        CheckEq "Classify_MessageBox", DialogPolicy.KIND_MESSAGE_BOX, _
+            DialogPolicy.ClassifyDialog(IDS_MESSAGE_BOX)
+
+        ' The set the table WRONGLY claimed for the reset dialog until a live one
+        ' was enumerated. It corresponds to no real dialog, so it must classify
+        ' as unrecognised. This is the regression guard for the specific defect:
+        ' if someone restores the old row, this fails.
+        '
+        ' The failure it guards against was not theoretical. Matching a
+        ' signature ID instead of the whole set would have found control 1 on
+        ' the real reset dialog, called it OK, and pressed it -- accepting the
+        ' reset and destroying the project's state. Refusing to act on an
+        ' unrecognised dialog is what made a wrong table row harmless.
+        CheckEq "Classify_OldWrongResetSet_IsUnrecognised", DialogPolicy.KIND_UNRECOGNISED, _
+            DialogPolicy.ClassifyDialog(IDS_RESET_CONFIRM_WRONG)
+
+        ' Order is not identity. The detector enumerates children in whatever
+        ' order Windows hands them over, and that is not guaranteed stable.
+        CheckEq "Classify_IgnoresIdOrder", DialogPolicy.KIND_COMPILE_ERROR, _
+            DialogPolicy.ClassifyDialog("[65535,20,9,2]")
+
+        ' ===================================================================
+        ' THE RESET CONFIRMATION IS THE DANGEROUS ONE.
+        '
+        ' Its OK is 1 and its Cancel is 2, and the correct answer is CANCEL:
+        ' OK accepts the reset and destroys the project's state. Note what this
+        ' means for the compile-error dialog, whose OK is also 2 -- the same
+        ' number is the right answer for opposite reasons, so neither can be
+        ' derived from the other.
+        ' ===================================================================
+        CheckEqLong "ResetConfirm_ChoosesCancelNotOk", 2, _
+            DialogPolicy.ControlToActivate(DialogPolicy.KIND_RESET_CONFIRM)
+        Check "ResetConfirm_NeverChoosesOk", _
+            DialogPolicy.ControlToActivate(DialogPolicy.KIND_RESET_CONFIRM) <> 1
+
+        ' ===================================================================
+        ' ACTIONS: the control each kind requires.
+        ' ===================================================================
+        CheckEqLong "CompileError_ActivatesTwoNotOne", 2, _
+            DialogPolicy.ControlToActivate(DialogPolicy.KIND_COMPILE_ERROR)
+        CheckEqLong "RuntimeError_ActivatesEnd", 4800, _
+            DialogPolicy.ControlToActivate(DialogPolicy.KIND_RUNTIME_ERROR)
+        CheckEqLong "MessageBox_ActivatesOk", 2, _
+            DialogPolicy.ControlToActivate(DialogPolicy.KIND_MESSAGE_BOX)
+
+        ' Debug is never the answer, for any kind. Asserted across all four
+        ' rather than only the runtime dialog that owns the control, because
+        ' the rule is about the table as a whole: activating Debug leaves VBA
+        ' suspended in break mode, which is the state being recovered from.
+        Check "NeverActivatesDebug_CompileError", _
+            DialogPolicy.ControlToActivate(DialogPolicy.KIND_COMPILE_ERROR) <> DialogPolicy.CONTROL_DEBUG
+        Check "NeverActivatesDebug_RuntimeError", _
+            DialogPolicy.ControlToActivate(DialogPolicy.KIND_RUNTIME_ERROR) <> DialogPolicy.CONTROL_DEBUG
+        Check "NeverActivatesDebug_ResetConfirm", _
+            DialogPolicy.ControlToActivate(DialogPolicy.KIND_RESET_CONFIRM) <> DialogPolicy.CONTROL_DEBUG
+        Check "NeverActivatesDebug_MessageBox", _
+            DialogPolicy.ControlToActivate(DialogPolicy.KIND_MESSAGE_BOX) <> DialogPolicy.CONTROL_DEBUG
+
+        ' ===================================================================
+        ' THE UNRECOGNISED PATH -- the most important behaviour in this policy.
+        '
+        ' Both real dismissal failures while this table was being established
+        ' were a wrong control ID resolving to a null handle: the click went
+        ' nowhere, nothing raised, and the session stayed wedged. Retrying
+        ' cannot fix that -- it re-posts to the same null forever. So an
+        ' uncatalogued dialog has to be a distinct, terminal answer, never
+        ' something that looks like "not finished yet".
+        ' ===================================================================
+        CheckEq "Unrecognised_UnknownSet", DialogPolicy.KIND_UNRECOGNISED, _
+            DialogPolicy.ClassifyDialog("[7,8,9]")
+        CheckEq "Unrecognised_EmptySet", DialogPolicy.KIND_UNRECOGNISED, _
+            DialogPolicy.ClassifyDialog("[]")
+        CheckEq "Unrecognised_MalformedInput", DialogPolicy.KIND_UNRECOGNISED, _
+            DialogPolicy.ClassifyDialog("not an array")
+
+        ' A near miss is a miss. An extra control means this is not the
+        ' catalogued dialog, and treating it as near-enough is how a watchdog
+        ' presses a button on a window it does not understand.
+        CheckEq "Unrecognised_SupersetOfCompileError", DialogPolicy.KIND_UNRECOGNISED, _
+            DialogPolicy.ClassifyDialog("[2,9,20,65535,1234]")
+        CheckEq "Unrecognised_SubsetOfCompileError", DialogPolicy.KIND_UNRECOGNISED, _
+            DialogPolicy.ClassifyDialog("[2,9,20]")
+
+        ' Containing one catalogued ID is not enough. This is the failure mode
+        ' that matching a single signature ID would have: 4800 alone would look
+        ' like the runtime-error dialog.
+        CheckEq "Unrecognised_ContainsOneKnownId", DialogPolicy.KIND_UNRECOGNISED, _
+            DialogPolicy.ClassifyDialog("[4800,999]")
+
+        ' And an unrecognised dialog has NO action. Zero is not a control ID,
+        ' so a caller that presses anyway addresses nothing rather than
+        ' something arbitrary.
+        CheckEqLong "Unrecognised_HasNoAction", 0, _
+            DialogPolicy.ControlToActivate(DialogPolicy.KIND_UNRECOGNISED)
+        CheckEqLong "Unrecognised_HasNoMessageControl", 0, _
+            DialogPolicy.MessageControlId(DialogPolicy.KIND_UNRECOGNISED)
+
+        ' ===================================================================
+        ' MESSAGE TEXT: where to read it, per kind. Captured before dismissal,
+        ' because once the dialog is gone the reason it appeared is gone too
+        ' and the caller holds only an opaque error code.
+        ' ===================================================================
+        CheckEqLong "MessageControl_CompileError", 65535, _
+            DialogPolicy.MessageControlId(DialogPolicy.KIND_COMPILE_ERROR)
+        CheckEqLong "MessageControl_RuntimeErrorIsDifferent", 4803, _
+            DialogPolicy.MessageControlId(DialogPolicy.KIND_RUNTIME_ERROR)
+        CheckEqLong "MessageControl_MessageBox", 65535, _
+            DialogPolicy.MessageControlId(DialogPolicy.KIND_MESSAGE_BOX)
+
+        ' ===================================================================
+        ' AFTERMATH: which kinds leave VBA suspended.
+        '
+        ' Measured, not reasoned: dismissing the compile-error dialog leaves
+        ' break mode behind and needs a Reset; the runtime-error dialog goes
+        ' straight to design mode and does not.
+        ' ===================================================================
+        Check "CompileError_NeedsBreakModeCleared", _
+            DialogPolicy.RequiresBreakModeClear(DialogPolicy.KIND_COMPILE_ERROR)
+        Check "RuntimeError_DoesNotNeedBreakModeCleared", _
+            Not DialogPolicy.RequiresBreakModeClear(DialogPolicy.KIND_RUNTIME_ERROR)
+        Check "Unrecognised_DoesNotNeedBreakModeCleared", _
+            Not DialogPolicy.RequiresBreakModeClear(DialogPolicy.KIND_UNRECOGNISED)
+
+        ' ===================================================================
+        ' Nothing above may have raised UI. Paired with the enumeration count,
+        ' because a "no dialog" flag that starts False reports no dialog just
+        ' as confidently when the probe never ran.
+        ' ===================================================================
+        Check "NoDialogCreated", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+        Check "DialogProbe_ActuallyEnumerated", WindowProbe.LastEnumerationVisited() > 0
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

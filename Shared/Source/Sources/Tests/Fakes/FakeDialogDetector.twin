@@ -1,0 +1,67 @@
+Class FakeDialogDetector
+
+    ' ===========================================================================
+    ' Test double for IDialogDetector.
+    '
+    ' It exists so that logic BUILT ON detection -- deciding which control to
+    ' activate, escalating when nothing is recognised, giving up and reporting --
+    ' can be driven through every case without a live Access session, without
+    ' raising real dialogs, and without waiting out real polling intervals.
+    '
+    ' It is NOT a second implementation of the mechanism and must never be used
+    ' to conclude anything about the real one. What it guarantees is that it
+    ' speaks the same envelope.
+    ' ===========================================================================
+
+    Implements IDialogDetector
+
+    ' Scripted answer, set by the test before use.
+    Private m_found       As Boolean
+    Private m_hwnd        As String
+    Private m_controlIds  As String   ' serialised JSON array, e.g. "[2,9]"
+    Private m_controlText As String   ' serialised JSON array, parallel to the above
+
+    ' Observations, read by the test afterwards.
+    Private m_findCount     As Long
+    Private m_lastProcessId As Long
+
+    Public Sub Init(ByVal found As Boolean, _
+                    ByVal hwnd As String, _
+                    ByVal controlIdsJson As String, _
+                    ByVal controlTextJson As String)
+        m_found = found
+        m_hwnd = hwnd
+        m_controlIds = controlIdsJson
+        m_controlText = controlTextJson
+        m_findCount = 0
+        m_lastProcessId = 0
+    End Sub
+
+    Public Function FindCount() As Long
+        Return m_findCount
+    End Function
+
+    ' The process id the double was last asked about. Lets a test assert the
+    ' caller scoped its search, which is the property an unscoped enumeration
+    ' violates while still appearing to work.
+    Public Function LastProcessId() As Long
+        Return m_lastProcessId
+    End Function
+
+    Public Function FindDialog(ByVal processId As Long) As String Implements IDialogDetector.FindDialog
+        m_findCount = m_findCount + 1
+        m_lastProcessId = processId
+
+        If Not m_found Then
+            Return ErrorBoundary.Success("find_dialog", _
+                JsonHelpers.JsonPair("dialog_found", JsonHelpers.JsonBool(False)))
+        End If
+
+        Return ErrorBoundary.Success("find_dialog", _
+            JsonHelpers.JsonPair("dialog_found", JsonHelpers.JsonBool(True)) & "," & _
+            JsonHelpers.JsonPair("hwnd", JsonHelpers.JsonString(m_hwnd)) & "," & _
+            JsonHelpers.JsonPair("control_ids", m_controlIds) & "," & _
+            JsonHelpers.JsonPair("control_text", m_controlText))
+    End Function
+
+End Class

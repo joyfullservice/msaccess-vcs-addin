@@ -1,0 +1,65 @@
+Public Module Heartbeat
+
+    ' ===========================================================================
+    ' Writes a test run's heartbeat: a small JSON file saying the run is alive
+    ' and where it has got to.
+    '
+    ' WHY. Whoever waits for a run in another process cannot tell a slow suite
+    ' from a stuck one by elapsed time, and any fixed limit is a guess -- too
+    ' short on a slow machine, far too long for a real hang. So the run says it
+    ' is alive, and the waiter measures silence from the LAST beat.
+    '
+    ' THE FIELDS. tick is GetTickCount64, the one clock every process on the
+    ' machine shares (a file's timestamp is coarser and can be cached). phase
+    ' names what is happening -- "suite" while suites run, "done" when they have
+    ' finished, and the host's own steps ("start_access", "open_copy", "close")
+    ' around them. suite is the one running. pid is the process writing the beat;
+    ' host_pid, when there is one, is an Access instance the writer started, so
+    ' a waiter that gives up can end that too and leave nothing behind.
+    '
+    ' WRITTEN WHOLE OR NOT AT ALL. The text goes to a .tmp beside the target and
+    ' is renamed over it, so a reader polling the file never sees half a beat. A
+    ' write that fails is ignored: a missing beat costs a waiter some patience,
+    ' while a raise here would fail the run it is reporting on.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function GetTickCount64 Lib "kernel32" () As LongLong
+    Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+    Private Declare PtrSafe Function MoveFileExW Lib "kernel32" ( _
+        ByVal lpExistingFileName As LongPtr, ByVal lpNewFileName As LongPtr, _
+        ByVal dwFlags As Long) As Long
+
+    Private Const MOVEFILE_REPLACE_EXISTING As Long = 1
+    Private Const PROGID_FILESYSTEM As String = "Scripting.FileSystemObject"
+
+    Public Sub WriteBeat(ByVal path As String, ByVal phase As String, ByVal suite As String, _
+                     ByVal suitesDone As Long, ByVal suitesTotal As Long, ByVal hostPid As Long)
+        On Error GoTo Failed
+        If Len(path) = 0 Then Exit Sub
+
+        Dim json As String
+        json = "{" & JsonHelpers.JsonPair("tick", CStr(GetTickCount64())) & _
+               "," & JsonHelpers.JsonPair("phase", JsonHelpers.JsonString(phase)) & _
+               "," & JsonHelpers.JsonPair("suite", JsonHelpers.JsonString(suite)) & _
+               "," & JsonHelpers.JsonPair("suites_done", CStr(suitesDone)) & _
+               "," & JsonHelpers.JsonPair("suites_total", CStr(suitesTotal)) & _
+               "," & JsonHelpers.JsonPair("pid", CStr(GetCurrentProcessId()))
+        If hostPid > 0 Then json = json & "," & JsonHelpers.JsonPair("host_pid", CStr(hostPid))
+        json = json & "}"
+
+        Dim staged As String = path & ".tmp"
+        Dim oFso As Object
+        Set oFso = CreateObject(PROGID_FILESYSTEM)
+        Dim oStream As Object
+        Set oStream = oFso.CreateTextFile(staged, True, False)
+        oStream.Write json
+        oStream.Close
+
+        MoveFileExW StrPtr(staged), StrPtr(path), MOVEFILE_REPLACE_EXISTING
+        Exit Sub
+
+    Failed:
+        Err.Clear
+    End Sub
+
+End Module

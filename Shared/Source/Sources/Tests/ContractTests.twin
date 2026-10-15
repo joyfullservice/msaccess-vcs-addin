@@ -1,0 +1,276 @@
+Public Module ContractTests
+
+' ===========================================================================
+' The contract both components must agree on, frozen against longhand
+' literals.
+'
+' WHY THIS MODULE LIVES IN THE SHARED PACKAGE AND IS RUN BY BOTH SUITES.
+' Everything else in Shared is production code that each consumer compiles
+' in. This is the one test that moves, and it moves for a reason the other
+' suites do not share: a test that runs in only one binary proves nothing
+' about the other. Compiled into both, the same assertions run twice -- once
+' inside the in-process library, once inside the worker executable -- so a
+' drift introduced on either side fails in that side's own suite.
+'
+' WHAT DRIFT LOOKS LIKE, AND WHY NOTHING ELSE CATCHES IT. Before the
+' extraction the four wait_status values and the cancel-marker suffix were
+' bare string literals at eighteen sites across the two projects. Rename one
+' side's "timed_out" and both components still pass every test they have:
+' each remains perfectly consistent with itself, and they simply no longer
+' agree about what a finished job looks like. Nothing fails until a caller
+' reads a field the other side quietly stopped writing.
+'
+' HOW TO READ THE EXPECTATIONS BELOW. Every expected value is written out
+' LONGHAND -- the literal string "timed_out", the whole envelope spelled
+' character by character. That is deliberate and it is the entire point. An
+' expectation built by calling the same helper the code under test calls
+' would agree with any change whatsoever, including a wrong one. These
+' literals are a second, independent statement of the contract, so changing
+' the contract means changing it in two places on purpose.
+'
+' THEREFORE: if a change here makes this suite red, the correct response is
+' almost never to update the literal. It is to ask which callers -- the
+' add-in's VBA, the Python MCP server, the other component -- are parsing
+' the value that just changed.
+' ===========================================================================
+
+Private Const adTypeText            As Long = 2
+Private Const adSaveCreateOverWrite As Long = 2
+Private Const TEXT_CHARSET          As String = "utf-8"
+Private Const PROGID_STREAM         As String = "ADODB.Stream"
+Private Const PROGID_FILESYSTEM     As String = "Scripting.FileSystemObject"
+
+Private Declare PtrSafe Function GetTickCount64 Lib "kernel32" () As LongLong
+
+Private totalRun    As Long
+Private totalPassed As Long
+Private failures    As String
+Private seq         As Long
+
+Private Sub Reset()
+    totalRun = 0
+    totalPassed = 0
+    failures = ""
+    seq = 0
+End Sub
+
+Private Sub Pass()
+    TestLog.Pass()
+    totalRun = totalRun + 1
+    totalPassed = totalPassed + 1
+End Sub
+
+Private Sub Fail(ByVal msg As String)
+    TestLog.Fail(msg)
+    totalRun = totalRun + 1
+    If Len(failures) > 0 Then failures = failures & ","
+    failures = failures & JsonHelpers.JsonString(msg)
+End Sub
+
+Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+    TestLog.Named testName
+    If condition Then Pass() Else Fail(testName & ": condition was False")
+End Sub
+
+Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+    TestLog.Named testName
+    If expected = actual Then
+        Pass()
+    Else
+        Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+    End If
+End Sub
+
+Private Function UniquePath() As String
+    seq = seq + 1
+    Return Environ("TEMP") & "\MSAccessVCSContract_" & CStr(GetTickCount64()) & "_" & CStr(seq) & ".json"
+End Function
+
+' Written the same way a real result is published, so the fixture cannot
+' differ from production in encoding -- which is the one way a payload
+' assertion could pass here and still fail in the field.
+Private Sub WriteAllText(ByVal path As String, ByVal content As String)
+    Dim oStream As Object
+    Set oStream = CreateObject(PROGID_STREAM)
+    oStream.Type = adTypeText
+    oStream.Charset = TEXT_CHARSET
+    oStream.Open
+    oStream.WriteText content
+    oStream.SaveToFile path, adSaveCreateOverWrite
+    oStream.Close
+End Sub
+
+Private Sub DeleteIfPresent(ByVal path As String)
+    On Error Resume Next
+    Dim oFso As Object
+    Set oFso = CreateObject(PROGID_FILESYSTEM)
+    If oFso.FileExists(path) Then oFso.DeleteFile(path)
+    Err.Clear
+End Sub
+
+Public Function RunAll() As String
+    Reset()
+
+    ' ===================================================================
+    ' THE VOCABULARY
+    '
+    ' These four values cross the process boundary. The worker decides one
+    ' and the library reports it; the add-in's VBA and the Python server
+    ' branch on it. Each is spelled out here exactly as a caller expects to
+    ' receive it.
+    ' ===================================================================
+    CheckEq "Vocab_Completed", "completed", JobContract.STATUS_COMPLETED
+    CheckEq "Vocab_TimedOut", "timed_out", JobContract.STATUS_TIMED_OUT
+    CheckEq "Vocab_Cancelled", "cancelled", JobContract.STATUS_CANCELLED
+    CheckEq "Vocab_WorkerDied", "worker_died", JobContract.STATUS_WORKER_DIED
+
+    ' The operation name appears as the envelope's "id" for every wait.
+    CheckEq "Vocab_OperationWait", "wait", JobContract.OPERATION_WAIT
+
+    ' One side writes this marker and the other reads it. A disagreement
+    ' means a cancellation is requested and never seen -- the job runs to
+    ' completion, or the caller waits out the full timeout. Neither reports
+    ' an error anywhere.
+    CheckEq "Vocab_CancelMarkerSuffix", ".cancel", JobContract.CANCEL_MARKER_SUFFIX
+
+    ' The four statuses must be DISTINCT. A copy-paste that made two of them
+    ' equal would satisfy every assertion above that named them separately,
+    ' while collapsing two outcomes the caller is required to tell apart.
+    Check "Vocab_StatusesAreDistinct", _
+        JobContract.STATUS_COMPLETED <> JobContract.STATUS_TIMED_OUT And _
+        JobContract.STATUS_COMPLETED <> JobContract.STATUS_CANCELLED And _
+        JobContract.STATUS_COMPLETED <> JobContract.STATUS_WORKER_DIED And _
+        JobContract.STATUS_TIMED_OUT <> JobContract.STATUS_CANCELLED And _
+        JobContract.STATUS_TIMED_OUT <> JobContract.STATUS_WORKER_DIED And _
+        JobContract.STATUS_CANCELLED <> JobContract.STATUS_WORKER_DIED
+
+    ' ===================================================================
+    ' THE ENVELOPE, WHOLE
+    '
+    ' Not "does it contain a wait_status field" -- the entire serialised
+    ' string, field names and order included. A caller parsing this is
+    ' entitled to every part of it.
+    ' ===================================================================
+    Dim strExpected As String
+    Dim strActual   As String
+
+    strExpected = "{""id"":""wait""," & _
+                  """success"":true," & _
+                  """error_type"":null," & _
+                  """error_message"":null," & _
+                  """user_action"":null," & _
+                  """wait_status"":""timed_out""," & _
+                  """elapsed_ms"":4012," & _
+                  """payload"":""""}"
+    strActual = JobContract.StatusEnvelope(JobContract.STATUS_TIMED_OUT, "", 4012)
+    CheckEq "Envelope_TimedOutExact", strExpected, strActual
+
+    ' A non-completion status may still carry a payload; the field is
+    ' present and populated rather than dropped.
+    strExpected = "{""id"":""wait""," & _
+                  """success"":true," & _
+                  """error_type"":null," & _
+                  """error_message"":null," & _
+                  """user_action"":null," & _
+                  """wait_status"":""cancelled""," & _
+                  """elapsed_ms"":7," & _
+                  """payload"":""partial""}"
+    strActual = JobContract.StatusEnvelope(JobContract.STATUS_CANCELLED, "partial", 7)
+    CheckEq "Envelope_CancelledCarriesPayload", strExpected, strActual
+
+    ' EVERY outcome is success:true. This is the assertion that stops a
+    ' well-meaning change from reclassifying a timeout or a cancellation as
+    ' an error: the caller asked to wait and something definite happened.
+    ' Callers branch on wait_status, never on success, and a flip here would
+    ' send every one of them down the error path.
+    Check "Envelope_TimedOutIsNotAnError", _
+        JsonHelpers.ParseBool(JobContract.StatusEnvelope(JobContract.STATUS_TIMED_OUT, "", 1), "success")
+    Check "Envelope_CancelledIsNotAnError", _
+        JsonHelpers.ParseBool(JobContract.StatusEnvelope(JobContract.STATUS_CANCELLED, "", 1), "success")
+    Check "Envelope_WorkerDiedIsNotAnError", _
+        JsonHelpers.ParseBool(JobContract.StatusEnvelope(JobContract.STATUS_WORKER_DIED, "", 1), "success")
+
+    ' ===================================================================
+    ' THE COMPLETION ENVELOPE
+    '
+    ' Built from a real file, because reading the result off disk is part of
+    ' what "completed" means here, and is where the payload can be lost.
+    ' ===================================================================
+    Dim strPath As String
+    strPath = UniquePath()
+    WriteAllText strPath, "hello"
+
+    strExpected = "{""id"":""wait""," & _
+                  """success"":true," & _
+                  """error_type"":null," & _
+                  """error_message"":null," & _
+                  """user_action"":null," & _
+                  """wait_status"":""completed""," & _
+                  """elapsed_ms"":31," & _
+                  """payload"":""hello""}"
+    strActual = JobContract.CompletedEnvelope(strPath, 31)
+    CheckEq "Envelope_CompletedExact", strExpected, strActual
+    DeleteIfPresent strPath
+
+    ' A result file that cannot be read is a FAILURE, not a completion with
+    ' an empty payload. The difference matters: an empty payload looks like
+    ' a job that legitimately returned nothing.
+    strActual = JobContract.CompletedEnvelope(UniquePath(), 5)
+    Check "Envelope_UnreadableResultIsFailure", Not JsonHelpers.ParseBool(strActual, "success")
+    Check "Envelope_UnreadableResultGivesReason", _
+        Len(JsonHelpers.ParseString(strActual, "error_message")) > 0
+    Check "Envelope_UnreadableResultDidNotRaise", Err.Number = 0
+    Err.Clear
+
+    ' ===================================================================
+    ' THE FAILURE ENVELOPE
+    ' ===================================================================
+    strExpected = "{""id"":""wait""," & _
+                  """success"":false," & _
+                  """error_type"":""runtime_error""," & _
+                  """error_message"":""something broke""," & _
+                  """user_action"":null," & _
+                  """error_number"":5}"
+    strActual = ErrorBoundary.Failure("wait", 5, "something broke")
+    CheckEq "Envelope_FailureExact", strExpected, strActual
+
+    strExpected = "{""id"":""wait""," & _
+                  """success"":true," & _
+                  """error_type"":null," & _
+                  """error_message"":null," & _
+                  """user_action"":null}"
+    strActual = ErrorBoundary.Success("wait", "")
+    CheckEq "Envelope_BareSuccessExact", strExpected, strActual
+
+    ' ===================================================================
+    ' NEGATIVE CONTROL
+    '
+    ' Everything above is an equality check, and an equality check that
+    ' cannot fail is worse than no check at all -- it reports success while
+    ' verifying nothing, and this project has shipped that mistake more than
+    ' once. So: take a real envelope, change one character of one field
+    ' name, and assert the comparison REJECTS it.
+    '
+    ' This is not a test of the production code. It is a test of this
+    ' module's ability to detect the exact drift it exists to detect, and it
+    ' runs on every pass rather than being a one-off manual mutation that
+    ' nothing afterwards remembers to repeat.
+    ' ===================================================================
+    Dim strReal    As String
+    Dim strMutated As String
+    strReal = JobContract.StatusEnvelope(JobContract.STATUS_TIMED_OUT, "", 4012)
+
+    strMutated = Replace(strReal, """wait_status""", """wait_state""")
+    Check "NegativeControl_MutatedFieldNameDiffers", strMutated <> strReal
+    Check "NegativeControl_MutationActuallyApplied", InStr(strMutated, """wait_state""") > 0
+
+    strMutated = Replace(strReal, "timed_out", "timedout")
+    Check "NegativeControl_MutatedStatusDiffers", strMutated <> strReal
+    Check "NegativeControl_StatusMutationApplied", InStr(strMutated, "timedout") > 0
+
+    Return "{""tests_run"":" & CStr(totalRun) & "," & _
+           """tests_passed"":" & CStr(totalPassed) & "," & _
+           """failures"":[" & failures & "]}"
+End Function
+
+End Module

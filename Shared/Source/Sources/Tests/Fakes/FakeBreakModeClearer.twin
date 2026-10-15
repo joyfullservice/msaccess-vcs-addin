@@ -1,0 +1,42 @@
+Class FakeBreakModeClearer
+
+    ' ===========================================================================
+    ' Test double for IBreakModeClearer.
+    '
+    ' Two things a caller must get right are only testable against a double:
+    ' that it clears at all on the path that needs it, and that it does NOT
+    ' clear on the path that does not -- an unnecessary reset is not harmless,
+    ' it discards the project's module-level state.
+    ' ===========================================================================
+
+    Implements IBreakModeClearer
+
+    ' Scripted answer, set by the test before use.
+    Private m_succeeds   As Boolean
+
+    ' Observations, read by the test afterwards.
+    Private m_clearCount As Long
+
+    Public Sub Init(ByVal succeeds As Boolean)
+        m_succeeds = succeeds
+        m_clearCount = 0
+    End Sub
+
+    ' How many times a clear was issued. Zero is an assertion in its own right
+    ' on the paths that must not reset.
+    Public Function ClearCount() As Long
+        Return m_clearCount
+    End Function
+
+    Public Function Clear(ByVal accessApp As Object) As String Implements IBreakModeClearer.Clear
+        m_clearCount = m_clearCount + 1
+
+        If Not m_succeeds Then
+            Return ErrorBoundary.Failure("clear_break_mode", 0, _
+                "fake break-mode clearer was scripted to fail")
+        End If
+
+        Return ErrorBoundary.Success("clear_break_mode", "")
+    End Function
+
+End Class

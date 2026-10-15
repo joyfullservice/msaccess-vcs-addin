@@ -1,0 +1,60 @@
+Class FakeModeObserver
+
+    ' ===========================================================================
+    ' Test double for IModeObserver.
+    '
+    ' Lets a caller be driven through running, break and design modes without a
+    ' live session -- which matters most for break mode, since the only way to
+    ' reach it for real is to suspend execution in a live Access instance and
+    ' then keep it suspended for the duration of the test.
+    '
+    ' A sequence of answers can be scripted, not just one, because the behaviour
+    ' worth testing is a TRANSITION: a caller must clear break mode and then read
+    ' the mode back to confirm, and a double that always answers the same thing
+    ' cannot tell a caller that confirms from one that assumes.
+    ' ===========================================================================
+
+    Implements IModeObserver
+
+    ' Scripted answers, set by the test before use. The second is returned from
+    ' the second call onwards; when it is not scripted, the first answer stands.
+    Private m_mode          As Long
+    Private m_modeAfter     As Long
+    Private m_hasModeAfter  As Boolean
+    Private m_caption       As String
+
+    ' Observations, read by the test afterwards.
+    Private m_callCount     As Long
+
+    Public Sub Init(ByVal mode As Long, ByVal vbeCaption As String)
+        m_mode = mode
+        m_modeAfter = mode
+        m_hasModeAfter = False
+        m_caption = vbeCaption
+        m_callCount = 0
+    End Sub
+
+    ' Script a different answer for every call after the first, so a
+    ' clear-then-confirm sequence can be exercised end to end.
+    Public Sub SetModeAfterFirstCall(ByVal mode As Long)
+        m_modeAfter = mode
+        m_hasModeAfter = True
+    End Sub
+
+    Public Function CallCount() As Long
+        Return m_callCount
+    End Function
+
+    Public Function CurrentMode(ByVal accessApp As Object) As String Implements IModeObserver.CurrentMode
+        m_callCount = m_callCount + 1
+
+        Dim lngMode As Long
+        lngMode = m_mode
+        If m_hasModeAfter And m_callCount > 1 Then lngMode = m_modeAfter
+
+        Return ErrorBoundary.Success("current_mode", _
+            JsonHelpers.JsonPair("mode", JsonHelpers.JsonLong(lngMode)) & "," & _
+            JsonHelpers.JsonPair("vbe_caption", JsonHelpers.JsonString(m_caption)))
+    End Function
+
+End Class

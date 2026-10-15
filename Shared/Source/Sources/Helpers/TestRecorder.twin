@@ -1,0 +1,322 @@
+Public Class TestRecorder
+
+    ' ===========================================================================
+    ' Records a unit-test run check by check, and reports it in the shape the
+    ' add-in's own test runner stores its results in.
+    '
+    ' WHY THIS EXISTS. The suites in this package and in its two consumers used to
+    ' keep a pass COUNTER: a passing check incremented a number and its name was
+    ' thrown away, so the only thing a host could show was a total and a list of
+    ' failure strings. The add-in's runner shows tests individually, and it can
+    ' only show what it is told. This records every check by name.
+    '
+    ' WHAT A TEST IS HERE. A test is a check NAME within a suite. A name recorded
+    ' more than once -- a helper called in a loop -- is one test with several
+    ' assertions, which is exactly how the add-in models a test: one entry owning
+    ' a list of assertions, FAILED if any of them failed. Suffixing repeats
+    ' instead would make a test's identity depend on execution order, and the
+    ' runner matches results across runs by identity.
+    '
+    ' HOW ENTRIES ARE NAMED. The module name carries the binary --
+    ' Worker_DialogPolicyTests, Library_DialogPolicyTests -- because the suites
+    ' in this shared package run in BOTH binaries, and by suite name alone the
+    ' two runs would claim the same tests. No dot: only folder paths are split on
+    ' dots by the runner, and a dot here would be one refactor away from being
+    ' misread as one. The key is <module>.<check>, as the runner builds it.
+    '
+    ' TIMING. Checks are not procedures, so there is no call to time. Each entry's
+    ' durationMs is the time since the previous record in the same suite: the
+    ' time spent producing that check, with the suite's setup landing on its
+    ' first check. Coarse, but honest, and the per-suite totals beside it are
+    ' enough to find a slow suite.
+    '
+    ' A SUITE THAT RAISES is recorded as an ERRORED entry named <module>.RunAll
+    ' carrying the error, so the run continues and the suites after it still
+    ' report. Without that, one broken suite hides the state of every later one.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function GetTickCount64 Lib "kernel32" () As LongLong
+
+    Private Const RAISED_CHECK As String = "RunAll"
+
+    ' One slot per test, in the order first recorded.
+    Private m_count     As Long
+    Private m_module()  As String
+    Private m_proc()    As String
+    Private m_shared()  As Boolean
+    Private m_failed()  As Boolean
+    Private m_errored() As Boolean
+    Private m_message() As String
+    Private m_duration() As LongLong
+    Private m_asserts() As String    ' comma-joined assertion objects
+    Private m_seq()     As Long
+
+    ' One slot per finished suite.
+    Private m_suiteCount    As Long
+    Private m_suiteName()   As String
+    Private m_suiteMs()     As LongLong
+    Private m_suiteChecks() As Long
+
+    Private m_binary      As String
+    Private m_stamp       As String
+    Private m_error       As String
+    Private m_run         As Long
+    Private m_passed      As Long
+    Private m_failures    As String   ' comma-joined JSON strings
+
+    Private m_inSuite     As Boolean
+    Private m_curModule   As String
+    Private m_curShared   As Boolean
+    Private m_curFirst    As Long
+    Private m_curStart    As LongLong
+    Private m_lastTick    As LongLong
+
+    ' The heartbeat: where it goes ("" = none), how many suites the run will
+    ' execute, and when it was last written. Checks beat at most this often:
+    ' a suite of a few hundred fast checks must not become a few hundred file
+    ' writes, and a waiter only needs to know the run is still moving.
+    Private Const BEAT_THROTTLE_MS As LongLong = 1000
+    Private m_beatPath    As String
+    Private m_beatTotal   As Long
+    Private m_beatLast    As LongLong
+
+    ' Names the binary this run belongs to: "Worker" or "Library".
+    Public Sub Init(ByVal binary As String)
+        m_binary = binary
+        m_stamp = LocalStamp(Now)
+    End Sub
+
+    ' Starts recording a suite. isShared marks the suites that come from this
+    ' shared package, so a host can select or exclude them by tag.
+    Public Sub BeginSuite(ByVal suite As String, ByVal isShared As Boolean)
+        If m_inSuite Then EndSuite()
+        m_curModule = m_binary & "_" & suite
+        m_curShared = isShared
+        m_curFirst = m_count
+        m_curStart = GetTickCount64()
+        m_lastTick = m_curStart
+        m_inSuite = True
+        ' At the START, before any check can take long: a waiter that saw no
+        ' beat until a slow first check finished would read it as silence.
+        Beat "suite"
+    End Sub
+
+    ' Records one assertion against the named check in the current suite.
+    ' context is kept with the assertion, and a failing one's context becomes
+    ' the test's error message.
+    Public Sub Record(ByVal checkName As String, ByVal passed As Boolean, ByVal context As String)
+        If Not m_inSuite Then BeginSuite("UnnamedSuite", False)
+        Dim idx As Long = Slot(checkName)
+        AddAssertion(idx, passed, context)
+        If Not passed Then
+            m_failed(idx) = True
+            If Len(m_message(idx)) = 0 Then m_message(idx) = context
+            AddFailure(checkName, context)
+        End If
+        If Len(m_beatPath) > 0 Then
+            If GetTickCount64() - m_beatLast >= BEAT_THROTTLE_MS Then Beat "suite"
+        End If
+    End Sub
+
+    ' Records that the current suite raised an error it did not handle.
+    Public Sub SuiteRaised(ByVal errNumber As Long, ByVal description As String)
+        If Not m_inSuite Then BeginSuite("UnnamedSuite", False)
+        Dim msg As String
+        If errNumber <> 0 Then
+            msg = "Error " & CStr(errNumber) & ": " & description
+        Else
+            msg = description
+        End If
+        Dim idx As Long = Slot(RAISED_CHECK)
+        AddAssertion(idx, False, msg)
+        m_errored(idx) = True
+        If Len(m_message(idx)) = 0 Then m_message(idx) = msg
+        AddFailure(RAISED_CHECK, msg)
+    End Sub
+
+    ' Closes the current suite, fixing its total duration.
+    Public Sub EndSuite()
+        If Not m_inSuite Then Exit Sub
+        ReDim Preserve m_suiteName(0 To m_suiteCount)
+        ReDim Preserve m_suiteMs(0 To m_suiteCount)
+        ReDim Preserve m_suiteChecks(0 To m_suiteCount)
+        m_suiteName(m_suiteCount) = m_curModule
+        m_suiteMs(m_suiteCount) = GetTickCount64() - m_curStart
+        m_suiteChecks(m_suiteCount) = m_count - m_curFirst
+        m_suiteCount = m_suiteCount + 1
+        m_inSuite = False
+    End Sub
+
+    ' Reports a run-level problem -- an unknown suite name in a filter, say --
+    ' that must not be mistaken for an empty pass.
+    Public Sub SetError(ByVal message As String)
+        m_error = message
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' THE HEARTBEAT. Whoever waits for a run in another process cannot tell a
+    ' slow suite from a stuck one by elapsed time alone, and a fixed limit is a
+    ' guess that is either too short for a slow machine or too long for a hang.
+    ' So the run says it is alive: with a heartbeat path set, the recorder
+    ' writes a small JSON file at every suite start and, throttled, as checks
+    ' complete -- the time (as a system tick, comparable across processes), the
+    ' phase, the suite, how many suites are done of how many, and this process's
+    ' id. A waiter measures silence from the LAST beat, not from the start.
+    ' ---------------------------------------------------------------------------
+    Public Sub SetHeartbeat(ByVal path As String, ByVal totalSuites As Long)
+        m_beatPath = path
+        m_beatTotal = totalSuites
+    End Sub
+
+    ' The whole run as JSON: the binary, the path of the module that ran, every
+    ' test keyed <module>.<check>, per-suite totals, and the summary fields
+    ' earlier hosts already read (tests_run, tests_passed, failures, suites).
+    ' The summary comes first and the tests object last, so a reader that finds
+    ' fields by scanning meets the totals before any test's content.
+    Public Function ToJson(ByVal modulePath As String) As String
+        If m_inSuite Then EndSuite()
+        ' The last beat says the suites are finished. What the host does next --
+        ' returning this JSON, closing Access -- is the host's to report.
+        Beat "done"
+
+        Dim out As String
+        out = "{" & JsonHelpers.JsonPair("binary", JsonHelpers.JsonString(m_binary)) & _
+              "," & JsonHelpers.JsonPair("path", JsonHelpers.JsonString(modulePath))
+        If Len(m_error) > 0 Then
+            out = out & "," & JsonHelpers.JsonPair("error", JsonHelpers.JsonString(m_error))
+        End If
+        out = out & "," & JsonHelpers.JsonPair("tests_run", CStr(m_run)) & _
+                    "," & JsonHelpers.JsonPair("tests_passed", CStr(m_passed)) & _
+                    "," & JsonHelpers.JsonPair("failures", "[" & m_failures & "]") & _
+                    "," & JsonHelpers.JsonPair("suites", CStr(m_suiteCount))
+
+        Dim suites As String
+        Dim s As Long
+        For s = 0 To m_suiteCount - 1
+            If s > 0 Then suites = suites & ","
+            suites = suites & "{" & JsonHelpers.JsonPair("name", JsonHelpers.JsonString(m_suiteName(s))) & _
+                              "," & JsonHelpers.JsonPair("durationMs", CStr(m_suiteMs(s))) & _
+                              "," & JsonHelpers.JsonPair("checks", CStr(m_suiteChecks(s))) & "}"
+        Next
+        out = out & "," & JsonHelpers.JsonPair("suite_results", "[" & suites & "]")
+
+        Dim tests As String
+        Dim i As Long
+        For i = 0 To m_count - 1
+            If i > 0 Then tests = tests & ","
+            tests = tests & JsonHelpers.JsonPair(m_module(i) & "." & m_proc(i), EntryJson(i))
+        Next
+        out = out & "," & JsonHelpers.JsonPair("tests", "{" & tests & "}") & "}"
+
+        Return out
+    End Function
+
+    ' ---------------------------------------------------------------------------
+
+    ' Writes one heartbeat, when a path is set. The suite is the one running, or
+    ' none once the run is done; suites_done counts the suites already closed.
+    Private Sub Beat(ByVal phase As String)
+        If Len(m_beatPath) = 0 Then Exit Sub
+        Dim suite As String
+        If phase <> "done" Then suite = m_curModule
+        Heartbeat.WriteBeat m_beatPath, phase, suite, m_suiteCount, m_beatTotal, 0
+        m_beatLast = GetTickCount64()
+    End Sub
+
+    ' The slot for a check in the CURRENT suite, created on first use. Searched
+    ' only within the current suite: the same name in another suite is another
+    ' test.
+    Private Function Slot(ByVal checkName As String) As Long
+        Dim i As Long
+        For i = m_curFirst To m_count - 1
+            If m_proc(i) = checkName Then Return i
+        Next
+
+        ReDim Preserve m_module(0 To m_count)
+        ReDim Preserve m_proc(0 To m_count)
+        ReDim Preserve m_shared(0 To m_count)
+        ReDim Preserve m_failed(0 To m_count)
+        ReDim Preserve m_errored(0 To m_count)
+        ReDim Preserve m_message(0 To m_count)
+        ReDim Preserve m_duration(0 To m_count)
+        ReDim Preserve m_asserts(0 To m_count)
+        ReDim Preserve m_seq(0 To m_count)
+        m_module(m_count) = m_curModule
+        m_proc(m_count) = checkName
+        m_shared(m_count) = m_curShared
+        m_count = m_count + 1
+        Return m_count - 1
+    End Function
+
+    ' Appends one assertion to a test and charges it the time since the last one.
+    Private Sub AddAssertion(ByVal idx As Long, ByVal passed As Boolean, ByVal context As String)
+        Dim nowTick As LongLong = GetTickCount64()
+        m_duration(idx) = m_duration(idx) + (nowTick - m_lastTick)
+        m_lastTick = nowTick
+
+        m_seq(idx) = m_seq(idx) + 1
+        Dim a As String
+        a = "{" & JsonHelpers.JsonPair("seq", CStr(m_seq(idx))) & _
+            "," & JsonHelpers.JsonPair("passed", JsonHelpers.JsonBool(passed))
+        If Len(context) > 0 Then a = a & "," & JsonHelpers.JsonPair("context", JsonHelpers.JsonString(context))
+        a = a & "}"
+        If Len(m_asserts(idx)) > 0 Then m_asserts(idx) = m_asserts(idx) & ","
+        m_asserts(idx) = m_asserts(idx) & a
+
+        m_run = m_run + 1
+        If passed Then m_passed = m_passed + 1
+    End Sub
+
+    ' The summary's failure string: "<module>.<check>: <message>". A suite's
+    ' own messages usually already begin "<check>: ", which is not repeated.
+    Private Sub AddFailure(ByVal checkName As String, ByVal context As String)
+        Dim detail As String = context
+        Dim prefix As String = checkName & ": "
+        If Left$(detail, Len(prefix)) = prefix Then detail = Mid$(detail, Len(prefix) + 1)
+        If Len(m_failures) > 0 Then m_failures = m_failures & ","
+        m_failures = m_failures & JsonHelpers.JsonString(m_curModule & "." & checkName & ": " & detail)
+    End Sub
+
+    Private Function EntryJson(ByVal i As Long) As String
+        Dim status As String
+        If m_errored(i) Then
+            status = "ERRORED"
+        ElseIf m_failed(i) Then
+            status = "FAILED"
+        Else
+            status = "PASSED"
+        End If
+
+        Dim tags As String
+        tags = JsonHelpers.JsonString("external") & "," & JsonHelpers.JsonString(LCase$(m_binary))
+        If m_shared(i) Then tags = tags & "," & JsonHelpers.JsonString("shared")
+
+        Dim e As String
+        e = "{" & JsonHelpers.JsonPair("moduleName", JsonHelpers.JsonString(m_module(i))) & _
+            "," & JsonHelpers.JsonPair("procName", JsonHelpers.JsonString(m_proc(i))) & _
+            "," & JsonHelpers.JsonPair("folder", JsonHelpers.JsonString("Tests." & m_binary)) & _
+            "," & JsonHelpers.JsonPair("line", "0") & _
+            "," & JsonHelpers.JsonPair("sourceType", JsonHelpers.JsonString("external")) & _
+            "," & JsonHelpers.JsonPair("status", JsonHelpers.JsonString(status)) & _
+            "," & JsonHelpers.JsonPair("durationMs", CStr(m_duration(i))) & _
+            "," & JsonHelpers.JsonPair("lastRunAt", JsonHelpers.JsonString(m_stamp)) & _
+            "," & JsonHelpers.JsonPair("tags", "[" & tags & "]") & _
+            "," & JsonHelpers.JsonPair("assertions", "[" & m_asserts(i) & "]")
+        If Len(m_message(i)) > 0 Then
+            e = e & "," & JsonHelpers.JsonPair("errorMessage", JsonHelpers.JsonString(m_message(i)))
+        End If
+        Return e & "}"
+    End Function
+
+    ' "yyyy-mm-dd hh:nn:ss", the form the add-in's runner writes. Built from the
+    ' date's parts: Format() substitutes the user's regional separators.
+    Private Function LocalStamp(ByVal d As Date) As String
+        Return CStr(Year(d)) & "-" & Two(Month(d)) & "-" & Two(Day(d)) & " " & _
+               Two(Hour(d)) & ":" & Two(Minute(d)) & ":" & Two(Second(d))
+    End Function
+
+    Private Function Two(ByVal n As Long) As String
+        Return Right$("0" & CStr(n), 2)
+    End Function
+
+End Class
