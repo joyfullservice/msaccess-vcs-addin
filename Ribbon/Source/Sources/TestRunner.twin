@@ -1,0 +1,204 @@
+[ClassId("9C6C4C4E-0ED2-4765-8192-38B356616A91")]
+[InterfaceId("C99AA7D0-5002-4312-A06C-F2427662EECF")]
+[EventInterfaceId("3F04047B-BFA1-4F91-9F3A-9DD3762BA6FE")]
+Class TestRunner
+
+    ' ===========================================================================
+    ' Runs this library's unit test suites and returns the merged result as JSON.
+    '
+    ' It is exposed as a COM class rather than a command-line switch because this
+    ' project builds an ActiveX DLL, and a DLL has no command line of its own.
+    ' Two hosts drive it:
+    '
+    '   - The add-in's test runner, in the add-in's own checkout, runs these
+    '     suites in a disposable second Access and shows every check as a test.
+    '   - From a shell, Ribbon\Tests\Invoke-RibbonTests.ps1. Use it rather than
+    '     New-Object -ComObject, which fails in .NET's COM adapter before the
+    '     library is reached; the script explains why and binds late instead.
+    '
+    ' The DLL must be registered first, so the ProgID resolves; a 32-bit host
+    ' reaches the 32-bit build and a 64-bit host the 64-bit one.
+    '
+    ' The returned JSON is a TestRecorder run: "binary", the "path" of the DLL
+    ' that actually ran, every check keyed <module>.<check> under "tests", the
+    ' per-suite "suite_results", and the summary earlier hosts read --
+    '     {"tests_run":N,"tests_passed":N,"failures":["..."],"suites":N}
+    ' RunAll takes an optional comma-separated list of suite names; an unknown
+    ' name runs nothing and is reported in a top-level "error" field.
+    ' ===========================================================================
+
+    [DispId(1)]
+    ' Runs every suite and reports how many were actually run.
+    '
+    ' The suite count exists because of a real near-miss in the companion
+    ' worker: a new suite was added and its module compiled, but the runner was
+    ' not re-imported, so the suite was never invoked while every test reported
+    ' passing. Nothing in the output distinguished that from a genuine pass.
+    '
+    ' The count reports what this build ACTUALLY ran. It cannot verify itself --
+    ' a stale copy of this file reports a stale count just as confidently -- so
+    ' the comparison has to be made from outside by whoever knows how many
+    ' suites should exist. That is why the number is published, not checked here.
+    ' heartbeatPath, when given, is where the run writes its heartbeat (see
+    ' TestRecorder.SetHeartbeat), so a waiter in another process can tell a slow
+    ' suite from a stuck one.
+    Public Function RunAll(Optional ByVal moduleFilter As String = vbnullstring, _
+                           Optional ByVal heartbeatPath As String = vbnullstring) As String
+        On Error GoTo Failed
+
+        Dim rec As New TestRecorder
+        rec.Init "Library"
+
+        ' A name that matches no suite is refused before anything runs. Running
+        ' the rest would report a green result for a request that was wrong.
+        Dim strUnknown As String
+        strUnknown = SuiteFilter.UnknownNames(moduleFilter, LIBRARY_SUITES)
+        If Len(strUnknown) > 0 Then
+            rec.SetError "unknown suite(s): " & strUnknown & "; known: " & LIBRARY_SUITES
+            Return rec.ToJson(ModuleIdentity.OwnModulePath())
+        End If
+
+        rec.SetHeartbeat heartbeatPath, SuiteFilter.CountSelected(moduleFilter, LIBRARY_SUITES)
+
+        ' Whatever recorder was attached is handed back afterwards rather than
+        ' detached, so a run started inside another leaves the outer one intact.
+        Dim previous As TestRecorder
+        Set previous = TestLog.Attach(rec)
+        Dim names() As String = Split(LIBRARY_SUITES, ",")
+        Dim i As Long
+        For i = 0 To UBound(names)
+            If SuiteFilter.Selects(moduleFilter, names(i)) Then RunSuite(rec, names(i))
+        Next
+        TestLog.Restore previous
+
+        Return rec.ToJson(ModuleIdentity.OwnModulePath())
+
+Failed:
+        ' Even the test runner honours the contract it is testing: report the
+        ' failure as data rather than letting a dialog appear in the host process.
+        TestLog.Restore previous
+        Return "{""tests_run"":0,""tests_passed"":0,""failures"":[" & _
+               JsonHelpers.JsonString("TestRunner.RunAll raised: " & Err.Description) & "]}"
+    End Function
+
+    ' Every suite this library runs, in run order. Also the list a filter's
+    ' names are checked against, so a suite missing from here cannot be asked
+    ' for.
+    Private Const LIBRARY_SUITES As String = _
+        "ErrorBoundaryTests,JobWaitTests,ContractTests,DialogPolicyTests,VbeModeTests," & _
+        "RemedyPolicyTests,WindowOpsTests,ObserverReportTests,ObserverPolicyTests,TestRecorderTests"
+
+    ' Runs one suite inside its own error handler, so a suite that raises is
+    ' recorded as ERRORED and the suites after it still run.
+    Private Sub RunSuite(ByVal rec As TestRecorder, ByVal suiteName As String)
+        ' The suites that come from the shared package, and so also run in the
+        ' worker -- tagged, so a host can pick them out.
+        Dim blnShared As Boolean
+        Select Case suiteName
+            Case "DialogPolicyTests", "VbeModeTests", "WindowOpsTests", _
+                 "RemedyPolicyTests", "ContractTests", "TestRecorderTests"
+                blnShared = True
+        End Select
+
+        rec.BeginSuite suiteName, blnShared
+        On Error GoTo Raised
+
+        Select Case suiteName
+        ' The recorder that reports a run, from the shared package. Run on both
+        ' sides like ContractTests below: this library compiles it too.
+        Case "TestRecorderTests":   TestRecorderTests.RunAll()
+        Case "ErrorBoundaryTests":  ErrorBoundaryTests.RunAll()
+        Case "JobWaitTests":        JobWaitTests.RunAll()
+
+        ' Ribbon-only: it covers how the in-process observer REPORTS what it
+        ' saw, and InProcObserver lives here. Written after three live runs
+        ' shipped a button caption where the dialog's message belonged --
+        ' detection and classification were right, the field a human reads was
+        ' not, and no unit test looked at it.
+        Case "ObserverReportTests": ObserverReportTests.RunAll()
+
+        ' Ribbon-only too: WHICH dialogs that observer may close, and in which
+        ' context. A compile error from the scratch companion's compile gate and
+        ' one raised while code runs are the same dialog; only the context the
+        ' caller declared tells them apart, and these pin that in both directions.
+        Case "ObserverPolicyTests": ObserverPolicyTests.RunAll()
+
+        ' These three came from the worker with the modules they cover, when
+        ' DialogPolicy, VbeMode and RemedyPolicy moved into the shared package.
+        ' They run on BOTH sides for the same reason ContractTests does: this
+        ' library now compiles that code, and a suite that only ran in the other
+        ' binary would leave this one's usage unguarded.
+        '
+        ' Registering them here is not optional bookkeeping. A suite that is
+        ' compiled in but never invoked reports nothing while every test in it
+        ' appears to pass -- the exact failure the note above this function
+        ' describes, and the reason the suite COUNT is published.
+        Case "DialogPolicyTests":   DialogPolicyTests.RunAll()
+        Case "VbeModeTests":        VbeModeTests.RunAll()
+        Case "RemedyPolicyTests":   RemedyPolicyTests.RunAll()
+
+        ' WindowOpsTests came across with WindowProbe itself. It matters MORE on
+        ' this side than on the worker's: the foreground ladder's outcome depends
+        ' on whether the calling process is the foreground process, and Access
+        ' frequently is where a background EXE almost never is. Running it here is
+        ' how that asymmetry stays visible.
+        Case "WindowOpsTests":      WindowOpsTests.RunAll()
+
+        ' Lives in the shared package and runs in the worker's suite too, so a
+        ' drift in the values the two components must agree on fails on both
+        ' sides rather than only wherever it was introduced.
+        Case "ContractTests":       ContractTests.RunAll()
+
+        ' THERE IS NO UNIT SUITE FOR VbaReflection, DELIBERATELY.
+        '
+        ' There was one, driving a FakeTypeInfo double. It was removed rather
+        ' than repaired, and the reason is worth keeping so nobody helpfully
+        ' writes it again.
+        '
+        ' The production signatures take a real ITypeInfo -- an IUnknown-only
+        ' COM interface. A tB class cannot implement one, so passing a double
+        ' raises E_NOINTERFACE before the first assertion runs. The suite was
+        ' reporting 0 of its own tests while the overall line still read
+        ' 75/76, because the other suites supplied every pass. A green number
+        ' that counts nothing is worse than a red one.
+        '
+        ' The double could not be fixed by adding members either: the obstacle
+        ' is the type system, not the API surface. The only way to make it fit
+        ' would be to widen the signatures to Object -- which is exactly the
+        ' widening that caused three separate defects in that file, each one a
+        ' crash or a misleading E_NOINTERFACE.
+        '
+        ' What the suite was written to check -- that every acquisition is
+        ' released, including when the step after it raises -- is now checked
+        ' where it is actually decided: at process shutdown, against real COM,
+        ' by Ribbon/Tests/Invoke-ReflectionProbe.ps1. A leak and an
+        ' over-release both return the correct answer at the call site, so no
+        ' in-process assertion could have caught either.
+
+        Case Else
+            ' Listed in LIBRARY_SUITES but not dispatched here: a wiring mistake,
+            ' reported rather than silently running nothing.
+            rec.SuiteRaised 0, "suite is listed but has no dispatch entry: " & suiteName
+        End Select
+
+        rec.EndSuite
+        Exit Sub
+
+    Raised:
+        rec.SuiteRaised Err.Number, Err.Description
+        rec.EndSuite
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' Drives a boundary that has no error handler of its own.
+    '
+    ' Deliberately kept OUT of RunAll, and deliberately carrying no handler
+    ' itself -- a handler here would catch the error and defeat the test.
+    ' Read the warning on FaultInjection.UnhandledBoundary before calling this:
+    ' it must only ever run in a child process the caller can terminate.
+    ' ---------------------------------------------------------------------------
+    Public Function RunUnhandledProbe() As String
+        Return FaultInjection.UnhandledBoundary()
+    End Function
+
+End Class

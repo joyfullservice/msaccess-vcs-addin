@@ -1,0 +1,174 @@
+Module ObserverReportTests
+
+    ' ===========================================================================
+    ' Tests for what the observer REPORTS, as distinct from what it detects.
+    '
+    ' WHY THIS SUITE EXISTS. Detection and classification were both correct from
+    ' the first live run; the field a human actually reads was not. Every
+    ' observed report carried "OK" -- a button caption -- where the message
+    ' belonged, and it survived from the first prototype into production because nothing
+    ' asserted it. The unit tests that existed checked the add-in's envelope
+    ' shape, not this parse.
+    '
+    ' THE ENVELOPES BELOW ARE REAL. Both are copied from live captures against a
+    ' running Access instance, control ids and text in the order the enumeration
+    ' actually returned them. Synthesising them would have reproduced whatever
+    ' assumption caused the defect -- the whole reason the bug existed is that
+    ' the message was assumed to come first.
+    '
+    ' None of this needs a dialog, a thread or Access: the parse is a pure
+    ' function of an envelope, reached through InProcObserver.MessageTextForTest.
+    ' ===========================================================================
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+
+    Private Sub Reset()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEqStr(ByVal testName As String, _
+                           ByVal expected As String, _
+                           ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+
+    ' -- the fixtures, verbatim from live runs -------------------------------
+
+    ' A MsgBox raised by payload code. Two controls: OK, then the message.
+    Private Function MessageBoxEnvelope() As String
+        Return "{""id"":""find_dialog"",""success"":true,""dialog_found"":true," & _
+               """hwnd"":""7606972"",""control_ids"":[2,65535]," & _
+               """control_text"":[""OK"",""Chain test - the observer should see this""]," & _
+               """windows_visited"":480}"
+    End Function
+
+    ' The VBIDE's reset prompt. FIVE controls, and note slot 3: an EMPTY static
+    ' that is not the message. A naive "first static wins" would return "".
+    Private Function ResetConfirmEnvelope() As String
+        Return "{""id"":""find_dialog"",""success"":true,""dialog_found"":true," & _
+               """hwnd"":""2033944"",""control_ids"":[1,2,9,20,65535]," & _
+               """control_text"":[""OK"",""Cancel"",""Help"",""""," & _
+               """This action will reset your project, proceed anyway?""]," & _
+               """windows_visited"":480}"
+    End Function
+
+
+    Public Function RunAll() As String
+        Reset()
+
+        Dim strMsg As String
+
+        ' -- the defect itself, both kinds -----------------------------------
+        '
+        ' Asserted as equality rather than "not OK". A test that only rejected
+        ' the button caption would pass on an empty string, which is the other
+        ' way this can be wrong.
+        strMsg = InProcObserver.MessageTextForTest(MessageBoxEnvelope())
+        CheckEqStr "MessageBox_ReportsTheMessage", _
+            "Chain test - the observer should see this", strMsg
+
+        strMsg = InProcObserver.MessageTextForTest(ResetConfirmEnvelope())
+        CheckEqStr "ResetConfirm_ReportsTheMessage", _
+            "This action will reset your project, proceed anyway?", strMsg
+
+        ' -- and never the button, stated separately --------------------------
+        '
+        ' The regression is named in its own assertion so a future failure says
+        ' what went wrong rather than just printing two strings.
+        Check "MessageBox_NeverReportsTheButton", _
+            InProcObserver.MessageTextForTest(MessageBoxEnvelope()) <> "OK"
+        Check "ResetConfirm_NeverReportsTheButton", _
+            InProcObserver.MessageTextForTest(ResetConfirmEnvelope()) <> "OK"
+
+        ' -- the empty static at slot 3 is skipped ----------------------------
+        Check "ResetConfirm_SkipsTheEmptyStatic", _
+            Len(InProcObserver.MessageTextForTest(ResetConfirmEnvelope())) > 0
+
+        ' -- position is not what identifies it -------------------------------
+        '
+        ' Same dialog with a button appended AFTER the static. If the parse were
+        ' still positional, or took the last element, this breaks. The static is
+        ' at slot 4 of 6 here and must still win.
+        Dim strReordered As String
+        strReordered = "{""dialog_found"":true,""control_ids"":[1,2,9,20,65535,7]," & _
+                       """control_text"":[""OK"",""Cancel"",""Help"",""""," & _
+                       """This action will reset your project, proceed anyway?""," & _
+                       """Extra""]}"
+        CheckEqStr "StaticFoundByIdNotByPosition", _
+            "This action will reset your project, proceed anyway?", _
+            InProcObserver.MessageTextForTest(strReordered)
+
+        ' -- a message containing a quote does not truncate or shift ----------
+        '
+        ' The escape walk exists for exactly this. A runtime error message
+        ' quotes its error number -- Run-time error '11' -- so this is the
+        ' common case, not an exotic one.
+        Dim strQuoted As String
+        strQuoted = "{""dialog_found"":true,""control_ids"":[2,65535]," & _
+                    """control_text"":[""OK"",""Run-time error \""11\"": Division by zero""]}"
+        CheckEqStr "QuotedMessageSurvivesIntact", _
+            "Run-time error \""11\"": Division by zero", _
+            InProcObserver.MessageTextForTest(strQuoted)
+
+        ' -- degenerate shapes return empty, and none of them raise -----------
+        '
+        ' An observer thread has no frame above it to catch anything, so a parse
+        ' that raises takes the observation with it. Empty is the honest answer
+        ' for a window with no label; a crash is not.
+        CheckEqStr "NoStatic_ReturnsEmpty", "", _
+            InProcObserver.MessageTextForTest( _
+                "{""control_ids"":[1,2],""control_text"":[""OK"",""Cancel""]}")
+        CheckEqStr "NoControlsAtAll_ReturnsEmpty", "", _
+            InProcObserver.MessageTextForTest( _
+                "{""control_ids"":[],""control_text"":[]}")
+        CheckEqStr "NoDialogFound_ReturnsEmpty", "", _
+            InProcObserver.MessageTextForTest( _
+                "{""dialog_found"":false,""windows_visited"":412}")
+        CheckEqStr "EmptyInput_ReturnsEmpty", "", _
+            InProcObserver.MessageTextForTest("")
+        CheckEqStr "GarbageInput_ReturnsEmpty", "", _
+            InProcObserver.MessageTextForTest("not json at all")
+
+        ' -- more ids than text, which is a malformed envelope ----------------
+        '
+        ' The two arrays are emitted positionally parallel by
+        ' WindowProbe.CollectControls. If that contract is ever broken the parse
+        ' must degrade to empty rather than return a neighbouring string.
+        CheckEqStr "RaggedArrays_ReturnEmptyNotNeighbour", "", _
+            InProcObserver.MessageTextForTest( _
+                "{""control_ids"":[1,2,65535],""control_text"":[""OK"",""Cancel""]}")
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

@@ -1,0 +1,89 @@
+Module FaultInjection
+
+    ' ===========================================================================
+    ' Test support: a stand-in exported entry point that can be made to fail in
+    ' several different ways on demand.
+    '
+    ' It is written exactly the way every real exported entry point in this
+    ' library must be written, so it doubles as the reference example of the
+    ' pattern: do the work and return Success(); and on any error whatsoever,
+    ' return Failure() rather than letting the error out.
+    ' ===========================================================================
+
+    Public Const FAULT_NONE           As Long = 0   ' succeed normally
+    Public Const FAULT_RAISE          As Long = 1   ' explicit Err.Raise
+    Public Const FAULT_DIVIDE_BY_ZERO As Long = 2   ' runtime error, not raised by us
+    Public Const FAULT_NESTED         As Long = 3   ' error thrown a call deeper
+    Public Const FAULT_AFTER_PARTIAL  As Long = 4   ' error after work has begun
+
+    Public Const OPERATION_NAME       As String = "fault_injection"
+
+    ' ---------------------------------------------------------------------------
+    ' The boundary under test. Whatever happens inside, this returns an envelope.
+    ' ---------------------------------------------------------------------------
+    Public Function ExportedBoundary(ByVal faultMode As Long) As String
+        On Error GoTo Failed
+
+        Select Case faultMode
+
+            Case FAULT_NONE
+                ' nothing to do -- fall through to the success return
+
+            Case FAULT_RAISE
+                Err.Raise 5, "FaultInjection.ExportedBoundary", "injected failure"
+
+            Case FAULT_DIVIDE_BY_ZERO
+                Dim lngZero As Long
+                lngZero = 0
+                Dim lngResult As Long
+                lngResult = 1 \ lngZero
+
+            Case FAULT_NESTED
+                RaiseFromDeeper()
+
+            Case FAULT_AFTER_PARTIAL
+                Dim strPartial As String
+                strPartial = "work already done"
+                Err.Raise 9, "FaultInjection.ExportedBoundary", "failed after " & strPartial
+
+            Case Else
+                Err.Raise 5, "FaultInjection.ExportedBoundary", "unknown fault mode"
+
+        End Select
+
+        Return ErrorBoundary.Success(OPERATION_NAME, "")
+
+Failed:
+        Return ErrorBoundary.Failure(OPERATION_NAME, Err.Number, Err.Description)
+    End Function
+
+    ' A call one level down, so the handler above is proven to catch errors that
+    ' did not originate in its own frame.
+    Private Sub RaiseFromDeeper()
+        Err.Raise 13, "FaultInjection.RaiseFromDeeper", "injected failure from a nested call"
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' A boundary with NO error handler of its own, used to confirm what actually
+    ' happens when an error escapes an exported entry point unhandled.
+    '
+    ' DO NOT copy this shape into real code. It is precisely the anti-pattern the
+    ' error contract forbids; it exists only so that behaviour can be tested.
+    '
+    ' What it establishes: at a COM entry point the runtime marshals the error
+    ' back to the caller as a COM error, so it arrives as a reportable failure
+    ' rather than as UI. That is worth a standing test, because the day it stops
+    ' being true the error becomes a modal dialog, and a modal dialog in a
+    ' process with no interactive user blocks that process until something kills
+    ' it -- which is the failure the whole error contract exists to prevent.
+    '
+    ' For that reason, call this ONLY from a disposable child process the caller
+    ' is prepared to terminate. The test for a hang must not be able to hang the
+    ' test host.
+    ' ---------------------------------------------------------------------------
+    Public Function UnhandledBoundary() As String
+        Err.Raise 5, "FaultInjection.UnhandledBoundary", "unhandled failure with no local handler"
+        Return "unreachable"
+    End Function
+
+End Module

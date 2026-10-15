@@ -1,0 +1,122 @@
+Module ObserverPolicyTests
+
+    ' ===========================================================================
+    ' Tests for WHICH dialogs the in-process observer may dismiss, and in which
+    ' context -- InProcObserver.DismissAllowedFor and DisabledInConfig.
+    '
+    ' THE ONE DISTINCTION THAT MATTERS. A compile error raised by the scratch
+    ' companion's compile gate and one raised while code runs are the SAME
+    ' dialog, with the same control ids. After OK, the first leaves design mode
+    ' and the gate has its answer; the second leaves break mode, the call ends in
+    ' 40040, and clearing the break resets the user's module state. Both were
+    ' measured. So the kind alone must never be enough to dismiss a compile
+    ' error: the caller's declared context decides, and these tests pin that
+    ' down in both directions.
+    '
+    ' Pure functions: no thread, no dialog, no Access, no file.
+    ' ===========================================================================
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+
+    Private Sub Reset()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+
+    Public Function RunAll() As String
+        Reset()
+
+        ' -- the compile gate: the one context a compile error may be closed in
+        Check "CompileError_AllowedInTheGate", _
+            InProcObserver.DismissAllowedFor(DialogPolicy.KIND_COMPILE_ERROR, True)
+
+        ' -- and never while code runs: same dialog, break mode after OK ------
+        Check "CompileError_DeclinedOutsideTheGate", _
+            Not InProcObserver.DismissAllowedFor(DialogPolicy.KIND_COMPILE_ERROR, False)
+
+        ' -- the reset prompt: resolved by Cancel in either context ------------
+        Check "ResetConfirm_AllowedOutsideTheGate", _
+            InProcObserver.DismissAllowedFor(DialogPolicy.KIND_RESET_CONFIRM, False)
+        Check "ResetConfirm_AllowedInTheGate", _
+            InProcObserver.DismissAllowedFor(DialogPolicy.KIND_RESET_CONFIRM, True)
+
+        ' -- the gate widens the list by ONE kind, no more ---------------------
+        '
+        ' A runtime error or a message box cannot come from a compile, so
+        ' allowing them in the gate would never help -- and if one did appear
+        ' there, it would mean something is running that the caller said was not.
+        Check "RuntimeError_DeclinedInTheGate", _
+            Not InProcObserver.DismissAllowedFor(DialogPolicy.KIND_RUNTIME_ERROR, True)
+        Check "RuntimeError_DeclinedOutsideTheGate", _
+            Not InProcObserver.DismissAllowedFor(DialogPolicy.KIND_RUNTIME_ERROR, False)
+        Check "MessageBox_DeclinedInTheGate", _
+            Not InProcObserver.DismissAllowedFor(DialogPolicy.KIND_MESSAGE_BOX, True)
+        Check "MessageBox_DeclinedOutsideTheGate", _
+            Not InProcObserver.DismissAllowedFor(DialogPolicy.KIND_MESSAGE_BOX, False)
+        Check "Unrecognised_DeclinedInTheGate", _
+            Not InProcObserver.DismissAllowedFor(DialogPolicy.KIND_UNRECOGNISED, True)
+        Check "EmptyKind_DeclinedInTheGate", _
+            Not InProcObserver.DismissAllowedFor("", True)
+
+        ' -- configuration can switch the gate's dismissal off ----------------
+        Check "Config_DisablesCompileError", _
+            InProcObserver.DisabledInConfig("{""disabled"":[""compile_error""]}", DialogPolicy.KIND_COMPILE_ERROR)
+        Check "Config_DisablesOnlyWhatItNames", _
+            Not InProcObserver.DisabledInConfig("{""disabled"":[""reset_confirm""]}", DialogPolicy.KIND_COMPILE_ERROR)
+
+        ' -- a name that merely CONTAINS the kind does not switch it off -------
+        Check "Config_MatchesWholeQuotedNamesOnly", _
+            Not InProcObserver.DisabledInConfig("{""disabled"":[""compile_error_extra""]}", DialogPolicy.KIND_COMPILE_ERROR)
+
+        ' -- absent or unreadable configuration disables nothing --------------
+        '
+        ' The file can only narrow. Failing to read it must not narrow either:
+        ' it would silently turn the gate back into a wedge.
+        Check "Config_EmptyDisablesNothing", _
+            Not InProcObserver.DisabledInConfig("", DialogPolicy.KIND_COMPILE_ERROR)
+        Check "Config_GarbageDisablesNothing", _
+            Not InProcObserver.DisabledInConfig("not json at all", DialogPolicy.KIND_COMPILE_ERROR)
+
+        ' -- when a sighting may try a dismissal --------------------------------
+        '
+        ' A dialog still being built classifies as unrecognised; a later poll that
+        ' recognises it must still be allowed its one attempt.
+        Check "Attempt_FirstSighting", _
+            InProcObserver.ShouldAttemptDismissal("", 0)
+        Check "Attempt_AgainAfterNotRecognised", _
+            InProcObserver.ShouldAttemptDismissal(InProcObserver.OUTCOME_NOT_RECOGNISED, 0)
+        Check "Attempt_NeverAfterDeclined", _
+            Not InProcObserver.ShouldAttemptDismissal(InProcObserver.OUTCOME_DECLINED_UNSAFE, 0)
+        Check "Attempt_NeverAfterAPress", _
+            Not InProcObserver.ShouldAttemptDismissal(InProcObserver.OUTCOME_DISMISSED, 1)
+        Check "Attempt_NeverTwiceWhenThePressDidNotClose", _
+            Not InProcObserver.ShouldAttemptDismissal(InProcObserver.OUTCOME_PRESS_DID_NOT_CLOSE, 1)
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module

@@ -1,0 +1,117 @@
+Module ErrorBoundaryTests
+
+    ' ===========================================================================
+    ' Tests for the exported-boundary error contract.
+    '
+    ' The contract has one job: an exported entry point must RETURN its failures.
+    ' It must never raise to its caller, and it must never put a window on screen.
+    ' The window check is the important half -- see WindowProbe for why an
+    ' error-shaped return value alone does not prove the contract was honoured.
+    ' ===========================================================================
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String   ' JSON-string array elements, comma-separated
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=" & expected & " actual=" & actual)
+        End If
+    End Sub
+
+    Public Function RunAll() As String
+        Reset()
+
+        ' -- Happy path -------------------------------------------------------
+        ' A call that does not fault returns a success envelope.
+        Dim strOk As String
+        strOk = FaultInjection.ExportedBoundary(FaultInjection.FAULT_NONE)
+        Check "Happy_ReturnsNonEmpty", Len(strOk) > 0
+        Check "Happy_SuccessIsTrue", JsonHelpers.ParseBool(strOk, "success")
+        CheckEq "Happy_CarriesOperationId", FaultInjection.OPERATION_NAME, _
+            JsonHelpers.ParseString(strOk, "id")
+
+        ' -- Each fault mode returns a failure envelope, not an exception ------
+        CheckFaultReturnsFailure "Raise", FaultInjection.FAULT_RAISE, 5
+        CheckFaultReturnsFailure "DivideByZero", FaultInjection.FAULT_DIVIDE_BY_ZERO, 11
+        CheckFaultReturnsFailure "Nested", FaultInjection.FAULT_NESTED, 13
+        CheckFaultReturnsFailure "AfterPartial", FaultInjection.FAULT_AFTER_PARTIAL, 9
+
+        ' -- The error must not survive the call ------------------------------
+        ' If the boundary leaves Err populated, the next unrelated caller sees a
+        ' stale error and misattributes it.
+        Err.Clear
+        FaultInjection.ExportedBoundary(FaultInjection.FAULT_RAISE)
+        Check "ErrClearedOnReturn", Err.Number = 0
+
+        ' -- Layer 2: an error inside an AddressOf callback stays inside it ----
+        Check "CallbackFaultContained", WindowProbe.CallbackFaultIsContained()
+
+        ' -- No fault mode may create a window --------------------------------
+        ' Asserted last so that any window opened by an earlier assertion is
+        ' still standing and gets caught here.
+        Check "NoDialogAfterAllFaults", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' One fault mode: assert it comes back as a failure envelope carrying the
+    ' error number and a description, with no window created and nothing raised.
+    ' ---------------------------------------------------------------------------
+    Private Sub CheckFaultReturnsFailure(ByVal label As String, _
+                                         ByVal faultMode As Long, _
+                                         ByVal expectedNumber As Long)
+        Dim lngWindowsBefore As Long
+        lngWindowsBefore = WindowProbe.ProcessWindowCount()
+
+        Dim strResult As String
+        strResult = FaultInjection.ExportedBoundary(faultMode)
+
+        Check label & "_ReturnsNonEmpty", Len(strResult) > 0
+        Check label & "_SuccessIsFalse", Not JsonHelpers.ParseBool(strResult, "success")
+        CheckEq label & "_CarriesErrorNumber", CStr(expectedNumber), _
+            CStr(JsonHelpers.ParseLong(strResult, "error_number"))
+        Check label & "_CarriesDescription", _
+            Len(JsonHelpers.ParseString(strResult, "error_message")) > 0
+        Check label & "_NoWindowCreated", _
+            WindowProbe.ProcessWindowCount() = lngWindowsBefore
+        Check label & "_NoDialogPresent", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+    End Sub
+
+End Module

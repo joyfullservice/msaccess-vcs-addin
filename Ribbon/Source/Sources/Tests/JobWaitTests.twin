@@ -1,0 +1,263 @@
+Module JobWaitTests
+
+    ' ===========================================================================
+    ' Tests for the in-process wait a VBA caller makes while a job runs.
+    '
+    ' All of these run WITHOUT Access driving anything: the wait is kernel
+    ' objects plus COM dispatch, so its outcomes are directly testable here.
+    ' What CANNOT be tested from here is what the wait lets through while it
+    ' holds the apartment -- that needs a live instance and a caller from
+    ' outside, and it was measured separately before this class was written.
+    '
+    ' The guards get the most attention because they are the part that must
+    ' hold when everything else is going wrong.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function GetTickCount64 Lib "kernel32" () As LongLong
+    Private Declare PtrSafe Function CreateEventW Lib "kernel32" _
+        (ByVal lpEventAttributes As LongPtr, ByVal bManualReset As Long, _
+         ByVal bInitialState As Long, ByVal lpName As LongPtr) As LongPtr
+    Private Declare PtrSafe Function SetEvent Lib "kernel32" (ByVal hEvent As LongPtr) As Long
+    Private Declare PtrSafe Function CloseHandle Lib "kernel32" (ByVal hObject As LongPtr) As Long
+    Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+
+    Private Const TIMEOUT_SHORT_MS As Long = 300
+    Private Const PID_NOT_RUNNING  As Long = 999999
+
+    Private totalRun    As Long
+    Private totalPassed As Long
+    Private failures    As String
+    Private seq         As Long
+
+    ' Dialogs the host already had when this suite started. "No dialog
+    ' created" means none beyond these: a host such as Access may own
+    ' dialogs of its own that this suite had nothing to do with.
+    Private m_dialogsAtStart As String
+
+    Private Sub Reset()
+        m_dialogsAtStart = WindowProbe.DialogSnapshot()
+        totalRun = 0
+        totalPassed = 0
+        failures = ""
+        seq = 0
+    End Sub
+
+    Private Sub Pass()
+        TestLog.Pass()
+        totalRun = totalRun + 1
+        totalPassed = totalPassed + 1
+    End Sub
+
+    Private Sub Fail(ByVal msg As String)
+        TestLog.Fail(msg)
+        totalRun = totalRun + 1
+        If Len(failures) > 0 Then failures = failures & ","
+        failures = failures & JsonHelpers.JsonString(msg)
+    End Sub
+
+    Private Sub Check(ByVal testName As String, ByVal condition As Boolean)
+        TestLog.Named testName
+        If condition Then Pass() Else Fail(testName & ": condition was False")
+    End Sub
+
+    Private Sub CheckEq(ByVal testName As String, ByVal expected As String, ByVal actual As String)
+        TestLog.Named testName
+        If expected = actual Then
+            Pass()
+        Else
+            Fail(testName & ": expected=[" & expected & "] actual=[" & actual & "]")
+        End If
+    End Sub
+
+    Private Function UniqueTag() As String
+        seq = seq + 1
+        Return "MSAccessVCSJobWait_" & CStr(GetTickCount64()) & "_" & CStr(seq)
+    End Function
+
+    Private Function UniquePath() As String
+        Return Environ("TEMP") & "\" & UniqueTag() & ".json"
+    End Function
+
+    Private Function UniqueEventName() As String
+        Return "Local\" & UniqueTag()
+    End Function
+
+    Private Sub WriteFile(ByVal path As String, ByVal content As String)
+        On Error Resume Next
+        Dim oStream As Object
+        Set oStream = CreateObject("ADODB.Stream")
+        oStream.Type = 2
+        oStream.Charset = "utf-8"
+        oStream.Open
+        oStream.WriteText content
+        oStream.SaveToFile path, 2
+        oStream.Close
+        Err.Clear
+    End Sub
+
+    Private Sub DeleteIfPresent(ByVal path As String)
+        On Error Resume Next
+        Dim oFso As Object
+        Set oFso = CreateObject("Scripting.FileSystemObject")
+        If oFso.FileExists(path) Then oFso.DeleteFile(path)
+        Err.Clear
+    End Sub
+
+    Private Function CountOwnTempFiles() As Long
+        On Error Resume Next
+        Dim oFso As Object
+        Set oFso = CreateObject("Scripting.FileSystemObject")
+        Dim oFolder As Object
+        Set oFolder = oFso.GetFolder(Environ("TEMP"))
+        Dim lngCount As Long
+        Dim oFile As Object
+        For Each oFile In oFolder.Files
+            If Left(oFile.Name, 19) = "MSAccessVCSJobWait_" Then lngCount = lngCount + 1
+        Next
+        If Err.Number <> 0 Then Err.Clear
+        Return lngCount
+    End Function
+
+    Public Function RunAll() As String
+        Reset()
+
+        Dim waiter As JobWait
+        Set waiter = New JobWait
+        waiter.ResetDiagnostics
+
+        Dim strEnvelope As String
+        Dim strPath     As String
+        Dim strEvent    As String
+
+        ' -- a result already there completes at once ------------------------
+        strPath = UniquePath()
+        strEvent = UniqueEventName()
+        WriteFile strPath, "{""ok"":true}"
+
+        strEnvelope = waiter.WaitForResult(strPath, strEvent, "", 0, 5000)
+        CheckEq "ExistingResult_Completes", "completed", _
+            JsonHelpers.ParseString(strEnvelope, "wait_status")
+        Check "ExistingResult_CarriesPayload", _
+            Len(JsonHelpers.ParseString(strEnvelope, "payload")) > 0
+        DeleteIfPresent strPath
+
+        ' -- nothing published: a timeout, not a hang -------------------------
+        Dim llStart As LongLong
+        llStart = GetTickCount64()
+        strEnvelope = waiter.WaitForResult(UniquePath(), UniqueEventName(), "", 0, TIMEOUT_SHORT_MS)
+        Dim lngElapsed As Long
+        lngElapsed = CLng(GetTickCount64() - llStart)
+
+        CheckEq "NoResult_TimesOut", "timed_out", JsonHelpers.ParseString(strEnvelope, "wait_status")
+        Check "NoResult_WaitedAboutTheTimeout", lngElapsed >= (TIMEOUT_SHORT_MS - 100)
+        Check "NoResult_DidNotHang", lngElapsed <= (TIMEOUT_SHORT_MS + 3000)
+
+        ' -- a cancellation marker is observed --------------------------------
+        strPath = UniquePath()
+        WriteFile strPath & ".cancel", "cancelled"
+        strEnvelope = waiter.WaitForResult(strPath, UniqueEventName(), UniqueEventName(), 0, 5000)
+        CheckEq "CancelMarker_Observed", "cancelled", _
+            JsonHelpers.ParseString(strEnvelope, "wait_status")
+        DeleteIfPresent strPath & ".cancel"
+
+        ' -- a result outranks a cancellation ---------------------------------
+        ' A job that finished and was then cancelled has finished. Reporting it
+        ' as cancelled would discard a result that exists and send the caller to
+        ' redo work that already succeeded.
+        strPath = UniquePath()
+        WriteFile strPath, "{""done"":true}"
+        WriteFile strPath & ".cancel", "cancelled"
+        strEnvelope = waiter.WaitForResult(strPath, UniqueEventName(), UniqueEventName(), 0, 5000)
+        CheckEq "ResultBeatsCancel", "completed", _
+            JsonHelpers.ParseString(strEnvelope, "wait_status")
+        DeleteIfPresent strPath
+        DeleteIfPresent strPath & ".cancel"
+
+        ' -- a dead worker is reported as death, not as a timeout -------------
+        strEnvelope = waiter.WaitForResult(UniquePath(), UniqueEventName(), "", PID_NOT_RUNNING, 5000)
+        CheckEq "DeadWorker_Reported", "worker_died", _
+            JsonHelpers.ParseString(strEnvelope, "wait_status")
+
+        ' A pid of 0 means "do not watch". Reading it as a dead process would
+        ' make every wait without a pid report death.
+        strEnvelope = waiter.WaitForResult(UniquePath(), UniqueEventName(), "", 0, TIMEOUT_SHORT_MS)
+        CheckEq "ZeroPid_NotDeath", "timed_out", JsonHelpers.ParseString(strEnvelope, "wait_status")
+
+        ' -- THE GUARDS ------------------------------------------------------
+        ' The payload guard: a caller that has declared a payload running must
+        ' not get a wait underneath it.
+        waiter.ResetDiagnostics
+        waiter.SetPayloadActive True
+        strEnvelope = waiter.WaitForResult(UniquePath(), UniqueEventName(), "", 0, TIMEOUT_SHORT_MS)
+
+        Check "PayloadGuard_Refuses", Not JsonHelpers.ParseBool(strEnvelope, "success")
+        ' The refusal must say WHICH guard fired. A caller that cannot tell why
+        ' it was refused cannot fix it.
+        Check "PayloadGuard_NamesItself", _
+            InStr(LCase(JsonHelpers.ParseString(strEnvelope, "error_message")), "payload") > 0
+        Check "PayloadGuard_Counted", JsonHelpers.ParseLong(waiter.DiagnosticsJson(), "refused_payload") = 1
+        ' A refusal must be immediate, not a refusal after sitting out the wait.
+        Check "PayloadGuard_RefusesImmediately", _
+            JsonHelpers.ParseLong(waiter.DiagnosticsJson(), "wait_count") = 0
+
+        waiter.SetPayloadActive False
+        strEnvelope = waiter.WaitForResult(UniquePath(), UniqueEventName(), "", 0, 100)
+        CheckEq "PayloadGuard_ClearsAgain", "timed_out", _
+            JsonHelpers.ParseString(strEnvelope, "wait_status")
+
+        ' -- diagnostics -------------------------------------------------------
+        waiter.ResetDiagnostics
+        Dim strDiag As String
+        strDiag = waiter.DiagnosticsJson()
+        CheckEq "Diagnostics_ResetDepth", "0", CStr(JsonHelpers.ParseLong(strDiag, "depth"))
+        CheckEq "Diagnostics_ResetWaits", "0", CStr(JsonHelpers.ParseLong(strDiag, "wait_count"))
+        CheckEq "Diagnostics_ResetRefusals", "0", CStr(JsonHelpers.ParseLong(strDiag, "refused_payload"))
+
+        waiter.WaitForResult(UniquePath(), UniqueEventName(), "", 0, 50)
+        Check "Diagnostics_CountsWaits", _
+            JsonHelpers.ParseLong(waiter.DiagnosticsJson(), "wait_count") = 1
+        ' Depth must return to zero once the wait is over, or a later wait would
+        ' be refused by the depth guard for no reason.
+        CheckEq "Diagnostics_DepthUnwinds", "0", _
+            CStr(JsonHelpers.ParseLong(waiter.DiagnosticsJson(), "depth"))
+        Check "Diagnostics_RecordsMaxDepth", _
+            JsonHelpers.ParseLong(waiter.DiagnosticsJson(), "max_depth") >= 1
+
+        ' -- arming for the compile gate, and the context the report carries --
+        '
+        ' The observer runs on its own thread in this process for a moment and
+        ' is stopped again; nothing raises a dialog, so nothing is dismissed.
+        ' What is asserted is the ARMING: ArmCompileGate turns auto-dismiss on
+        ' and says so in the report as context "gate", and ArmObserver -- which
+        ' RunVBA's observed modes call -- stays in context "payload".
+        Dim hGate As LongPtr
+        Dim strReport As String
+        hGate = waiter.ArmCompileGate(GetCurrentProcessId(), 0)
+        Check "ArmCompileGate_StartsTheObserver", hGate <> 0
+        Check "ArmCompileGate_Disarms", waiter.DisarmObserver(hGate, 5000)
+        strReport = waiter.ObserverReportJson()
+        CheckEq "ArmCompileGate_ReportsGateContext", "gate", JsonHelpers.ParseString(strReport, "context")
+        Check "ArmCompileGate_TurnsAutoDismissOn", JsonHelpers.ParseBool(strReport, "auto_dismiss")
+        Check "ArmCompileGate_ThreadRan", JsonHelpers.ParseBool(strReport, "thread_ran")
+
+        Dim hPayload As LongPtr
+        hPayload = waiter.ArmObserver(GetCurrentProcessId(), 0, True)
+        Check "ArmObserver_Disarms", waiter.DisarmObserver(hPayload, 5000)
+        strReport = waiter.ObserverReportJson()
+        CheckEq "ArmObserver_ReportsPayloadContext", "payload", JsonHelpers.ParseString(strReport, "context")
+
+        ' -- nothing here may create a window ---------------------------------
+        ' The second assertion is what makes the first one mean anything. A
+        ' dialog flag that starts False reports "no dialog" just as confidently
+        ' when the enumeration never ran, so the probe is asked to prove it
+        ' looked before its answer is trusted.
+        Check "NoDialogCreated", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
+        Check "DialogProbe_ActuallyEnumerated", WindowProbe.LastEnumerationVisited() > 0
+        Check "NoStaleFilesLeftBehind", CountOwnTempFiles() = 0
+
+        Return "{""tests_run"":" & CStr(totalRun) & "," & _
+               """tests_passed"":" & CStr(totalPassed) & "," & _
+               """failures"":[" & failures & "]}"
+    End Function
+
+End Module
