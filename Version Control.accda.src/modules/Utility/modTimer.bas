@@ -146,10 +146,30 @@ Public Sub SetTimer(strOperation As String, _
     SaveSetting PROJECT_NAME, "Timer", "Param2", strParam2
     SaveSetting PROJECT_NAME, "Timer", REG_TIMER_OP_TOKEN, strOpToken
 
-    ' Save ID to registry before setting the timer
     SaveSetting PROJECT_NAME, "Timer", "Operation", strOperation
-    SaveSetting PROJECT_NAME, "Timer", "TimerID", m_lngTimerID
+
+    ' SAVE THE ID **AFTER** CREATING THE TIMER, because before it there is no id to
+    ' save -- m_lngTimerID is still 0 at that point, so the registry recorded a zero
+    ' and the real handle was never persisted at all.
+    '
+    ' WHY THE REGISTRY HOLDS IT AT ALL, in the original author's words when this was
+    ' introduced in 2020: "We will also lose the TimerID private variable value, so
+    ' save it to registry as well." The module-level variable does not survive the
+    ' database closing -- which is the entire situation this timer exists to work
+    ' across -- so the registry is the only copy that outlives it.
+    '
+    ' AND KillTimer DEPENDS ON THAT COPY. It falls back to the registry when the
+    ' in-memory value is zero, which is exactly the state left by a closed database,
+    ' a VBE reset, or a crash. Reading a zero there means it kills nothing, and a
+    ' Win32 timer then survives holding a callback address into a VBA project whose
+    ' state has been torn down.
+    '
+    ' The two statements had been transposed, and a comment written to describe the
+    ' transposed order rather than the intent. The fault is invisible on the happy
+    ' path: the in-memory variable is correct there, so KillTimer never reaches the
+    ' fallback and the stale zero is never read.
     m_lngTimerID = ApiSetTimer(0, 0, 1000 * sngSeconds, AddressOf WinAPITimerCallback)
+    SaveSetting PROJECT_NAME, "Timer", "TimerID", m_lngTimerID
 
 End Sub
 
