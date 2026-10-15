@@ -1868,7 +1868,22 @@ Public Function RunVBA(ByVal strCode As String) As String
     On Error GoTo ErrHandler
 
     Set dResult = New Dictionary
-    strModuleName = MCP_TEMP_MODULE_PREFIX & Format$(Timer * 100, "0")
+    ' THE NAME MUST BE UNIQUE PER CALL, NOT PER CLOCK TICK.
+    '
+    ' This was Format$(Timer * 100, "0"), which yields one distinct name per 0.01
+    ' second -- and Timer's own resolution is coarser than that. Two calls inside the
+    ' same tick produced the SAME module name, and the collision surfaced as
+    ' "Method 'Name' of object '_VBComponent' failed" raised from injected VBA, which
+    ' has no reachable call stack: breaking into it shows no current statement and no
+    ' caller. That is a long way from the actual cause for anyone diagnosing it.
+    '
+    ' UniqueHashSuffix is used rather than a finer clock because a clock of any
+    ' resolution is still only a clock: it cannot distinguish two calls that read it
+    ' at the same instant, and it says nothing about a second Access process doing the
+    ' same thing. The suffix hashes the caller's input together with a high-resolution
+    ' reading AND a Static counter, so repeated calls differ even when the clock does
+    ' not.
+    strModuleName = MCP_TEMP_MODULE_PREFIX & UniqueHashSuffix(MCP_TEMP_MODULE_PREFIX)
 
     ' Check permission
     If Not Options.McpAllowRunVBA Then
