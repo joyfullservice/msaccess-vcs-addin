@@ -326,7 +326,7 @@ Public Sub TestQuerySourceFileMemoization()
     Dim lngIdx As Long
 
     If CurrentData.AllQueries.Count = 0 Then
-        TestAssert True, "SKIP: no queries in this database"
+        TestSkip "no queries in this database"
         Exit Sub
     End If
 

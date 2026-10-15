@@ -86,6 +86,59 @@ Public Sub TestParseInstallCommand_StatusFile()
 End Sub
 
 
+'---------------------------------------------------------------------------------------
+' Procedure : TestParseInstallCommand_Installed
+' Author    : bclothier
+' Date      : 10/3/2026
+' Purpose   : /cmd INSTALLED is how the worker opens the freshly installed add-in after
+'           : an install: it does the post-install work and quits with no
+'           : message box, since the progress dialog reports. Distinct from INSTALL.
+'---------------------------------------------------------------------------------------
+'
+Public Sub TestParseInstallCommand_Installed()
+    TestAssert ParseInstallCommand("INSTALLED") = "INSTALLED", "INSTALLED"
+    TestAssert ParseInstallCommand("installed") = "INSTALLED", "case insensitive"
+    TestAssert ParseInstallCommand("  INSTALLED  ") = "INSTALLED", "trimmed"
+    TestAssert ParseInstallCommand("INSTALLED NOW") = vbNullString, "unknown modifier"
+    TestAssert ParseInstallCommand("INSTALLING") = vbNullString, "INSTALLING is still nothing"
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : TestInstallRoute
+' Author    : bclothier
+' Date      : 10/3/2026
+' Purpose   : The Install button hands the install to the worker when the background
+'           : worker is on, and installs in-process only when it is off.
+'---------------------------------------------------------------------------------------
+'
+Public Sub TestInstallRoute()
+    TestAssert InstallRoute(True) = "worker", "worker on: the worker installs"
+    TestAssert InstallRoute(False) = "inprocess", "worker off: installs in this Access"
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : TestInstallSuccessAdvice
+' Author    : bclothier
+' Date      : 10/3/2026
+' Purpose   : With the worker off nothing can reopen the add-in afterwards, so when the
+'           : user asked for that, the success message tells them to open it themselves
+'           : to trust it -- and does not when they did not ask.
+'---------------------------------------------------------------------------------------
+'
+Public Sub TestInstallSuccessAdvice()
+    Dim strAsked As String
+    Dim strNotAsked As String
+    strAsked = InstallSuccessAdvice(True)
+    strNotAsked = InstallSuccessAdvice(False)
+    TestAssert Len(strAsked) > 0, "advice is given when the user asked to open the add-in"
+    TestAssert InStr(1, strAsked, "trust", vbTextCompare) > 0, "and it says why: to trust it"
+    TestAssert InStr(1, strNotAsked, "trust", vbTextCompare) = 0, "and is not given when they did not ask"
+    TestAssert Len(strNotAsked) > 0, "the ordinary advice is still there"
+End Sub
+
+
 Public Sub TestGetOtherAccessInstances_DoesNotRaise()
 
     Dim strDetail As String

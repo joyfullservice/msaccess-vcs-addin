@@ -273,7 +273,7 @@ End Function
 Private Function RepoIsAvailable() As Boolean
     RepoIsAvailable = FSO.FileExists(RepoRootPath & ROOT_ENTRY_FILE)
     If Not RepoIsAvailable Then
-        TestAssert True, "skipped: repository not available at " & RepoRootPath
+        TestSkip "repository not available at " & RepoRootPath
     End If
 End Function
 

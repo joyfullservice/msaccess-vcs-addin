@@ -237,7 +237,7 @@ End Sub
 Private Function SourceIsAvailable() As Boolean
     SourceIsAvailable = FSO.FileExists(EntryFilePath)
     If Not SourceIsAvailable Then
-        TestAssert True, "skipped: add-in source not available at " & EntryFilePath
+        TestSkip "add-in source not available at " & EntryFilePath
     End If
 End Function
 

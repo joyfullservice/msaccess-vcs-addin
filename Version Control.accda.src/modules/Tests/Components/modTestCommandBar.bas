@@ -73,7 +73,7 @@ Public Sub TestMenuFixtureRoundtripCustomComboList()
 
     strFixture = GetMenuFixturePath(strFixtureFile)
     If Not FSO.FileExists(strFixture) Then
-        TestAssert True, "SKIP: fixture not found: " & strFixture
+        TestSkip "fixture not found: " & strFixture
         Exit Sub
     End If
 
@@ -217,10 +217,14 @@ Private Sub RunMenuFixtureRoundtrip(strFixtureFile As String, lngType As Long, l
     Dim lngErrBefore As Long
     Dim bar As CommandBar
     Dim ctl As CommandBarControl
+    Dim strMenusFolder As String
+    Dim strImagesFolder As String
+    Dim blnMenusExisted As Boolean
+    Dim blnImagesExisted As Boolean
 
     strFixture = GetMenuFixturePath(strFixtureFile)
     If Not FSO.FileExists(strFixture) Then
-        TestAssert True, "SKIP: fixture not found: " & strFixture
+        TestSkip "fixture not found: " & strFixture
         Exit Sub
     End If
 
@@ -229,6 +233,16 @@ Private Sub RunMenuFixtureRoundtrip(strFixtureFile As String, lngType As Long, l
 
     lngErrBefore = Log.ErrorCount
     Set cBar = New clsDbCommandBar
+
+    ' A bar with button images writes them to "<Bar>_Images" under the component's
+    ' OWN source folder -- this project's real export tree -- even when Export is
+    ' given a path elsewhere. Note what exists now so cleanup removes only what this
+    ' test created, never a folder that was already there.
+    strMenusFolder = cBar.BaseFolder
+    strImagesFolder = strMenusFolder & GetSafeFileName(strBarName) & "_Images"
+    blnMenusExisted = FSO.FolderExists(strMenusFolder)
+    blnImagesExisted = FSO.FolderExists(strImagesFolder)
+
     cBar.Import strFixture
 
     TestAssert Log.ErrorCount = lngErrBefore, "import logged no errors for " & strFixtureFile
@@ -263,13 +277,29 @@ CleanUp:
     On Error Resume Next
     FSO.DeleteFile strPass1, True
     FSO.DeleteFile strPass2, True
+    ' Only what this test created, and the menus folder only if it is now empty.
+    If Len(strImagesFolder) > 0 And Not blnImagesExisted Then
+        If FSO.FolderExists(strImagesFolder) Then FSO.DeleteFolder strImagesFolder, True
+    End If
+    If Len(strMenusFolder) > 0 And Not blnMenusExisted Then
+        If FSO.FolderExists(strMenusFolder) Then
+            If FSO.GetFolder(strMenusFolder).Files.Count = 0 And _
+               FSO.GetFolder(strMenusFolder).SubFolders.Count = 0 Then
+                FSO.DeleteFolder StripSlash(strMenusFolder), True
+            End If
+        End If
+    End If
     Err.Clear
 
 End Sub
 
 
+' The development copy lives at the repository root (<repo>\Version Control.accda),
+' the same assumption modTestRoundtrip.GetDefaultFixtureRoot makes, so the fixtures
+' are under CodeProject.Path itself. Going up a level first missed them, and the
+' tests that use this recorded a pass without ever running their round-trip.
 Private Function GetMenuFixturePath(strFile As String) As String
-    GetMenuFixturePath = CodeProject.Path & PathSep & ".." & PathSep & FIXTURE_RELATIVE_PATH & strFile
+    GetMenuFixturePath = CodeProject.Path & PathSep & FIXTURE_RELATIVE_PATH & strFile
 End Function
 
 

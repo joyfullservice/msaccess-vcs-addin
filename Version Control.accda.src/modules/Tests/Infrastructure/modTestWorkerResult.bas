@@ -3,8 +3,16 @@
 ' Module    : modTestWorkerResult
 ' Author    : Ricardo Hernandez (Notarnet)
 ' Date      : 9/1/2026
-' Purpose   : Unit tests for the worker's file result channel: which tokens count as
-'           : a terminal answer (1, 0, U) and which leave the caller untouched.
+' Purpose   : Unit tests for the worker's file result channel: which published
+'           : envelopes count as a terminal answer, and which content leaves the
+'           : caller's value untouched.
+'           :
+'           : The channel used to carry a single character on line 1 -- "1", "0" or
+'           : "U". It now carries the worker's JSON envelope, whose "accessible" field
+'           : is true, false or null. The retired tokens are tested here as EXPLICITLY
+'           : REJECTED rather than simply dropped: a worker that silently reverted to
+'           : the old format would otherwise look like one publishing nothing, and the
+'           : caller would wait out its whole timeout for a file it could have read.
 '---------------------------------------------------------------------------------------
 Option Compare Database
 Option Explicit
@@ -13,7 +21,38 @@ Option Private Module
 '@Tag("unit")
 
 
-Public Sub TestWorkerResultAcceptsWrittenTokens()
+' A published envelope, built longhand. Not produced by the add-in's own
+' serialiser on purpose: a fixture built by the code under test agrees with that
+' code by construction and would keep agreeing after a change that broke every
+' real caller.
+'
+' varAccessible: True, False, or Empty for the null (unknown) case.
+Private Function Envelope(blnSuccess As Boolean, varAccessible As Variant, _
+    Optional strReason As String) As String
+
+    With New clsConcat
+        .Add "{""id"":""check_db_accessible"",""success"":"
+        .Add IIf(blnSuccess, "true", "false")
+        .Add ",""error_type"":"
+        .Add IIf(blnSuccess, "null", """runtime_error""")
+        .Add ",""error_message"":"
+        .Add IIf(blnSuccess, "null", """" & strReason & """")
+        .Add ",""user_action"":null,""accessible"":"
+        If IsEmpty(varAccessible) Then
+            .Add "null"
+        Else
+            .Add IIf(CBool(varAccessible), "true", "false")
+        End If
+        .Add ",""reason"":"""
+        .Add strReason
+        .Add """}"
+        Envelope = .GetStr
+    End With
+
+End Function
+
+
+Public Sub TestWorkerResultAcceptsPublishedVerdicts()
 
     Dim cWorker As clsWorker
     Dim varResult As Variant
@@ -21,33 +60,66 @@ Public Sub TestWorkerResultAcceptsWrittenTokens()
 
     Set cWorker = New clsWorker
 
-    blnIsVerdict = cWorker.JobResultFromContent("1", varResult)
-    TestAssert blnIsVerdict, "1 is a verdict"
-    TestAssert varResult = True, "1 means the database is accessible"
+    blnIsVerdict = cWorker.JobResultFromContent(Envelope(True, True), varResult)
+    TestAssert blnIsVerdict, "an accessible envelope is a verdict"
+    TestAssert varResult = True, "accessible true means the database can be opened"
 
-    blnIsVerdict = cWorker.JobResultFromContent("0", varResult)
-    TestAssert blnIsVerdict, "0 is a verdict"
-    TestAssert varResult = False, "0 means the database is not accessible"
+    blnIsVerdict = cWorker.JobResultFromContent(Envelope(True, False), varResult)
+    TestAssert blnIsVerdict, "an inaccessible envelope is a verdict"
+    TestAssert varResult = False, "accessible false means it cannot"
 
-    ' The worker writes the value on its own line, so a trailing newline is ordinary.
-    blnIsVerdict = cWorker.JobResultFromContent("1" & vbCrLf, varResult)
+    ' Null is the probe's explicit unknown: it ran and could not tell. A FINISHED
+    ' job with no answer -- which is why the verdict flag is True and the value is
+    ' Empty. Those two carry different information and are asserted separately.
+    blnIsVerdict = cWorker.JobResultFromContent(Envelope(True, Empty), varResult)
+    TestAssert blnIsVerdict, "a null verdict is still a completed job"
+    TestAssert IsEmpty(varResult), "accessible null leaves the transport result Empty"
+
+    ' A failed job is also finished, and also unknown. Collapsing it to False would
+    ' hand the caller a definite answer it would act on.
+    blnIsVerdict = cWorker.JobResultFromContent( _
+        Envelope(False, Empty, "the database could not be opened"), varResult)
+    TestAssert blnIsVerdict, "a reported failure completes the job"
+    TestAssert IsEmpty(varResult), "a failure is unknown, never False"
+
+    ' Surrounding whitespace is ordinary: the file is written by another process and
+    ' may carry a trailing newline.
+    blnIsVerdict = cWorker.JobResultFromContent(Envelope(True, True) & vbCrLf, varResult)
     TestAssert blnIsVerdict, "a trailing newline does not spoil the verdict"
-    TestAssert varResult = True, "newline still reads as accessible"
-
-    blnIsVerdict = cWorker.JobResultFromContent("  0  ", varResult)
-    TestAssert blnIsVerdict, "surrounding whitespace is trimmed"
-    TestAssert varResult = False, "and the trimmed value is still the one read"
-
-    blnIsVerdict = cWorker.JobResultFromContent("U", varResult)
-    TestAssert blnIsVerdict, "U is a published unknown"
-    TestAssert IsEmpty(varResult), "U leaves the transport result Empty"
-
-    blnIsVerdict = cWorker.JobResultFromContent("U" & vbCrLf, varResult)
-    TestAssert blnIsVerdict, "U with a trailing newline is still unknown"
-    TestAssert IsEmpty(varResult), "unknown survives the newline"
+    TestAssert varResult = True, "and the value survives it"
 
 End Sub
 
+
+' The retired single-character format must be REFUSED, not tolerated.
+'
+' Accepting both would mean a worker that reverted to writing tokens still looked
+' healthy -- and the strict parser exists precisely to catch that. Refusing them
+' costs nothing: no worker writes them any more, so the only way one arrives is a
+' regression worth seeing.
+Public Sub TestWorkerResultRejectsRetiredTokens()
+
+    Dim cWorker As clsWorker
+    Dim varResult As Variant
+
+    Set cWorker = New clsWorker
+
+    ' Seeded, and asserted unchanged at the end: a refused read must not overwrite
+    ' what the caller already had.
+    varResult = True
+
+    TestAssert Not cWorker.JobResultFromContent("1", varResult), _
+        "the retired 1 token is no longer a verdict"
+    TestAssert Not cWorker.JobResultFromContent("0", varResult), _
+        "the retired 0 token is no longer a verdict"
+    TestAssert Not cWorker.JobResultFromContent("U", varResult), _
+        "the retired U token is no longer a verdict"
+    TestAssert Not cWorker.JobResultFromContent("1" & vbCrLf, varResult), _
+        "nor with the trailing newline the worker used to write"
+
+    TestAssert varResult = True, "a refused token leaves the caller value untouched"
+
+End Sub
 
 Public Sub TestWorkerResultTreatsAnythingElseAsNoAnswerYet()
 

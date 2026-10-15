@@ -166,7 +166,10 @@ Public Sub TestTableDefSourceFile_ResetsLinkTypeCache()
         End If
     Next tdf
 
-    If Len(strLocalFile) = 0 Or Len(strLinkedFile) = 0 Then Exit Sub
+    If Len(strLocalFile) = 0 Or Len(strLinkedFile) = 0 Then
+        TestSkip "the database has no local and linked table pair to bind"
+        Exit Sub
+    End If
 
     Set cTable = New clsDbTableDef
     Set cTable.DbObject = CurrentData.AllTables(strLocalName)
@@ -267,6 +270,8 @@ Public Sub TestExportConflict_LegacyTableDefXmlIndexKey()
 NextTable:
     Next varKey
 
+    TestSkip "the database has no linked table with a .json source file"
+
 End Sub
 
 
@@ -280,44 +285,7 @@ End Sub
 '
 Public Sub TestModuleImport_IndexesEachFileOnSharedInstance()
 '@Tag("integration")
-
-    Dim cMod As IDbComponent
-    Dim strFile1 As String
-    Dim strFile2 As String
-    Dim strBase As String
-    Dim strRepoRoot As String
-    Dim eelSavedLevel As eErrorLevel
-
-    ' Use fixture modules that are not already loaded in the add-in project.
-    ' Re-importing live modules (e.g. modTimer) fails to remove the in-use
-    ' component and leaves duplicates (modTimer1) plus a VBE project-reset prompt.
-    strRepoRoot = Git.GetRepositoryRoot
-    If Len(strRepoRoot) = 0 Then Exit Sub
-    strBase = strRepoRoot & "Testing\Fixtures\modules\"
-    strFile1 = strBase & "vcs_test_import_alpha.bas"
-    strFile2 = strBase & "vcs_test_import_beta.bas"
-    If Not FSO.FileExists(strFile1) Then Exit Sub
-    If Not FSO.FileExists(strFile2) Then Exit Sub
-
-    RemoveTestImportFixtureModule "vcs_test_import_alpha"
-    RemoveTestImportFixtureModule "vcs_test_import_beta"
-
-    ' Import skips indexing at eelError or above, and no operation begins in this
-    ' project during a test run to clear a level left by an earlier test.
-    eelSavedLevel = Operation.ErrorLevel
-    Operation.ErrorLevel = eelNoError
-
-    Set cMod = New clsDbModule
-    cMod.Import strFile1
-    cMod.Import strFile2
-
-    TestAssert VCSIndex.Exists(cMod, strFile1), "first imported module indexed"
-    TestAssert VCSIndex.Exists(cMod, strFile2), "second imported module indexed under its own name"
-
-    Operation.ErrorLevel = eelSavedLevel
-    RemoveTestImportFixtureModule "vcs_test_import_alpha"
-    RemoveTestImportFixtureModule "vcs_test_import_beta"
-
+    AssertImportIndexesEachFile "import"
 End Sub
 
 
@@ -331,40 +299,7 @@ End Sub
 '
 Public Sub TestModuleImportFast_IndexesEachFileOnSharedInstance()
 '@Tag("integration")
-
-    Dim cMod As clsDbModule
-    Dim strFile1 As String
-    Dim strFile2 As String
-    Dim strBase As String
-    Dim strRepoRoot As String
-    Dim eelSavedLevel As eErrorLevel
-
-    strRepoRoot = Git.GetRepositoryRoot
-    If Len(strRepoRoot) = 0 Then Exit Sub
-    strBase = strRepoRoot & "Testing\Fixtures\modules\"
-    strFile1 = strBase & "vcs_test_import_alpha.bas"
-    strFile2 = strBase & "vcs_test_import_beta.bas"
-    If Not FSO.FileExists(strFile1) Then Exit Sub
-    If Not FSO.FileExists(strFile2) Then Exit Sub
-
-    RemoveTestImportFixtureModule "vcs_test_import_alpha"
-    RemoveTestImportFixtureModule "vcs_test_import_beta"
-
-    eelSavedLevel = Operation.ErrorLevel
-    Operation.ErrorLevel = eelNoError
-
-    Set cMod = New clsDbModule
-    cMod.ImportFast strFile1
-    cMod.ImportFast strFile2
-    cMod.FinalizeImports
-
-    TestAssert VCSIndex.Exists(cMod.Parent, strFile1), "first batch-imported module indexed"
-    TestAssert VCSIndex.Exists(cMod.Parent, strFile2), "second batch-imported module indexed under its own name"
-
-    Operation.ErrorLevel = eelSavedLevel
-    RemoveTestImportFixtureModule "vcs_test_import_alpha"
-    RemoveTestImportFixtureModule "vcs_test_import_beta"
-
+    AssertImportIndexesEachFile "importfast"
 End Sub
 
 
@@ -420,17 +355,65 @@ End Sub
 
 
 '---------------------------------------------------------------------------------------
-' Procedure : RemoveTestImportFixtureModule
-' Author    : Adam Waller
-' Date      : 5/29/2026
-' Purpose   : Remove a sandbox module imported by TestModuleImport_* if present.
+' Procedure : AssertImportIndexesEachFile
+' Author    : bclothier
+' Date      : 10/11/2026
+' Purpose   : The body of both module-import tests. The fixture modules are imported in
+'           : a DISPOSABLE Access instance, into a scratch database that is current
+'           : there, through a copy of this add-in -- never into CurrentVBProject here,
+'           : which in the test host is the add-in itself. Creating a module in the
+'           : add-in writes its file at once, and removing it afterwards never reaches
+'           : the file: the module was left half-present in it, after which no other
+'           : instance could compile or call the add-in.
+'           : strMode is "import" (Import each file on one shared clsDbModule) or
+'           : "importfast" (ImportFast each, then FinalizeImports).
 '---------------------------------------------------------------------------------------
 '
-Private Sub RemoveTestImportFixtureModule(strName As String)
+Private Sub AssertImportIndexesEachFile(ByVal strMode As String)
 
-    LogUnhandledErrors
-    On Error Resume Next
-    CurrentVBProject.VBComponents.Remove CurrentVBProject.VBComponents(strName)
-    Err.Clear
+    Dim strRepoRoot As String
+    Dim strFile1 As String
+    Dim strFile2 As String
+    Dim strFolder As String
+    Dim strCopy As String
+    Dim strJson As String
+    Dim strError As String
+    Dim lngErr As Long
+    Dim oApp As Object
+    Dim d As Dictionary
+
+    strRepoRoot = Git.GetRepositoryRoot
+    If Len(strRepoRoot) = 0 Then Exit Sub
+    strFile1 = strRepoRoot & "Testing\Fixtures\modules\vcs_test_import_alpha.bas"
+    strFile2 = strRepoRoot & "Testing\Fixtures\modules\vcs_test_import_beta.bas"
+    If Not FSO.FileExists(strFile1) Then Exit Sub
+    If Not FSO.FileExists(strFile2) Then Exit Sub
+
+    ' A fresh folder in the checkout's scratch folder: Access does not trust %TEMP%.
+    strFolder = BuildPath2(modTestExternal.ScratchFolder(strRepoRoot), "import-tests", strMode)
+    If FSO.FolderExists(strFolder) Then FSO.DeleteFolder strFolder, True
+    VerifyPath strFolder & PathSep
+
+    ' The run's shared instance, with a new database of this test's own to import into.
+    If Not modTestLiveSession.AcquireLiveHost("import-" & strMode, oApp, strError) Then
+        TestAssert False, "could not acquire the run's live session: " & strError
+        Exit Sub
+    End If
+    strCopy = modTestDisposableAccess.FreshAddInCopy(strFolder)
+    lngErr = modTestDisposableAccess.RunInLibrary(oApp, strCopy, "ImportIndexProbe", _
+        strMode & "|" & strFile1 & "|" & strFile2, strJson, strError)
+    TestAssert lngErr = 0, "the import probe could not be run: " & lngErr & " " & strError
+    If lngErr = 0 Then
+        Set d = ParseJson(strJson)
+        TestAssert Not d Is Nothing, "the import probe returned no JSON: " & strJson
+        If Not d Is Nothing Then
+            TestAssert d("error") = vbNullString, "the import failed: " & d("error")
+            TestAssert d("firstIndexed"), "first imported module indexed"
+            TestAssert d("secondIndexed"), "second imported module indexed under its own name"
+            TestAssert InStr(1, d("hostComponents"), "vcs_test_import_beta", vbTextCompare) > 0, _
+                "the modules were not imported into the scratch database: " & d("hostComponents")
+        End If
+    End If
+    modTestLiveSession.ReleaseLiveHost oApp
 
 End Sub
