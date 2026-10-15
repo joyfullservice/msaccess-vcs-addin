@@ -1,0 +1,279 @@
+' ===========================================================================
+' COM type-library declarations: ITypeLib, ITypeInfo and what they carry.
+'
+' SOURCE AND ATTRIBUTION
+' ----------------------
+' These declarations are a VERBATIM extract from the Windows Development
+' Library for twinBASIC (WinDevLib) v9.4.729 by fafalone, published under
+' CC0 1.0 Universal (public domain dedication). CC0 requires no attribution;
+' it is recorded here because a maintainer needs to know where these came
+' from, and where to re-sync them from if they ever need updating.
+'
+'     https://github.com/fafalone/WinDevLib
+'
+' They are themselves transcriptions of the Windows SDK headers (oaidl.h,
+' oleauto.h), so the SDK remains the authority on layout.
+'
+' WHY THEY ARE COPIED RATHER THAN IMPORTED
+' ----------------------------------------
+' Importing the WinDevLib package added 22.7 MB to MSAccessVCS_Ribbon.twinproj,
+' because the whole library is embedded in the project file. Every clone of
+' this repository would carry that, permanently, for the twenty declarations
+' below -- about ten kilobytes of actual content.
+'
+' The extract is small only because of a fortunate detail: ITypeInfo's
+' GetTypeAttr and GetFuncDesc return LongPtr rather than structured types, so
+' the large structures are not reachable through the vtable and the dependency
+' closure does not cascade. The structures below are needed only for the
+' CopyMemory reads in VbaReflection, which that code does by hand anyway.
+'
+' The compile-time checking is unchanged: these are the same declarations the
+' import provided. Only the delivery differs.
+'
+' ---------------------------------------------------------------------------
+' HAZARD -- THESE LAYOUTS ARE LOAD-BEARING. DO NOT "TIDY" THEM.
+' ---------------------------------------------------------------------------
+'
+' VbaReflection reads TYPEATTR and FUNCDESC out of memory the OS allocated,
+' using CopyMemory and LenB of the types below. That is safe ONLY while these
+' declarations match the SDK layout exactly, field for field, including the
+' nested UUID, TYPEDESC, IDLDESC and ELEMDESC.
+'
+' Adding, removing, reordering or retyping a field changes LenB and makes the
+' copy read past the end of the allocation -- or read the wrong field. Neither
+' fails cleanly: the first values look plausible because they are, and the
+' crash arrives later, somewhere unrelated.
+'
+' Two specific traps, both already verified against the SDK:
+'
+'   TYPEATTR.cFuncs is an INTEGER, not a Long. It is widened on assignment in
+'   VbaReflection, which is correct; declaring it as Long here would shift
+'   every field after it.
+'
+'   EXCEPINFO's Source, Description and HelpFile are BSTRs that Invoke
+'   ALLOCATES and the caller must free. They are declared As String so tB's
+'   marshaller handles them -- see the ownership note at the EXCEPINFO read
+'   site in VbaReflection.twin before changing them.
+'
+' If these are ever re-synced from a newer WinDevLib, diff them field by field
+' rather than replacing wholesale, and re-run
+' Ribbon/Tests/Invoke-ReflectionProbe.ps1: a layout error shows up there as a
+' CRASH, not as a compile error.
+'
+' NOT INCLUDED, DELIBERATELY: VARDESC and anything reachable only through
+' GetVarDesc. That call HARD CRASHES on the alternate VBA ITypeInfo (rule 4 in
+' VbaReflection.twin), so the declarations are omitted to keep it unreachable.
+' ===========================================================================
+
+Private Module ComTypeLibTypes
+    
+    Enum TYPEKIND
+        TKIND_ENUM = 0
+        TKIND_RECORD = 1
+        TKIND_MODULE = 2
+        TKIND_INTERFACE = 3
+        TKIND_DISPATCH = 4
+        TKIND_COCLASS = 5
+        TKIND_ALIAS = 6
+        TKIND_UNION = 7
+        TKIND_MAX = 8
+    End Enum
+
+    Enum FUNCKIND
+        FUNC_VIRTUAL = 0
+        FUNC_PUREVIRTUAL = 1
+        FUNC_NONVIRTUAL = 2
+        FUNC_STATIC = 3
+        FUNC_DISPATCH = 4
+    End Enum
+
+    Enum INVOKEKIND
+        INVOKE_FUNC = 1
+        INVOKE_PROPERTYGET = 2
+        INVOKE_PROPERTYPUT = 4
+        INVOKE_PROPERTYPUTREF = 8
+    End Enum
+
+    Enum CALLCONV
+        CC_FASTCALL = 0
+        CC_CDECL = 1
+        CC_MSCPASCAL = 2
+        CC_PASCAL = 2
+        CC_MACPASCAL = 3
+        CC_STDCALL = 4
+        CC_FPFASTCALL = 5
+        CC_SYSCALL = 6
+        CC_MPWCDECL = 7
+        CC_MPWPASCAL = 8
+        CC_MAX = 9
+    End Enum
+
+    Enum DESCKIND
+        DESCKIND_MAX = 5
+        DESCKIND_IMPLICITAPPOBJ = 4
+        DESCKIND_TYPECOMP = 3
+        DESCKIND_VARDESC = 2
+        DESCKIND_FUNCDESC = 1
+        DESCKIND_NONE = 0
+    End Enum
+
+    Enum DispatchTypes
+        DISPATCH_METHOD = &H1
+        DISPATCH_PROPERTYGET = &H2
+        DISPATCH_PROPERTYPUT = &H4
+        DISPATCH_PROPERTYPUTREF = &H8
+        DISPATCH_CONSTRUCT = &H4000
+    End Enum
+
+    Type UUID
+        Data1 As Long
+        Data2 As Integer
+        Data3 As Integer
+        Data4(0 To 7) As Byte
+    End Type
+    
+    Type TYPEDESC
+        pTypeDesc As LongPtr
+        vt As Integer
+    End Type
+
+    Type IDLDESC
+        dwReserved As LongPtr
+        wIDLFlags As Integer
+    End Type
+
+    Type PARAMDESCEX
+        cBytes As Long
+        varDefaultValue As Variant
+    End Type
+
+    Type PARAMDESC
+        pPARAMDESCEX As LongPtr
+        wParamFlags As Integer
+    End Type
+
+    Type ELEMDESC
+        tdesc As TYPEDESC
+        ' union {
+            ' IDLDESC idldesc;        /* info for remoting the element */
+            ' PARAMDESC paramdesc;    /* info about the parameter */
+        ' } DUMMYUNIONNAME;
+        paramdesc As PARAMDESC
+    End Type
+
+    Type TYPEATTR
+        iid As UUID
+        lcid As Long
+        dwReserved As Long
+        memidConstructor As Long
+        memidDestructor As Long
+        lpstrSchema As LongPtr
+        cbSizeInstance As Long
+        typekind As TYPEKIND
+        cFuncs As Integer
+        cVars As Integer
+        cImplTypes As Integer
+        cbSizeVft As Integer
+        cbAlignment As Integer
+        wTypeFlags As Integer
+        wMajorVerNum As Integer
+        wMinorVerNum As Integer
+        tdescAlias As TYPEDESC
+        idldescType As IDLDESC
+    End Type
+
+    Type FUNCDESC
+        memid As Long
+        lprgscode As LongPtr
+        lprgELEMDESCParam As LongPtr
+        FUNCKIND As FUNCKIND
+        invkind As INVOKEKIND
+        callconv As CALLCONV
+        cParams As Integer
+        cParamsOpt As Integer
+        oVft As Integer
+        cScodes As Integer
+        elemdescFunc As ELEMDESC
+        wFuncFlags As Integer
+    End Type
+
+    Type DISPPARAMS
+        rgvarg As LongPtr
+        rgdispidNamedArgs As LongPtr
+        cArgs As Long
+        cNamedArgs As Long
+    End Type
+
+    Type EXCEPINFO
+        wCode As Integer
+        wReserved As Integer
+        Source As String
+        Description As String
+        HelpFile As String
+        dwHelpContext As Long
+        pvReserved As LongPtr
+        pfnDeferredFillIn As LongPtr
+        scode As Long
+    End Type
+
+    Type BINDPTR
+        pItem As LongPtr
+    End Type
+
+End Module
+    
+' GUID is an ALIAS of UUID in WinDevLib, not a separate structure. Copied
+' verbatim so a caller writing GUID gets the same layout rather than a
+' near-identical hand-made copy that could drift.
+Public Alias GUID As UUID
+
+[InterfaceId("00020403-0000-0000-C000-000000000046")]
+[OleAutomation(False)]
+Interface ITypeComp Extends stdole.IUnknown
+        Sub Bind(ByVal szName As String, ByVal lHashVal As Long, [TypeHint(INVOKEKIND)] ByVal wFlags As Integer, ByRef ppTInfo As ITypeInfo, ByRef pDescKind As DESCKIND, pBindPtr As BINDPTR)
+        Sub BindType(ByVal szName As String, ByVal lHashVal As Long, ByRef ppTInfo As ITypeInfo, ByRef ppTComp As ITypeComp)
+End Interface
+
+[InterfaceId("00020402-0000-0000-C000-000000000046")]
+[Description("ITypeLib interface")]
+[OleAutomation(False)]
+Interface ITypeLib Extends stdole.IUnknown
+        [PreserveSig] Function GetTypeInfoCount() As Long
+        Function GetTypeInfo(ByVal index As Long) As ITypeInfo
+        Function GetTypeInfoType(ByVal index As Long) As TYPEKIND
+        Function GetTypeInfoOfIID(ByRef iid As UUID) As ITypeInfo
+        Function GetLibAttr() As LongPtr
+        Function GetTypeComp() As ITypeComp
+        Sub GetDocumentation(ByVal index As Long, ByRef pBstrName As String, ByRef pBstrDocString As String, ByRef pdwHelpContext As Long, ByRef pBstrHelpFile As String)
+        Function IsName(ByVal szNameBuf As String, ByVal lHashVal As Long) As Long
+        Sub FindName(ByVal szNameBuf As String, ByVal lHashVal As Long, ByRef ppTInfo As ITypeInfo, ByRef rgMemId As Long, ByRef pcFound As Integer)
+        [PreserveSig]
+        Sub ReleaseTLibAttr(ByVal pTLibAttr As LongPtr)
+End Interface
+
+[InterfaceId("00020401-0000-0000-C000-000000000046")]
+[OleAutomation(False)]
+Interface ITypeInfo Extends stdole.IUnknown
+        Function GetTypeAttr() As LongPtr
+        Function GetTypeComp() As ITypeComp
+        Function GetFuncDesc(ByVal index As Long) As LongPtr
+        Function GetVarDesc(ByVal index As Long) As LongPtr
+        Function GetNames(ByVal memid As Long, ByRef rgBstrNames As String, ByVal cMaxNames As Long) As Long
+        Function GetRefTypeOfImplType(ByVal index As Long) As Long
+        Function GetImplTypeFlags(ByVal index As Long) As Long
+        Sub GetIDsOfNames(ByRef rgszNames As String, ByVal cNames As Long, ByRef pMemId As Long)
+        Sub Invoke(ByVal pvInstance As stdole.IDispatch, ByVal memid As Long, [TypeHint(DispatchTypes)] ByVal wFlags As Integer, ByRef pDispParams As DISPPARAMS, ByVal pVarResult As LongPtr, ByRef pExcepInfo As EXCEPINFO, ByRef puArgErr As Long)
+        Sub GetDocumentation(ByVal memid As Long, ByRef pBstrName As String, ByRef pBstrDocString As String, ByRef pdwHelpContext As Long, ByRef pBstrHelpFile As String)
+        Sub GetDllEntry(ByVal memid As Long, ByVal invkind As INVOKEKIND, ByRef pBstrDllName As String, ByRef pBstrName As String, ByRef pwOrdinal As Integer)
+        Function GetRefTypeInfo(ByVal hRefType As Long) As ITypeInfo
+        Function AddressOfMember(ByVal memid As Long, ByVal invkind As INVOKEKIND) As LongPtr
+        Function CreateInstance(ByRef pUnkOuter As Any, ByRef riid As UUID) As IDispatch
+        Sub GetMops(ByVal memid As Long, ByRef pBstrMops As String)
+        Function GetContainingTypeLib(ByRef ppTLib As ITypeLib) As Long
+        [PreserveSig]
+        Sub ReleaseTypeAttr(ByVal pTypeAttr As LongPtr)
+        [PreserveSig]
+        Sub ReleaseFuncDesc(ByVal pFuncDesc As LongPtr)
+        [PreserveSig]
+        Sub ReleaseVarDesc(ByVal pVarDesc As LongPtr)
+End Interface

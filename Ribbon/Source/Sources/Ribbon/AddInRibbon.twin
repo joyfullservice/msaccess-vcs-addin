@@ -1,4 +1,6 @@
-
+[ClassId("A14BFD5D-FFEC-4256-90D2-0866223EE1EC")]
+[InterfaceId("C19E0474-A7DE-404D-B9FE-AE9C78ADB605")]
+[EventInterfaceId("8729F15A-AC57-4A4A-96B1-6FCB37682514")]
 Class AddInRibbon
 
 	Implements IDTExtensibility2

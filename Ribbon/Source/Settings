@@ -1,4 +1,5 @@
 {
+	"compiler.includeStackSymbols": true,
 	"configuration.inherits": "Defaults",
 	"project.appTitle": "Microsoft Access Version Control Ribbon Add-in",
 	"project.buildPath": "${SourcePath}\\Build\\${ProjectName}_${Architecture}.${FileExtension}",
@@ -6,7 +7,7 @@
 	"project.buildType": "ActiveX DLL",
 	"project.description": "Microsoft Access Version Control Ribbon Add-in",
 	"project.dllRegisterAfterBuild": false,
-	"project.exportAfterSave": true,
+	"project.exportAfterSave": false,
 	"project.exportPath": "${SourcePath}\\Source",
 	"project.exportPathIsV2": true,
 	"project.id": "{ddde82dd-9e54-46ba-8167-1cf40ec2b1ea}",
@@ -35,14 +36,15 @@
 			"versionMinor": 0
 		},
 		{
-			"id": "{2DF8D04C-5BFA-101B-BDE5-00AA0044DE52}",
+			"autoCtlExt": true,
+			"id": "{4AFFC9A0-5F99-101B-AF4E-00AA003F0F07}",
 			"lcid": 0,
-			"name": "Microsoft Office 14.0 Object Library",
-			"path32": "C:\\Program Files (x86)\\Common Files\\Microsoft Shared\\OFFICE14\\MSO.DLL",
-			"path64": "",
-			"symbolId": "Office",
-			"versionMajor": 2,
-			"versionMinor": 5
+			"name": "Microsoft Access 16.0 Object Library",
+			"path32": "",
+			"path64": "C:\\Program Files\\Microsoft Office\\Root\\Office16\\MSACC.OLB",
+			"symbolId": "Access",
+			"versionMajor": 9,
+			"versionMinor": 0
 		},
 		{
 			"id": "{420B2830-E718-11CF-893D-00A0C9054228}",
@@ -77,6 +79,20 @@
 			"versionMajor": 0,
 			"versionMinor": 0,
 			"versionRevision": 31
+		},
+		{
+			"autoCtlExt": true,
+			"id": "{71D4C70E-6931-49F6-B817-2BFD83BB1128}",
+			"isLocalPackage": true,
+			"licence": "",
+			"name": "[IMPORTED] Microsoft Access Version Control Add-in Shared Library",
+			"path32": "/Packages/MSAccessVCS_Shared",
+			"path64": "/Packages/MSAccessVCS_Shared",
+			"symbolId": "MSAccessVCS_Shared",
+			"versionBuild": "0",
+			"versionMajor": "1",
+			"versionMinor": "0",
+			"versionRevision": "0"
 		}
 	],
 	"project.settingsVersion": 1,

@@ -1,0 +1,608 @@
+Module InProcObserver
+
+    ' ===========================================================================
+    ' A thread created INSIDE Access that observes dialogs while this process's
+    ' own VBA is blocked. RunVBA's observed modes arm it (through
+    ' JobWait.ArmObserver) before the payload runs, and read its report after.
+    '
+    ' WHY INSIDE THIS PROCESS. WatchdogGuard does the same from the WORKER's
+    ' process, and it works there: measured, it detected a live runtime-error
+    ' dialog, recovered its text and dismissed it unattended. But a worker cannot
+    ' CALL BACK into a synchronously blocked VBA caller -- the inbound COM call is
+    ' not serviced while the main thread is busy (measured: 7836 ms blocked
+    ' against 523 ms idle). So a synchronous caller must pump COM from its waiting
+    ' frame, which is what JobWait does, and observation that reports back to it
+    ' has to come from a thread inside THIS process.
+    '
+    ' THE HAZARD, AND WHY IT DOES NOT APPLY. An in-process callback armed before a
+    ' CodeModule edit has crashed Access every time: the deferred project reset
+    ' invalidated compiled code addresses and the callback fired into a dangling
+    ' pointer. This thread is armed before a payload runs, and a payload may edit
+    ' modules. The mitigation is that EVERYTHING this thread touches lives in the
+    ' DLL -- no VBA code addresses, no COM, Win32 only -- so a VBA project reset
+    ' has nothing of its own to invalidate. Measured: the thread polled throughout
+    ' while VBA was blocked on another thread, and Access did not crash.
+    '
+    ' The poll interval and deadline deliberately match WatchdogGuard's, so a
+    ' difference in behaviour is a difference in THREAD LOCATION and not in
+    ' timing.
+    ' ===========================================================================
+
+    Private Declare PtrSafe Function CreateThread Lib "kernel32" _
+        (ByVal lpThreadAttributes As LongPtr, _
+         ByVal dwStackSize As LongPtr, _
+         ByVal lpStartAddress As LongPtr, _
+         ByVal lpParameter As LongPtr, _
+         ByVal dwCreationFlags As Long, _
+         ByRef lpThreadId As Long) As LongPtr
+
+    Private Declare PtrSafe Function WaitForSingleObject Lib "kernel32" _
+        (ByVal hHandle As LongPtr, ByVal dwMilliseconds As Long) As Long
+
+    Private Declare PtrSafe Function CloseHandle Lib "kernel32" (ByVal hObject As LongPtr) As Long
+
+    ' Declared WITHOUT an Alias, following WatchdogGuard: the aliased form of
+    ' GetTickCount64 returned 0 on every call in that build, which silently
+    ' disabled its deadline.
+    Private Declare PtrSafe Function GetTickCount64 Lib "kernel32" () As LongLong
+    Private Declare PtrSafe Sub SleepThread Lib "kernel32" Alias "Sleep" (ByVal dwMilliseconds As Long)
+    Private Declare PtrSafe Function GetCurrentThreadId Lib "kernel32" () As Long
+    Private Declare PtrSafe Function GetCurrentProcessId Lib "kernel32" () As Long
+
+    ' Same values as the worker's observer, so any difference observed is
+    ' attributable to where the thread runs.
+    Private Const POLL_INTERVAL_MS As Long = 150
+
+    Private m_blnStop        As Boolean
+    Private m_lngTargetPid   As Long
+    Private m_lngPolls       As Long
+    Private m_lngSeen        As Long
+    Private m_strFirstSeenAt As String
+    Private m_strLastFound   As String
+    Private m_lngThreadId    As Long
+    Private m_blnRan         As Boolean
+    ' The five outcomes a dismissal attempt can have. A closed vocabulary,
+    ' because a caller matches on these strings and a Boolean would collapse the
+    ' two that differ most: "declined for safety" and "pressed, stayed open".
+    Public Const OUTCOME_NOTHING_TO_DISMISS As String = "nothing_to_dismiss"
+    Public Const OUTCOME_DISMISSED          As String = "dismissed"
+    Public Const OUTCOME_DECLINED_UNSAFE    As String = "declined_unsafe"
+    Public Const OUTCOME_NOT_RECOGNISED     As String = "not_recognised"
+    Public Const OUTCOME_PRESS_DID_NOT_CLOSE As String = "press_did_not_close"
+
+    ' Beside Ribbon.json in the installed add-in folder. See DismissDisabledByConfig.
+    Private Const ALLOWLIST_FILE     As String = "vcs-dialog-allowlist.json"
+    Private Const ACTIVATE_TIMEOUT_MS As Long = 2000
+
+    ' The id Windows gives a static label -- a caption, not a control anyone can
+    ' press. It is how the dialog's MESSAGE is told apart from its buttons; see
+    ' DialogMessageText.
+    Private Const IDC_STATIC         As Long = 65535
+
+    Private m_blnAutoDismiss     As Boolean
+    Private m_lngDismissed       As Long
+    Private m_strDismissKind     As String
+    Private m_strDismissJson     As String
+    Private m_strDialogText      As String
+    Private m_strDismissOutcome  As String
+    Private m_strForeground      As String
+    Private m_hMainWindow        As LongPtr
+    ' Armed around the companion's compile gate (JobWait.ArmCompileGate), where
+    ' no payload code runs. See DismissAllowedFor.
+    Private m_blnCompileGate     As Boolean
+
+    ' mainHwnd is the application's own main window, used only by rung 2 of the
+    ' foreground ladder. Zero is valid and simply skips that rung.
+    Public Sub Reset(ByVal targetPid As Long, Optional ByVal mainHwnd As LongPtr = 0)
+        m_blnStop = False
+        m_lngTargetPid = targetPid
+        m_lngPolls = 0
+        m_lngSeen = 0
+        m_strFirstSeenAt = ""
+        m_strLastFound = ""
+        m_lngThreadId = 0
+        m_blnRan = False
+        m_blnAutoDismiss = False
+        m_lngDismissed = 0
+        m_strDismissKind = ""
+        m_strDismissJson = ""
+        m_strDialogText = ""
+        m_strDismissOutcome = ""
+        m_strForeground = ""
+        m_hMainWindow = mainHwnd
+        m_blnCompileGate = False
+    End Sub
+
+    ' OFF BY DEFAULT, deliberately. RemedyPolicy's own rule is that "the default
+    ' is to observe and nothing is dismissed on the strength of a decision nobody
+    ' made", and a probe has no business being more willing than the product.
+    ' The caller turns it on per call.
+    Public Sub SetAutoDismiss(ByVal enabled As Boolean)
+        m_blnAutoDismiss = enabled
+    End Sub
+
+    ' The caller is about to compile the scratch companion and nothing else:
+    ' no payload code will run while this arming lasts. Off after Reset. The
+    ' report says which context the observer was armed for.
+    Public Sub SetCompileGate(ByVal enabled As Boolean)
+        m_blnCompileGate = enabled
+    End Sub
+
+    Public Function StartObserver() As LongPtr
+        On Error GoTo Failed
+        Dim lngThreadId As Long
+        Return CreateThread(0, 0, AddressOf ObserverThreadProc, 0, 0, lngThreadId)
+    Failed:
+        Return 0
+    End Function
+
+    Public Function StopObserver(ByVal hThread As LongPtr, ByVal timeoutMs As Long) As Boolean
+        On Error Resume Next
+        m_blnStop = True
+        If hThread = 0 Then Return True
+        Dim lngWait As Long
+        lngWait = WaitForSingleObject(hThread, timeoutMs)
+        CloseHandle(hThread)
+        If Err.Number <> 0 Then Err.Clear()
+        Return (lngWait = 0)
+    End Function
+
+    ' What the observer recorded. Read AFTER joining the thread, never while it
+    ' runs -- the worker's equivalent makes the same point, and for the same
+    ' reason: a half-written observation is worse than none.
+    Public Function ReportJson() As String
+        Return "{""thread_ran"":" & LCase(CStr(m_blnRan)) & _
+               ",""observer_thread_id"":" & CStr(m_lngThreadId) & _
+               ",""vba_thread_id"":" & CStr(GetCurrentThreadId()) & _
+               ",""polls"":" & CStr(m_lngPolls) & _
+               ",""times_seen"":" & CStr(m_lngSeen) & _
+               ",""first_seen_at_ms"":""" & m_strFirstSeenAt & """" & _
+               ",""wedged"":" & LCase(CStr(m_lngSeen > 0)) & _
+               ",""dialog_kind"":" & JsonHelpers.JsonString(m_strDismissKind) & _
+               ",""dialog_text"":""" & m_strDialogText & """" & _
+               ",""auto_dismiss"":" & LCase(CStr(m_blnAutoDismiss)) & _
+               ",""context"":" & JsonHelpers.JsonString(IIf(m_blnCompileGate, "gate", "payload")) & _
+               ",""dismiss_outcome"":" & JsonHelpers.JsonString(DismissOutcome()) & _
+               ",""foreground"":" & JsonHelpers.JsonString(ForegroundOutcome()) & _
+               ",""dismissed_count"":" & CStr(m_lngDismissed) & _
+               ",""dismiss_result"":" & IIf(Len(m_strDismissJson) = 0, "null", m_strDismissJson) & _
+               ",""last_found"":" & IIf(Len(m_strLastFound) = 0, "null", m_strLastFound) & "}"
+    End Function
+
+
+    ' ---------------------------------------------------------------------------
+    ' The dismissal outcome, with an honest default.
+    '
+    ' NOTHING SEEN MEANS nothing_to_dismiss, NOT a failure. An observer that ran
+    ' cleanly through a payload which never blocked has nothing to report but
+    ' that, and saying "declined" would invent a decision nobody made.
+    '
+    ' A dialog seen while auto-dismiss was OFF is also nothing_to_dismiss: the
+    ' caller did not ask for a remedy, so none was declined. The `wedged` and
+    ' `dialog_kind` fields carry what actually happened.
+    ' ---------------------------------------------------------------------------
+    Private Function DismissOutcome() As String
+        If Len(m_strDismissOutcome) > 0 Then Return m_strDismissOutcome
+        Return OUTCOME_NOTHING_TO_DISMISS
+    End Function
+
+
+    ' Which rung of the foreground ladder was reached, defaulting to
+    ' not_attempted when no dialog was ever seen -- there was nothing to raise.
+    Private Function ForegroundOutcome() As String
+        If Len(m_strForeground) > 0 Then Return m_strForeground
+        Return WindowProbe.FG_NOT_ATTEMPTED
+    End Function
+
+
+    ' ===========================================================================
+    ' WHAT AttemptAutoDismiss IS ALLOWED TO PRESS.
+    '
+    ' The question is not safety in the abstract -- it is whether dismissing
+    ' actually FINISHES anything, and for a compile error that depends on what
+    ' was happening when it appeared, which the dialog itself does not say:
+    '
+    '   reset_confirm   Cancel. Declining the reset leaves the session exactly as
+    '                   it was, and it is the only kind needing no break-mode
+    '                   clearing afterwards. Genuinely resolved.
+    '   compile_error   ONLY when armed for the compile gate. There the caller
+    '                   compiles the scratch companion with the VBE's Compile
+    '                   command and runs nothing: OK leaves every project in
+    '                   design mode, the companion still uncompiled -- which is
+    '                   the gate's answer -- and the next call works. Measured.
+    '                   Raised while code RUNS (a module compiled on demand
+    '                   during a call), the very same dialog -- same control
+    '                   ids -- leaves VBA in break mode after OK, the call ends
+    '                   in error 40040, and clearing the break resets the
+    '                   user's module state. Measured too. So outside the gate
+    '                   it is NOT handled: the user still has to act.
+    '   runtime_error   NOT handled. Debug ENTERS break mode; End ends the whole
+    '                   VBA stack including the frame waiting to report. Neither
+    '                   avoids the human, so clicking it for them buys nothing.
+    '   message_box     NOT handled. This is USER CODE, not the VBIDE. A MsgBox's
+    '                   buttons are whatever the payload author chose, so control
+    '                   2 is Cancel in one variant and No in another. Pressing it
+    '                   would mean something different every time.
+    '
+    ' A remedy that turns one interruption into another has not remedied
+    ' anything; it has moved it somewhere the caller can no longer see.
+    '
+    ' THE ALLOW-LIST IS NARROWING ONLY. Configuration may REMOVE an entry, never
+    ' add one, so a malformed or hostile file cannot cause a press this table
+    ' would not already have made -- the worst it can do is degrade to
+    ' observe-only, which is the safe direction to fail in.
+    ' ===========================================================================
+    ' Whether this sighting may try a dismissal, given what earlier ones did.
+    '
+    ' ONE PRESS AT MOST, and a decision once made stands: a kind declined as
+    ' unsafe stays declined, and a press that did not close the dialog is not
+    ' repeated. But NOT RECOGNISED IS NOT A DECISION. A dialog seen while it is
+    ' still being built shows only some of its controls and classifies as
+    ' unrecognised; the next poll sees all of them. Measured: a compile error at
+    ' the companion's gate was first seen half built, recorded not_recognised,
+    ' and -- the first sighting being the only attempt -- was never pressed,
+    ' though every later poll classified it compile_error. The call waited for
+    ' a human for nearly five minutes.
+    Public Function ShouldAttemptDismissal(ByVal priorOutcome As String, ByVal pressesMade As Long) As Boolean
+        If pressesMade > 0 Then Return False
+        Return (Len(priorOutcome) = 0 Or priorOutcome = OUTCOME_NOT_RECOGNISED)
+    End Function
+
+    ' The table above, as a function of the kind and the context alone --
+    ' configuration is applied on top by IsDismissAllowed.
+    Public Function DismissAllowedFor(ByVal dialogKind As String, ByVal compileGate As Boolean) As Boolean
+        Select Case dialogKind
+            Case DialogPolicy.KIND_RESET_CONFIRM:  Return True
+            Case DialogPolicy.KIND_COMPILE_ERROR:  Return compileGate
+            Case Else:                             Return False
+        End Select
+    End Function
+
+    ' Does this allow-list text switch the kind off? The shape is
+    ' {"disabled":["reset_confirm", ...]}; see DismissDisabledByConfig.
+    Public Function DisabledInConfig(ByVal configJson As String, ByVal dialogKind As String) As Boolean
+        If Len(Trim(configJson)) = 0 Or Len(dialogKind) = 0 Then Return False
+        ' Matched as a quoted token so a kind name that is a prefix of another
+        ' cannot match by accident.
+        Return InStr(1, configJson, """" & dialogKind & """", vbTextCompare) > 0
+    End Function
+
+    Private Function IsDismissAllowed(ByVal dialogKind As String) As Boolean
+        If Not DismissAllowedFor(dialogKind, m_blnCompileGate) Then Return False
+        Return Not DismissDisabledByConfig(dialogKind)
+    End Function
+
+
+    ' ---------------------------------------------------------------------------
+    ' Try to clear the dialog, and record WHICH of the five outcomes happened.
+    '
+    ' The outcome is a name rather than a Boolean because a caller that cannot
+    ' tell "declined for safety" from "pressed and it stayed open" will draw the
+    ' wrong conclusion about its own session.
+    ' ---------------------------------------------------------------------------
+    Private Sub AttemptDismissal(ByVal foundJson As String)
+        On Error GoTo Failed
+
+        If Not IsDismissAllowed(m_strDismissKind) Then
+            m_strDismissOutcome = IIf(m_strDismissKind = DialogPolicy.KIND_UNRECOGNISED, _
+                OUTCOME_NOT_RECOGNISED, OUTCOME_DECLINED_UNSAFE)
+            Exit Sub
+        End If
+
+        Dim lngControl As Long
+        lngControl = DialogPolicy.ControlToActivate(m_strDismissKind)
+        If lngControl = 0 Then
+            ' Belt and braces: the allow-list said yes but the table has no
+            ' action. Zero is not a control id, so pressing it would address
+            ' nothing.
+            m_strDismissOutcome = OUTCOME_DECLINED_UNSAFE
+            Exit Sub
+        End If
+
+        Dim hDlg As LongPtr
+        hDlg = CLngPtr(Val(JsonHelpers.ParseString(foundJson, "hwnd")))
+        If hDlg = 0 Then
+            m_strDismissOutcome = OUTCOME_DECLINED_UNSAFE
+            Exit Sub
+        End If
+
+        m_strDismissJson = WindowProbe.ActivateControl(hDlg, lngControl, ACTIVATE_TIMEOUT_MS)
+        m_lngDismissed = m_lngDismissed + 1
+
+        ' DELIVERED IS NOT CLOSED. ActivateControl reports both, and a press that
+        ' arrived at a window which stayed open is a different situation from one
+        ' that worked -- the caller is told which, rather than inferring it from a
+        ' call that is still blocked.
+        If JsonHelpers.ParseBool(m_strDismissJson, "closed") Then
+            m_strDismissOutcome = OUTCOME_DISMISSED
+        Else
+            m_strDismissOutcome = OUTCOME_PRESS_DID_NOT_CLOSE
+        End If
+        Exit Sub
+
+    Failed:
+        Err.Clear
+        m_strDismissOutcome = OUTCOME_DECLINED_UNSAFE
+    End Sub
+
+
+    ' ---------------------------------------------------------------------------
+    ' Has configuration switched this kind off?
+    '
+    ' Reads the allow-list file beside the installed add-in, next to Ribbon.json.
+    ' Which dialogs are safe to dismiss is a property of the MACHINE and its
+    ' environment, not of the project being version-controlled -- the same
+    ' reasoning that keeps the worker toggle in the registry rather than in
+    ' vcs-options.json. A per-project file would travel to a teammate and decide,
+    ' on their machine, which buttons get pressed in their database.
+    '
+    ' ABSENT OR UNREADABLE MEANS NOT DISABLED. The file can only ever narrow, so
+    ' failing to read it must not silently widen anything -- and it must not turn
+    ' a missing optional file into an error either.
+    ' ---------------------------------------------------------------------------
+    Private Function DismissDisabledByConfig(ByVal dialogKind As String) As Boolean
+        On Error GoTo Failed
+
+        Dim strPath As String
+        strPath = AllowListPath()
+        If Len(strPath) = 0 Then Return False
+        If Not JobHelpers.FileIsPresent(strPath) Then Return False
+
+        Return DisabledInConfig(JobHelpers.ReadAllText(strPath), dialogKind)
+
+    Failed:
+        Err.Clear
+        Return False
+    End Function
+
+
+    ' The allow-list file, beside the installed add-in. Derived from this DLL's
+    ' own location rather than from a setting, so it cannot be pointed elsewhere
+    ' by anything that has not already replaced the library.
+    Private Function AllowListPath() As String
+        On Error GoTo Failed
+        Dim strDir As String
+        strDir = HostProbe.OwnModulePath()
+        If Len(strDir) = 0 Then Return ""
+        Dim lngSlash As Long
+        lngSlash = InStrRev(strDir, "\")
+        If lngSlash = 0 Then Return ""
+        Return Left(strDir, lngSlash) & ALLOWLIST_FILE
+    Failed:
+        Err.Clear
+        Return ""
+    End Function
+
+
+    ' The dialog's MESSAGE -- the static label, not a button caption.
+    '
+    ' WHY IT IS CAPTURED AT ALL: once a dialog is dismissed the message is gone,
+    ' and it is the only record of WHAT went wrong. A caller told "a dialog
+    ' blocked you" and a caller told "Run-time error '11': Division by zero" are
+    ' in very different positions.
+    '
+    ' WHY BY CONTROL ID AND NOT BY POSITION. This used to take control_text(0),
+    ' on the assumption that the message came first. It does not: the walk
+    ' returns buttons first, so every observed report carried "OK" -- the least
+    ' useful string on the window. Measured against live dialogs:
+    '
+    '   message_box    ids [2, 65535]           text ["OK", "<the message>"]
+    '   reset_confirm  ids [1, 2, 9, 20, 65535] text ["OK", "Cancel", "Help",
+    '                                                 "", "<the message>"]
+    '
+    ' 65535 is IDC_STATIC, the id Windows gives a label that is not a control a
+    ' user can press, and it appears in every one of DialogPolicy's four sets.
+    ' So the message is identified by WHAT IT IS rather than by where it landed,
+    ' and a dialog that grows a button stays correct.
+    '
+    ' Parsed by hand rather than with a JSON array reader because the shared
+    ' helpers have no array accessor. control_ids and control_text are emitted
+    ' positionally parallel by WindowProbe.CollectControls -- that pairing is
+    ' the contract this depends on.
+    ' Test seam. The parsing above is the part that was WRONG in production for
+    ' three measured runs, and it needs no dialog, no thread and no Access to
+    ' exercise -- it is a pure function of an envelope. Exposed so the suite can
+    ' pin it against the real control arrays rather than waiting for a live
+    ' wedge to reveal the next mistake. Does not widen the DLL's COM surface:
+    ' this Module carries no [ClassId] and nothing here is creatable.
+    Public Function MessageTextForTest(ByVal foundJson As String) As String
+        Return DialogMessageText(foundJson)
+    End Function
+
+
+    Private Function DialogMessageText(ByVal foundJson As String) As String
+        On Error GoTo Failed
+
+        Dim lngIdx As Long
+        lngIdx = IndexOfStaticControl(foundJson)
+        If lngIdx < 0 Then Return ""
+
+        Return NthArrayString(foundJson, """control_text"":[", lngIdx)
+
+    Failed:
+        Err.Clear
+        Return ""
+    End Function
+
+
+    ' Which slot in control_ids holds IDC_STATIC. Returns -1 when the window
+    ' carries no label at all, which is a real shape -- a dialog of nothing but
+    ' buttons has no message, and "" is the honest answer for it.
+    '
+    ' Takes the LAST static rather than the first: a dialog may carry more than
+    ' one label (an icon caption, a spacer), and on the VBIDE dialogs measured
+    ' here the message is the final one. The empty string at slot 3 of
+    ' reset_confirm is exactly such a decoy.
+    Private Function IndexOfStaticControl(ByVal foundJson As String) As Long
+        On Error GoTo Failed
+
+        Dim lngKey As Long
+        lngKey = InStr(foundJson, """control_ids"":[")
+        If lngKey = 0 Then Return -1
+
+        Dim lngOpen As Long, lngClose As Long
+        lngOpen = InStr(lngKey, foundJson, "[")
+        lngClose = InStr(lngOpen, foundJson, "]")
+        If lngOpen = 0 Or lngClose = 0 Then Return -1
+
+        Dim strIds As String
+        strIds = Mid(foundJson, lngOpen + 1, lngClose - lngOpen - 1)
+        If Len(Trim(strIds)) = 0 Then Return -1
+
+        Dim vParts As Variant
+        vParts = Split(strIds, ",")
+
+        Dim lngFound As Long
+        lngFound = -1
+
+        Dim i As Long
+        For i = LBound(vParts) To UBound(vParts)
+            If Val(Trim(CStr(vParts(i)))) = IDC_STATIC Then lngFound = i
+        Next i
+
+        Return lngFound
+
+    Failed:
+        Err.Clear
+        Return -1
+    End Function
+
+
+    ' The nth string of a JSON string array, counting from zero.
+    '
+    ' Escapes are honoured while scanning so that a message containing a quote
+    ' does not truncate the answer or shift the count. The value comes back with
+    ' its escapes INTACT: JsonString would double-escape something already
+    ' escaped, so the caller re-emits it as-is.
+    Private Function NthArrayString(ByVal json As String, _
+                                    ByVal arrayKey As String, _
+                                    ByVal index As Long) As String
+        On Error GoTo Failed
+
+        Dim lngKey As Long
+        lngKey = InStr(json, arrayKey)
+        If lngKey = 0 Then Return ""
+
+        Dim i As Long
+        i = InStr(lngKey, json, "[")
+        If i = 0 Then Return ""
+        i = i + 1
+
+        Dim lngSeen As Long
+        lngSeen = -1
+
+        Do While i <= Len(json)
+            Dim ch As String
+            ch = Mid(json, i, 1)
+
+            If ch = "]" Then Exit Do
+
+            If ch = """" Then
+                ' A string starts here. Collect it whether or not it is the one
+                ' wanted -- the scan has to pass through it either way to keep
+                ' the count right.
+                lngSeen = lngSeen + 1
+                Dim strOut As String
+                strOut = ""
+                i = i + 1
+                Do While i <= Len(json)
+                    Dim c2 As String
+                    c2 = Mid(json, i, 1)
+                    If c2 = "\" Then
+                        strOut = strOut & Mid(json, i, 2)
+                        i = i + 2
+                    ElseIf c2 = """" Then
+                        i = i + 1
+                        Exit Do
+                    Else
+                        strOut = strOut & c2
+                        i = i + 1
+                    End If
+                Loop
+                If lngSeen = index Then Return strOut
+            Else
+                i = i + 1
+            End If
+        Loop
+
+        Return ""
+
+    Failed:
+        Err.Clear
+        Return ""
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The thread body. Win32 only, by design -- see the header.
+    '
+    ' NO CoInitializeEx HERE, unlike the worker's observer. That thread
+    ' initialises an apartment because its escalation path uses COM; this one has
+    ' no COM path at all, and initialising an MTA apartment inside Access's
+    ' process is a side effect this probe has no reason to introduce.
+    ' ---------------------------------------------------------------------------
+    Private Function ObserverThreadProc(ByVal lpParameter As LongPtr) As Long
+        On Error GoTo Failed
+
+        m_blnRan = True
+        m_lngThreadId = GetCurrentThreadId()
+
+        Dim llStarted As LongLong
+        llStarted = GetTickCount64()
+
+        Do While Not m_blnStop
+            m_lngPolls = m_lngPolls + 1
+
+            Dim strFound As String
+            strFound = WindowProbe.FindDialogForProcess(m_lngTargetPid)
+
+            If InStr(strFound, """dialog_found"":true") > 0 Then
+                m_lngSeen = m_lngSeen + 1
+                m_strLastFound = strFound
+                If Len(m_strFirstSeenAt) = 0 Then
+                    m_strFirstSeenAt = CStr(GetTickCount64() - llStarted)
+                End If
+
+                ' Classify every sighting, whether or not anything will be done
+                ' about it. The KIND and the TEXT are what the caller cannot get
+                ' any other way -- a dismissed dialog leaves no other record, and
+                ' a caller told only "something blocked you" is barely better off
+                ' than one told nothing.
+                Dim strIds As String
+                strIds = JsonHelpers.ParseRawValue(strFound, "control_ids")
+                m_strDismissKind = DialogPolicy.ClassifyDialog(strIds)
+
+                If Len(m_strDialogText) = 0 Then
+                    m_strDialogText = DialogMessageText(strFound)
+                End If
+
+                ' Bring it where the user can see it, whatever mode we are in.
+                ' Under ObserveOnly a human is expected to clear the dialog, and
+                ' being told about a window that is behind three others is only
+                ' half the message. Recorded by RUNG, not as a boolean -- see
+                ' WindowProbe.BringDialogForward.
+                If Len(m_strForeground) = 0 Or m_strForeground = WindowProbe.FG_NOT_ATTEMPTED Then
+                    Dim hFgDlg As LongPtr
+                    hFgDlg = CLngPtr(Val(JsonHelpers.ParseString(strFound, "hwnd")))
+                    m_strForeground = WindowProbe.BringDialogForward(hFgDlg, m_hMainWindow)
+                End If
+
+                ' THE REMEDY, only when the caller asked for it, and only for a
+                ' kind the allow-list names. Everything else is REPORTED and left
+                ' alone -- which is why the mode is called AttemptAutoDismiss.
+                If m_blnAutoDismiss And ShouldAttemptDismissal(m_strDismissOutcome, m_lngDismissed) Then
+                    AttemptDismissal(strFound)
+                End If
+            End If
+
+            SleepThread(POLL_INTERVAL_MS)
+        Loop
+
+        Return 0
+
+    Failed:
+        ' Never re-raise: there is no frame above a thread proc to catch it.
+        m_strLastFound = ""
+        Return 1
+    End Function
+
+End Module

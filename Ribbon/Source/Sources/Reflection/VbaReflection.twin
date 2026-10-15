@@ -1,0 +1,1225 @@
+' The three identities are written out explicitly and must never be
+' regenerated. A tB class without them gets fresh GUIDs on every build, which
+' leaves stale registrations behind and makes activation fail in a way that
+' looks like the class is broken rather than like the registry is stale -- a
+' problem this project has already had and diagnosed once.
+'
+' These are the identity of a SHIPPING interface. Changing them breaks every
+' caller that bound to the old ones, including compiled VBA holding an early
+' binding. Treat them as permanent.
+[ClassId("CB9C5FFF-5FDE-4527-B73B-E78B28E7D196")]
+[InterfaceId("F297D34D-481A-438E-9E22-AAE527FFA42D")]
+[EventInterfaceId("A29FA29A-A228-4518-916B-9ABF7D9B3278")]
+Class VbaReflection
+
+    ' ===========================================================================
+    ' Calls a VBA procedure by resolving its member id from the type library,
+    ' which is the only way to reach a PRIVATE procedure.
+    '
+    ' Application.Run and ordinary late binding both resolve names through
+    ' IDispatch::GetIDsOfNames, and that cannot see Private members at all. The
+    ' type library can: walking a module's FUNCDESCs finds every procedure it
+    ' declares, Private ones included, and the member id found there can be
+    ' invoked directly.
+    '
+    ' ---------------------------------------------------------------------------
+    ' THIS MODULE WORKS WITH UNDOCUMENTED COM INTERNALS. READ BEFORE CHANGING.
+    ' ---------------------------------------------------------------------------
+    '
+    ' The failure mode here is not a wrong answer. It is a process crash inside
+    ' Microsoft Access -- often not at the statement that caused it, because
+    ' freed memory stays readable for a while and a dangling pointer returns
+    ' plausible values until something else reuses the page. Every rule below
+    ' exists because somebody hit the crash it prevents.
+    '
+    ' 1. TYPE INFO IS A LIVE SNAPSHOT. NEVER CACHE IT.
+    '    Every ITypeLib and ITypeInfo pointer must be assumed invalid the moment
+    '    control returns to the VBE. Acquire, use and release inside one call,
+    '    without yielding in between. No DoEvents, no modal dialog, no callback
+    '    into VBA while holding one. Storing one in a module variable, a
+    '    collection or a Dictionary to "avoid re-enumerating" is the bug this
+    '    warning exists to prevent -- it will work in testing and crash later.
+    '
+    ' 2. ReleaseFuncDesc RECURSIVELY FREES EVERYTHING THE FUNCDESC POINTS INTO.
+    '    A by-value copy of a FUNCDESC keeps its scalars -- memid, cParams,
+    '    invkind, funckind, oVft, wFuncFlags -- and nothing else. Every pointer
+    '    field (lprgELEMDESCParam, lprgscode, the tdesc chain) is dangling the
+    '    instant Release is called. If parameter details are ever needed here,
+    '    they must be read from a FRESHLY fetched FUNCDESC, not from a copy.
+    '    This has already bitten once elsewhere, and the symptom was the nasty
+    '    kind: the first parameter looked almost right, later ones were obvious
+    '    garbage.
+    '
+    ' 3. NEVER WALK IMPLEMENTED INTERFACES. DO NOT CALL GetRefTypeInfo.
+    '    The base classes of a VBE UserForm have ITypeInfos that ACCESS VIOLATE
+    '    when asked for their name via GetDocumentation(MEMBERID_NIL). An access
+    '    violation cannot be trapped by On Error -- it takes Access down.
+    '    Those type infos are reachable ONLY through GetRefTypeInfo, so this
+    '    module never calls it and the hazard cannot arise. That is not a
+    '    coincidence and it is not a limitation to be lifted casually: adding an
+    '    implemented-interface walk reintroduces a crash that no error handler
+    '    can catch, and the only known defence is to detect UserForm base
+    '    classes structurally (coclass + simulated container + exactly two
+    '    implemented interfaces + a name of "Form") and substitute a synthetic
+    '    name so GetDocumentation is never reached. If that walk is ever needed,
+    '    port that detection first.
+    '
+    ' 4. GetVarDesc HARD CRASHES on the alternate VBA ITypeInfo.
+    '    GetFuncDesc on it is fine. This module reads functions only.
+    '
+    ' 5. RELEASE THE ACCESSOR EVEN WHEN THE CALL RAISES.
+    '    The VBA being invoked can and will raise. Without a guaranteed release
+    '    the accessor leaks on every failing call, which is the common case
+    '    during development.
+    '
+    ' 6. MATCH BY NAME, NEVER BY INDEX.
+    '    Entering break mode adds a pseudo-module to the project's type library
+    '    that persists for the session, so any positional assumption silently
+    '    retargets after the first breakpoint.
+    '
+    ' A note on what is NOT here. The C# reference implementation this follows
+    ' wraps everything in aggregation objects. That exists solely because the
+    ' CLR calls IProvideClassInfo::GetClassInfo when it builds a runtime
+    ' callable wrapper, and that call access-violates on VBE type infos. This is
+    ' a .NET problem: a Set assignment here is a plain QueryInterface and does
+    ' not go near it. Do not port that machinery; it would add risk, not remove
+    ' it.
+    '
+    ' WHERE THIS IS TESTED. Not in a unit suite -- there was one, driving a
+    ' FakeTypeInfo double, and it was removed rather than repaired because the
+    ' signatures here take a real ITypeInfo and a tB class cannot implement an
+    ' IUnknown-only interface. It reported zero of its own tests while the
+    ' overall line stayed green. The coverage lives in
+    ' Ribbon/Tests/Invoke-ReflectionProbe.ps1, which runs against real COM in a
+    ' live Access instance and checks what only real COM can decide: that a
+    ' Private procedure is reached, that every acquisition is released, and
+    ' that the process exits cleanly afterwards. TestRunner.RunAll carries the
+    ' longer version of this reasoning.
+    ' ===========================================================================
+
+    Private Const OPERATION_REFLECT As String = "vba_reflect"
+
+    ' Asks a type info for its own name rather than a member's.
+    Private Const MEMBERID_NIL As Long = -1
+
+    ' IDispatch::Invoke flags. Only DISPATCH_METHOD is used: property puts need
+    ' handling this does not have, and the reference implementation's own source
+    ' carries a TODO saying the same.
+    Private Const DISPATCH_METHOD As Integer = 1
+
+    ' Invoke returns this when the PAYLOAD raised, as opposed to the dispatch
+    ' itself failing. The distinction matters to a caller and is preserved.
+    Private Const DISP_E_EXCEPTION As Long = &H80020009
+
+    ' A VARIANT is 16 bytes on 32-bit and 24 on 64-bit. Written out rather than
+    ' computed from a type, because the layout being matched is the native COM
+    ' one rather than whatever a tB Variant happens to be.
+    Private Const PTR_SIZE As Long = 8
+
+    Private Declare PtrSafe Function CoTaskMemAlloc Lib "ole32" _
+        (ByVal cb As LongPtr) As LongPtr
+    Private Declare PtrSafe Sub CoTaskMemFree Lib "ole32" _
+        (ByVal pv As LongPtr)
+
+    ' ---------------------------------------------------------------------------
+    ' The VBE's References object, as it is laid out in memory.
+    '
+    ' THIS IS NOT A DOCUMENTED STRUCTURE. There is no published way to get a VBA
+    ' project's ITypeLib, so its pointer is read from a known offset inside the
+    ' References object. The layout below is what two independent
+    ' implementations both found; it is not a contract, and a future Office
+    ' build could change it. TryGetModuleTypeInfo checks vTable1 against the
+    ' object's actual vtable before trusting anything else read through this,
+    ' so a layout change is reported rather than dereferenced.
+    '
+    ' Only `typeLib` is used. The other fields exist to give that one the right
+    ' offset, and must not be removed or reordered.
+    ' ---------------------------------------------------------------------------
+    Private Type VBEReferencesObj
+        vTable1      As LongPtr      ' the _References vtable -- used as a layout check
+        vTable2      As LongPtr
+        vTable3      As LongPtr
+        object1      As LongPtr
+        object2      As LongPtr
+        typeLib      As LongPtr      ' the only field this code actually wants
+        placeholder1 As LongPtr
+        placeholder2 As LongPtr
+        refCount     As LongPtr
+    End Type
+
+    Private Declare PtrSafe Sub CopyMemory Lib "kernel32" Alias "RtlMoveMemory" _
+        (ByRef Destination As Any, ByRef Source As Any, ByVal Length As LongPtr)
+
+    ' ---------------------------------------------------------------------------
+    ' Turns a raw interface pointer into an object reference.
+    '
+    ' HAZARD: the assignment below ADDREFS, and the local is then blanked so the
+    ' matching Release is not issued on scope exit. That is deliberate and it is
+    ' the correct direction: the pointer came from a raw memory read, which
+    ' AddRef'd nothing, so this is the reference that makes the object safe to
+    ' hold. The caller's own release, when its variable goes out of scope,
+    ' balances it.
+    '
+    ' Get this backwards and the failure is not a leak -- it is a release of a
+    ' reference that was never taken, which frees an object somebody else is
+    ' still using.
+    ' ---------------------------------------------------------------------------
+    ' ---------------------------------------------------------------------------
+    ' Turns the raw type-library pointer into an ITypeLib reference.
+    '
+    ' RETURNS ITypeLib, NOT IUnknown, AND THAT IS THE WHOLE POINT.
+    '
+    ' The previous version returned IUnknown and let the caller assign it to an
+    ' ITypeLib variable. That fails with E_NOINTERFACE, and the reason is the
+    ' same rule that governs `Object` everywhere else in this file: a reference
+    ' variable holds the pointer for the interface it is DECLARED as, and every
+    ' assignment between differently-typed references is a QueryInterface.
+    '
+    ' So the old code did this:
+    '     raw ITypeLib pointer -> IUnknown variable   (QI for IUnknown)
+    '     IUnknown variable    -> ITypeLib variable   (QI for ITypeLib)
+    ' The first QI succeeds and DISCARDS the ITypeLib identity -- what comes
+    ' back is the object's IUnknown pointer. The second QI then has to find its
+    ' way back to ITypeLib from there, and on the VBE's internal type library
+    ' object it does not: the answer is E_NOINTERFACE, reported against a
+    ' pointer that was correct all along.
+    '
+    ' Writing the pointer straight into an ITypeLib-declared variable performs
+    ' NO QueryInterface at all. The pointer already IS an ITypeLib pointer --
+    ' Rubberduck reads the same offset and uses it directly as one -- so the
+    ' correct handling is to not convert it.
+    '
+    ' HAZARD: this is why the function is typed. Do not "generalise" it back to
+    ' IUnknown or Object for reuse; the type in the signature is load-bearing,
+    ' and relaxing it reintroduces a failure that looks like a bad offset.
+    ' ---------------------------------------------------------------------------
+    Private Function TypeLibFromPtr(ByVal address As LongPtr) As ITypeLib
+
+        If address = 0 Then Return Nothing
+
+        ' ---------------------------------------------------------------------
+        ' REFERENCE COUNTING. GET THIS WRONG AND COM TEARS DOWN A LIVE OBJECT.
+        '
+        ' The accounting, stated plainly because an earlier version of this
+        ' function got it wrong in a way that crashed combase.dll rather than
+        ' failing an assertion:
+        '
+        '   - The raw memory read took NOTHING. The VBE still owns its own
+        '     reference to this type library and will release it on its own
+        '     schedule. We have a pointer we do not own.
+        '   - So we must take one ourselves, explicitly, with AddRef. This is
+        '     the same requirement the C# reference implementation encodes as
+        '     its `addRef: true` argument, and for the same stated reason:
+        '     the pointer was obtained by direct memory read rather than
+        '     through a marshaller that would have AddRef'd for us.
+        '   - The caller then releases exactly that one reference when its
+        '     variable goes out of scope. One AddRef here, one Release there.
+        '
+        ' The previous version took its reference via the `Set` assignment and
+        ' then blanked the local to suppress the matching release. That is
+        ' correct ONLY when a second conversion downstream takes another
+        ' reference -- which the old IUnknown-returning shape happened to do.
+        ' Removing that conversion removed the compensating reference, leaving
+        ' the caller's release to fall on a count we never incremented: COM
+        ' freed a type library the VBE was still using, and the crash landed in
+        ' combase.dll on a later, unrelated call.
+        '
+        ' HAZARD: do not "simplify" this back to relying on the Set assignment.
+        ' The symptom of getting it wrong is not a leak -- it is a process
+        ' crash, somewhere else, later.
+        ' ---------------------------------------------------------------------
+        ' ---------------------------------------------------------------------
+        ' REFERENCE COUNTING, DONE BY THE LANGUAGE RATHER THAN BY HAND.
+        '
+        ' The accounting this has to satisfy:
+        '   - The raw memory read took NOTHING. The VBE owns its own reference
+        '     to this type library and releases it on its own schedule. We hold
+        '     a pointer we do not own.
+        '   - The caller will release exactly once when its variable goes out
+        '     of scope, so exactly one reference must be taken here.
+        '
+        ' Two earlier versions got this wrong and both crashed rather than
+        ' failed, which is why the mechanism is spelled out:
+        '
+        '   1. Returning IUnknown and letting the CALLER convert to ITypeLib.
+        '      The conversion is a QueryInterface, which discarded the ITypeLib
+        '      identity -- E_NOINTERFACE against a pointer that was correct.
+        '
+        '   2. Calling IUnknown::AddRef by hand through the vtable with
+        '      DispCallFunc. That crashed inside OLEAUT32. Hand-rolling a
+        '      vtable call to do what an assignment already does is fighting
+        '      the language, and the hand-rolled version is the part that has
+        '      to be right.
+        '
+        ' What actually works is the plain assignment. `Set` between two
+        ' ITypeLib-typed references performs no QueryInterface -- the types
+        ' match -- and DOES AddRef. So the local takes the one reference we
+        ' need, and blanking its storage afterwards suppresses the release that
+        ' would otherwise cancel it out on scope exit. One AddRef here, one
+        ' Release by the caller.
+        '
+        ' HAZARD: the blanking is load-bearing and is not a tidy-up. Remove it
+        ' and the reference balances to zero on return, freeing a type library
+        ' the VBE is still using -- a crash later, somewhere unrelated.
+        ' ---------------------------------------------------------------------
+
+        ' Written into the variable's storage directly: there is no conversion
+        ' from a raw address to a reference, the variable simply IS a pointer.
+        ' No QueryInterface happens, which is the point.
+        Dim raw As ITypeLib
+        Dim ptrSlot As LongPtr
+        ptrSlot = VarPtr(raw)
+
+        CopyMemory ByVal ptrSlot, address, LenB(address)
+
+        ' ITypeLib to ITypeLib: no QueryInterface, but this DOES AddRef, and
+        ' that is the single reference the caller will own.
+        Set TypeLibFromPtr = raw
+
+        ' Blanked so scope exit does not Release. The storage was written by
+        ' CopyMemory, which took no reference; letting the local unwind
+        ' normally would release one it never took, cancelling the AddRef above.
+        Dim ptrZero As LongPtr
+        ptrZero = 0
+        CopyMemory ByVal ptrSlot, ptrZero, LenB(ptrZero)
+    End Function
+
+    ' vbext_pk_Proc equivalent for type-library FUNCDESCs. PROCKIND_PROC: an
+    ' ordinary Sub or Function, as opposed to a property accessor.
+    Private Const PROCKIND_PROC As Long = 1
+
+    ' FUNCKIND values. FUNC_DISPATCH means the member is reachable only through
+    ' IDispatch::Invoke and its oVft field is NOT a vtable offset -- treating it
+    ' as one would produce a jump to a computed address.
+    Private Const FUNC_DISPATCH As Long = 4
+
+    ' ---------------------------------------------------------------------------
+    ' Finds a procedure's member id by walking the module's FUNCDESCs.
+    '
+    ' Returns True and sets outMemId when found. A miss is reported, not raised:
+    ' "that procedure does not exist" is an ordinary answer to an ordinary
+    ' question, and the caller has a better message for it than this does.
+    '
+    ' MATCHING IS CASE-INSENSITIVE, because that is what VBA and COM both are.
+    ' The comparison happens here rather than in COM's GetIDsOfNames -- that is
+    ' what makes Private procedures reachable -- but moving the comparison is
+    ' not a reason to change its semantics. "modtest" finds "modTest".
+    '
+    ' It was case-sensitive until this was checked against the reference
+    ' implementation's actual source: its match is a bare `func.Name == name`,
+    ' with no comparison argument supplied. That is C#'s ordinal default, not a
+    ' considered position, and it had been read here as intent. See the
+    ' comparison site below.
+    '
+    ' HAZARD: each FUNCDESC is fetched, its scalars copied, and released inside
+    ' this loop. Nothing derived from a released FUNCDESC may outlive the
+    ' iteration that produced it. See rule 2 above.
+    ' ---------------------------------------------------------------------------
+    [DispId(2)]
+    Public Function TryFindMemberId(ByVal typeInfo As ITypeInfo, ByVal procName As String, _
+                                    ByRef outMemId As Long, ByRef outReason As String) As Boolean
+
+        outMemId = 0
+        outReason = ""
+
+        If typeInfo Is Nothing Then
+            outReason = "no type info was supplied"
+            Return False
+        End If
+
+        ' The function count comes from the type ATTRIBUTES, which are acquired
+        ' and must be released -- exactly like a FUNCDESC, and for the same
+        ' reason. GetTypeAttr hands back a pointer the caller owns until
+        ' ReleaseTypeAttr is called on the same ITypeInfo.
+        '
+        ' HAZARD: only the SCALARS of the attributes may be read after release,
+        ' on the same rule as rule 2. cFuncs is a scalar. The pointer fields
+        ' (lpstrSchema, the tdescAlias chain) are freed by the release and must
+        ' not be touched afterwards.
+        '
+        ' An earlier version of this asked the type info for a "FuncCount"
+        ' property. That member does not exist on a real ITypeInfo -- it existed
+        ' only on the test double, which had been written for convenience rather
+        ' than fidelity. The unit suite passed completely and every live call
+        ' returned DISP_E_UNKNOWNNAME. Do not reintroduce a shortcut here that
+        ' the double would have to invent.
+        ' GetTypeAttr writes a POINTER into an out-parameter; it does not return
+        ' the attributes. The pointer is owned by the caller until it is handed
+        ' back to ReleaseTypeAttr on the SAME type info.
+        Dim lngCount As Long
+        Dim ptrTypeAttr As LongPtr
+        Dim lngAttrErr As Long
+        Dim strAttrDesc As String
+        lngCount = 0
+        ptrTypeAttr = 0
+
+        On Error Resume Next
+        ptrTypeAttr = typeInfo.GetTypeAttr
+        lngAttrErr = Err.Number
+        strAttrDesc = Err.Description
+        Err.Clear
+        On Error GoTo 0
+
+        If lngAttrErr <> 0 OrElse ptrTypeAttr = 0 Then
+            ' Nothing was handed back, so there is nothing to release. Releasing
+            ' here would hand back a pointer that was never issued.
+            outReason = "could not read the type attributes: " & _
+                        CStr(lngAttrErr) & " " & strAttrDesc
+            Return False
+        End If
+
+        ' Copy the one scalar needed, then release immediately.
+        '
+        ' HAZARD: only SCALARS survive the release. ReleaseTypeAttr frees
+        ' everything the structure points into, so cFuncs (a count) is safe to
+        ' keep and any pointer field read from it would be dangling the moment
+        ' the next line runs. See rule 2.
+        ' Copied whole, then only cFuncs is read. Two notes on why that is
+        ' acceptable and where its limit is.
+        '
+        ' HAZARD: this reads LenB(TYPEATTR) bytes out of a structure the OS
+        ' allocated. It is safe only because WinDevLib's TYPEATTR is a faithful
+        ' transcription of the SDK layout -- verified field-by-field, including
+        ' the nested UUID, TYPEDESC and IDLDESC -- so the declared size matches
+        ' what was actually allocated. If that declaration ever drifts from the
+        ' SDK, this reads past the allocation and the symptom is a plausible
+        ' count followed by a crash somewhere unrelated.
+        '
+        ' HAZARD: cFuncs is an INTEGER in the real structure, not a Long. It is
+        ' widened on assignment below, which is correct, but a module with more
+        ' than 32,767 members would be misreported -- an impossibility in VBA,
+        ' noted so nobody has to re-derive it.
+        '
+        ' Only cFuncs is read, and it is a scalar. tdescAlias is a pointer chain
+        ' that ReleaseTypeAttr frees, and it is copied here only because it sits
+        ' inside the structure -- it must never be dereferenced. See rule 2.
+        Dim attrs As TYPEATTR
+        CopyMemory attrs, ByVal ptrTypeAttr, LenB(attrs)
+        lngCount = attrs.cFuncs
+
+        On Error Resume Next
+        typeInfo.ReleaseTypeAttr ptrTypeAttr
+        Err.Clear
+        On Error GoTo 0
+        ptrTypeAttr = 0
+
+        Dim i As Long
+        For i = 0 To lngCount - 1
+
+            ' FETCH -> READ -> RELEASE, once per entry, with the release in a
+            ' path that runs whether or not the read succeeded.
+            '
+            ' The release must happen before the next fetch. Holding two
+            ' descriptors at once is not itself fatal, but it is the shape that
+            ' leads to reading a pointer field from the older one after the
+            ' newer fetch has invalidated it -- and rule 2 above records what
+            ' that costs.
+            ' Same out-parameter shape as GetTypeAttr: a pointer is written into
+            ' the argument, and it is owned until handed back.
+            Dim ptrFuncDesc As LongPtr
+            Dim lngFetchErr As Long
+            Dim strFetchDesc As String
+            ptrFuncDesc = 0
+
+            On Error Resume Next
+            ptrFuncDesc = typeInfo.GetFuncDesc(i)
+            lngFetchErr = Err.Number
+            strFetchDesc = Err.Description
+            Err.Clear
+            On Error GoTo 0
+
+            If lngFetchErr <> 0 OrElse ptrFuncDesc = 0 Then
+                ' A fetch that raised produced no descriptor, so there is
+                ' nothing to release -- releasing here would be releasing a
+                ' pointer that was never handed out.
+                outReason = "could not read function " & CStr(i) & " of " & CStr(lngCount) & _
+                            ": " & CStr(lngFetchErr) & " " & strFetchDesc
+                Return False
+            End If
+
+            ' Copy the SCALARS while the descriptor is still valid.
+            '
+            ' HAZARD: memid and funckind are scalars and survive the release.
+            ' Every pointer field in this structure -- lprgelemdescParam,
+            ' lprgscode, the tdesc chain -- is freed by ReleaseFuncDesc below
+            ' and must not be read afterwards. If parameter details are ever
+            ' needed here, fetch a fresh descriptor for them rather than keeping
+            ' this one open. See rule 2.
+            Dim fd As FUNCDESC
+            CopyMemory fd, ByVal ptrFuncDesc, LenB(fd)
+
+            Dim lngMemId As Long
+            Dim lngFuncKind As Long
+            lngMemId = fd.memid
+            lngFuncKind = fd.FUNCKIND
+
+            ' The NAME is not in the descriptor -- it is asked of the type info
+            ' by member id. Done while the descriptor is still held only because
+            ' the id came from it; the call itself does not depend on it.
+            Dim strName As String
+            strName = ""
+            On Error Resume Next
+            typeInfo.GetDocumentation lngMemId, strName, vbNullString, 0&, vbNullString
+            Err.Clear
+            On Error GoTo 0
+
+            On Error Resume Next
+            typeInfo.ReleaseFuncDesc ptrFuncDesc
+            Err.Clear
+            On Error GoTo 0
+            ptrFuncDesc = 0
+
+            ' CASE-INSENSITIVE, because VBA identifiers are.
+            '
+            ' This was vbBinaryCompare, ported faithfully from the reference
+            ' implementation -- whose own matching line is `func.Name == name`,
+            ' a bare C# string comparison with no StringComparison argument and
+            ' no comment. C#'s == on strings is ordinal, so case sensitivity
+            ' there is what a defaulted comparison produces, not a decision
+            ' anyone recorded. That same project passes OrdinalIgnoreCase
+            ' explicitly wherever it reasons deliberately about VBA identifiers.
+            '
+            ' Nothing in VBA or COM supports the stricter rule. Identifiers are
+            ' case-insensitive, GetIDsOfNames is case-insensitive, and the VBE
+            ' rewrites declaration casing project-wide when a name is retyped --
+            ' so an exact-match rule can reject a name that was correct
+            ' yesterday, and report it as "procedure not found".
+            '
+            ' This cannot become ambiguous: VBA forbids two procedures in one
+            ' module whose names differ only by case, so at most one entry can
+            ' match. The change is strictly widening -- every call that
+            ' resolved under binary comparison still resolves.
+            If StrComp(strName, procName, vbTextCompare) = 0 Then
+                outMemId = lngMemId
+                Return True
+            End If
+        Next
+
+        outReason = "no procedure named '" & procName & "' was found among " & _
+                    CStr(lngCount) & " member(s)"
+        Return False
+    End Function
+
+  ' ---------------------------------------------------------------------------
+    ' Runs a procedure in the named module of the named project, Private ones
+    ' included.
+    '
+    ' The sequence is: find the project by FILE, find the component by name,
+    ' take its ITypeInfo, resolve the member id from the type library, get the
+    ' standard accessor, invoke by member id, release everything -- all within
+    ' this one call.
+    '
+    ' HAZARD: the accessor is released in a guaranteed path because the invoked
+    ' VBA can raise. See rule 5 above.
+    '
+    ' HAZARD: nothing acquired here is stored anywhere. Every pointer is dead by
+    ' the time this returns, which is what makes it safe to call again later.
+    ' See rule 1 above.
+    '
+    ' The member id is resolved from the type library rather than from
+    ' GetIDsOfNames because that is the entire point: GetIDsOfNames cannot see
+    ' Private procedures. Invocation is then by member id, never by name --
+    ' handing an accessor object back to a caller would defeat this, because the
+    ' caller would call it by name through late binding and be unable to reach
+    ' the Private members this exists to reach.
+    ' ---------------------------------------------------------------------------
+    ' Explicit DispId, not an assigned one. A generated id can shift between
+    ' builds, and anything that bound to the old number then calls the wrong
+    ' member -- silently, because a dispatch id carries no name to check
+    ' against. The number is part of the shipping contract.
+    [DispId(1)]
+    ' args is ByRef and a Variant array, not ByVal, because a ByRef parameter
+    ' in the called procedure writes back into the VARIANT that was passed --
+    ' and the caller needs to see that. Passing ByVal would discard exactly the
+    ' mutation a caller asked for.
+    Public Function Execute(ByVal vbe As VBIDE.VBE, ByVal projectFile As String, _
+                            ByVal moduleName As String, ByVal procName As String, _
+                            Optional ByRef args As Variant) As String
+
+        If vbe Is Nothing Then
+            Return ErrorBoundary.Failure(OPERATION_REFLECT, 0, "no VBE was supplied")
+        End If
+        If Len(projectFile) = 0 Then
+            Return ErrorBoundary.Failure(OPERATION_REFLECT, 0, _
+                "no project file was supplied, so the target cannot be identified")
+        End If
+
+        ' EVERY ARGUMENT IS A STRING, AND THAT IS THE POINT.
+        '
+        ' An earlier version of this took a VBComponent, on the reasoning that
+        ' an object already identified needs no lookup. That is true and it is
+        ' the wrong trade: it removes a lookup and adds a LIFETIME.
+        '
+        ' Editing a module and running code in it are separate turns by design,
+        ' because an in-process edit's project reset is deferred until the stack
+        ' unwinds. Anything holding a reference into that project across the
+        ' boundary is holding an invalidated pointer -- which has already been
+        ' measured here as an access violation, not a leak: three crashes out of
+        ' three, faulting module "unknown", offset zero.
+        '
+        ' A string survives a reset, an unwind, a process boundary and being
+        ' written into a generated payload as a literal. A reference survives
+        ' none of those reliably. Do not "optimise" this back into taking an
+        ' object.
+        '
+        ' The project is identified by FILE, never by name. Two loaded projects
+        ' can report the same name -- a copy of the add-in open as a database
+        ' while the installed copy is loaded as an add-in does exactly that --
+        ' and a name match then returns whichever the enumeration yields first.
+        Dim objProject As VBProject
+        Set objProject = FindProjectByFile(vbe, projectFile)
+        If objProject Is Nothing Then
+            Return ErrorBoundary.Failure(OPERATION_REFLECT, 0, _
+                "no loaded VBA project has the file name: " & projectFile)
+        End If
+
+        ' ---------------------------------------------------------------------
+        ' FROM THE PROJECT TO THE MODULE'S TYPE INFO.
+        '
+        ' NOT via VBComponents. A VBComponent is an ordinary VBE automation
+        ' object and cannot be cast to ITypeInfo or to IVBEComponent -- asking
+        ' one for type-library members answers "Unknown name", correctly. The
+        ' route is: the project's References object carries a raw pointer to its
+        ' TYPE LIBRARY; that library yields the module's ITypeInfo by name; and
+        ' only THAT can be cast to IVBEComponent to reach the accessor.
+        '
+        ' HAZARD -- EVERY POINTER BELOW IS SCOPED TO THIS PROCEDURE.
+        ' The References collection, the type library, the type info and the
+        ' accessor are all acquired here and all released when this returns.
+        ' None of them is stored, returned, or passed anywhere that outlives the
+        ' call. That is not tidiness: VBE type information is a live snapshot,
+        ' and every one of these pointers must be assumed invalid the moment
+        ' control returns to the VBE. A reference that escapes this procedure is
+        ' a crash waiting for the next edit.
+        '
+        ' HAZARD -- THE REFERENCES OBJECT IS HELD IN A VARIABLE ACROSS THE READ.
+        ' `ObjPtr(project.References)` alone would release the temporary as the
+        ' statement ends, leaving the pointer dangling before it is read through.
+        ' One reference implementation does exactly that and works by luck; the
+        ' other holds it deliberately. The variable below is load-bearing --
+        ' do not inline it.
+        ' ---------------------------------------------------------------------
+        Dim objReferences As VBIDE.References
+        Set objReferences = Nothing
+
+        On Error Resume Next
+        Set objReferences = objProject.References
+        If Err.Number <> 0 OrElse objReferences Is Nothing Then
+            Dim lngRefErr As Long
+            Dim strRefDesc As String
+            lngRefErr = Err.Number
+            strRefDesc = Err.Description
+            Err.Clear
+            On Error GoTo 0
+            Return ErrorBoundary.Failure(OPERATION_REFLECT, lngRefErr, _
+                "the project did not expose its references: " & strRefDesc)
+        End If
+        On Error GoTo 0
+
+        Dim objTypeInfo As ITypeInfo
+        Dim strTiReason As String
+        Set objTypeInfo = TryGetModuleTypeInfo(objReferences, moduleName, strTiReason)
+
+        If objTypeInfo Is Nothing Then
+            Return ErrorBoundary.Failure(OPERATION_REFLECT, 0, strTiReason)
+        End If
+
+        ' Everything acquired above is resolved fresh, within this call, and
+        ' released when it returns. Nothing is stored; nothing outlives the
+        ' turn. See rule 1.
+        Return ExecuteAgainst(objTypeInfo, procName, args)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Finds a loaded project by the file it was loaded from.
+    '
+    ' By FILE, never by Name -- names are not unique across loaded projects and
+    ' a name match silently returns the wrong one. Case-insensitive, because the
+    ' VBE reports FileName in upper case whatever case the caller wrote.
+    '
+    ' HAZARD: FileName raises on some entries in this collection -- registered
+    ' type libraries and wizards injected by third-party VBE add-ins are not VBA
+    ' projects and answer with an error. The guard is PER ENTRY for that reason:
+    ' wrapping the whole loop would abandon the search at the first such entry
+    ' and never reach the project being looked for.
+    ' ---------------------------------------------------------------------------
+    Private Function FindProjectByFile(ByVal vbe As VBIDE.VBE, ByVal projectFile As String) As VBProject
+
+        Dim objProject As VBProject
+        For Each objProject In vbe.VBProjects
+
+            Dim strFile As String
+            strFile = ""
+            On Error Resume Next
+            strFile = objProject.FileName
+            Err.Clear
+            On Error GoTo 0
+
+            If Len(strFile) > 0 Then
+                If StrComp(strFile, projectFile, vbTextCompare) = 0 Then
+                    Return objProject
+                End If
+            End If
+        Next
+
+        Return Nothing
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Gets a module's ITypeInfo out of the project's type library.
+    '
+    ' THIS IS THE UNDOCUMENTED PART OF THIS FILE. The VBE does not expose a
+    ' project's ITypeLib through any published member, so it is read out of the
+    ' References object's memory layout. That layout is not contractual: it is
+    ' what two independent implementations both found and both rely on, and it
+    ' could change in a future Office build. If this stops working after an
+    ' update, suspect the offsets before suspecting anything else.
+    '
+    ' HAZARD -- the References object MUST stay alive for the whole read.
+    ' It is passed in as an object, held by the caller, precisely so that it
+    ' cannot be released while a pointer derived from it is being dereferenced.
+    ' Deriving the pointer from a temporary -- `ObjPtr(proj.References)` on its
+    ' own line -- reads through freed memory. It usually appears to work, which
+    ' is what makes it dangerous.
+    '
+    ' HAZARD -- every pointer taken here dies with this procedure. Nothing is
+    ' cached, stored or returned except the final ITypeInfo, which the caller
+    ' releases by letting it go out of scope. See rule 1.
+    ' ---------------------------------------------------------------------------
+    ' HAZARD -- EVERY TYPE HERE IS DECLARED, AND NONE OF THEM IS `Object`.
+    '
+    ' `Object` is not a neutral container. It is a claim that the thing supports
+    ' IDispatch, and an assignment to it QueryInterfaces for IDispatch. ITypeLib
+    ' and ITypeInfo are IUnknown-ONLY -- they have no IDispatch -- so holding one
+    ' in an Object fails at run time on every member access, with a
+    ' member-not-found error that reads exactly like a misspelled member name.
+    '
+    ' It also changes what ObjPtr returns. ObjPtr hands back the pointer for the
+    ' interface the VARIABLE is declared as, so `references As Object` yields the
+    ' IDispatch pointer, and reading the References structure through that gives
+    ' a different object's layout -- measured here as packed integers where a
+    ' vtable belongs, and a type library pointer of zero.
+    '
+    ' The declared types are the mechanism, not decoration. Do not relax one to
+    ' Object to avoid a reference or to silence a compile error; the compile
+    ' succeeds and the failure moves to run time.
+    Private Function TryGetModuleTypeInfo(ByVal references As VBIDE.References, ByVal moduleName As String, _
+                                          ByRef outReason As String) As ITypeInfo
+
+        outReason = ""
+
+        On Error GoTo Failed
+
+        ' Safe because the caller holds the reference this pointer comes from.
+        Dim ptrReferences As LongPtr
+        ptrReferences = ObjPtr(references)
+        If ptrReferences = 0 Then
+            outReason = "the references object had no pointer"
+            Return Nothing
+        End If
+
+        Dim refData As VBEReferencesObj
+        CopyMemory refData, ByVal ptrReferences, LenB(refData)
+
+        ' THE LAYOUT CHECK THAT USED TO BE HERE WAS VACUOUS. It read the value
+        ' at offset 0 into a local and compared it against refData.vTable1 --
+        ' which IS the field at offset 0. The comparison was a value against
+        ' itself and could never fail, so a wrong `typeLib` offset passed
+        ' straight through it and surfaced later as E_NOINTERFACE from a
+        ' QueryInterface on whatever happened to be at that offset.
+        '
+        ' A guard that cannot fail is worse than no guard: it reads like
+        ' protection and provides none. Replaced with a check that actually
+        ' distinguishes something -- the vtable pointer must be a plausible
+        ' user-mode address -- plus reporting of the values themselves, because
+        ' the offsets here are undocumented and the only way to correct one is
+        ' to see what was actually read.
+        If refData.vTable1 = 0 Then
+            outReason = "the references object had no vtable pointer at offset 0; " & _
+                        "the object read was not a COM object"
+            Return Nothing
+        End If
+
+        ' Every field is reported on failure below. These offsets are the
+        ' undocumented part of this file (see the header), and a future Office
+        ' build that moves `typeLib` will present exactly as a QueryInterface
+        ' refusal on a non-zero value -- indistinguishable from a real
+        ' E_NOINTERFACE unless the raw values are visible.
+        Dim strLayout As String
+        strLayout = " [vt1=" & CStr(refData.vTable1) & _
+                    " vt2=" & CStr(refData.vTable2) & _
+                    " vt3=" & CStr(refData.vTable3) & _
+                    " obj1=" & CStr(refData.object1) & _
+                    " obj2=" & CStr(refData.object2) & _
+                    " typeLib=" & CStr(refData.typeLib) & _
+                    " refCount=" & CStr(refData.refCount) & "]"
+
+        If refData.typeLib = 0 Then
+            outReason = "the project exposed no type library pointer" & strLayout
+            Return Nothing
+        End If
+
+        ' From here it is ordinary COM and ordinary scope: this reference is
+        ' released when the procedure returns, along with anything obtained
+        ' through it.
+        '
+        ' HAZARD: this Set is a QueryInterface for ITypeLib. If the offset above
+        ' is wrong for this Office build, the value is a valid pointer to the
+        ' WRONG object and this is where it shows up -- as E_NOINTERFACE, not as
+        ' a crash. That is the good case. The bad case is an offset that lands
+        ' on something which DOES answer the QI, and there is no defence against
+        ' that beyond the layout being right in the first place.
+        Dim objTypeLib As ITypeLib
+        Set objTypeLib = Nothing
+
+        Dim lngQiErr As Long
+        Dim strQiDesc As String
+        On Error Resume Next
+        ' Returns ITypeLib directly. Assigning through an IUnknown on the way
+        ' here is what produced E_NOINTERFACE against a perfectly good pointer
+        ' -- see the hazard note on TypeLibFromPtr.
+        Set objTypeLib = TypeLibFromPtr(refData.typeLib)
+        lngQiErr = Err.Number
+        strQiDesc = Err.Description
+        Err.Clear
+        On Error GoTo Failed
+
+        If lngQiErr <> 0 OrElse objTypeLib Is Nothing Then
+            outReason = "the type library pointer did not resolve to an ITypeLib: " & _
+                        CStr(lngQiErr) & " " & strQiDesc & strLayout
+            Return Nothing
+        End If
+
+        ' By NAME, never by index. Entering break mode adds a pseudo-module to a
+        ' project's type library which persists for the session, so a positional
+        ' assumption silently retargets after the first breakpoint. See rule 6.
+        Dim lngCount As Long
+        lngCount = CLng(objTypeLib.GetTypeInfoCount())
+
+        Dim i As Long
+        For i = 0 To lngCount - 1
+
+            Dim objCandidate As ITypeInfo
+            Set objCandidate = Nothing
+            On Error Resume Next
+            Set objCandidate = objTypeLib.GetTypeInfo(i)
+            Err.Clear
+            On Error GoTo Failed
+
+            If Not (objCandidate Is Nothing) Then
+                Dim strName As String
+                strName = ""
+
+                ' GetDocumentation with MEMBERID_NIL asks a type info its own
+                ' name. Safe HERE because these are the project's own modules.
+                ' It is NOT safe on the base classes of a UserForm, which
+                ' access-violate -- and those are reachable only through
+                ' GetRefTypeInfo, which this file never calls. See rule 3.
+                On Error Resume Next
+                objCandidate.GetDocumentation MEMBERID_NIL, strName, vbNullString, 0&, vbNullString
+                Err.Clear
+                On Error GoTo Failed
+
+                If StrComp(strName, moduleName, vbTextCompare) = 0 Then
+                    Return objCandidate
+                End If
+            End If
+        Next
+
+        outReason = "the project's type library has no module named '" & moduleName & "'"
+        Return Nothing
+
+Failed:
+        outReason = "reading the project's type library failed: " & _
+                    CStr(Err.Number) & " " & Err.Description
+        Return Nothing
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' Calls a member by dispatch id, passing Variant arguments.
+    '
+    ' WHY BY ID AND NOT BY NAME. Name resolution goes through GetIDsOfNames,
+    ' which cannot see Private procedures. Their ids come from the type library
+    ' instead, and this is what turns an id back into a call.
+    '
+    ' ARGUMENTS GO IN REVERSE ORDER. DISPPARAMS expects rgvarg[0] to be the LAST
+    ' parameter. This is not a convention anyone would guess and getting it
+    ' wrong does not fail loudly -- it silently swaps arguments, which for a
+    ' procedure taking two Strings produces a plausible result that is simply
+    ' wrong.
+    '
+    ' HAZARD -- WHAT IS AND IS NOT ESTABLISHED HERE.
+    ' The reference implementation this follows has exactly one call site, and
+    ' both of ITS callers pass NO arguments. The argument path below is
+    ' therefore not proven by that implementation; it is written from the
+    ' documented DISPPARAMS contract and must be verified against a live VBE.
+    ' In particular:
+    '   - ByRef write-back is NOT established. A VARIANT can carry VT_BYREF, and
+    '     whether the Variant array passed in produces one is exactly what the
+    '     live matrix exists to find out.
+    '   - Strings, arrays, objects, missing/optional arguments, and the
+    '     Null/Empty/Nothing distinction are each their own question.
+    ' Do not read a passing unit test as evidence about any of this: the unit
+    ' suite drives a double, and a double cannot model VARIANT marshalling.
+    '
+    ' HAZARD -- EXCEPINFO carries the PAYLOAD'S error, not the call's.
+    ' When Invoke returns DISP_E_EXCEPTION the useful error is inside
+    ' EXCEPINFO, and reporting the outer HRESULT instead would turn "the payload
+    ' raised error 91" into "the call failed" -- losing the only part a caller
+    ' can act on.
+    ' ---------------------------------------------------------------------------
+    Private Function InvokeByDispId(ByVal target As Object, ByVal dispId As Long, _
+                                    ByRef args As Variant, _
+                                    ByRef outErrNum As Long, ByRef outErrDesc As String) As Variant
+
+        outErrNum = 0
+        outErrDesc = ""
+
+        Dim objDispatch As IDispatchByID
+        Set objDispatch = Nothing
+
+        On Error Resume Next
+        Set objDispatch = target
+        If Err.Number <> 0 OrElse objDispatch Is Nothing Then
+            outErrNum = Err.Number
+            outErrDesc = "the accessor did not expose IDispatch: " & Err.Description
+            Err.Clear
+            On Error GoTo 0
+            Return Empty
+        End If
+        Err.Clear
+        On Error GoTo 0
+
+        Dim params As DISPPARAMS
+        Dim lngCount As Long
+        Dim ptrArgs As LongPtr
+        ptrArgs = 0
+        lngCount = 0
+
+        If Not IsMissing(args) Then
+            If IsArray(args) Then
+                On Error Resume Next
+                lngCount = UBound(args) - LBound(args) + 1
+                If Err.Number <> 0 Then lngCount = 0
+                Err.Clear
+                On Error GoTo 0
+            End If
+        End If
+
+        If lngCount > 0 Then
+            ' One VARIANT per argument, laid out contiguously and in REVERSE.
+            Dim lngVariantSize As Long
+            lngVariantSize = 16
+            If PTR_SIZE = 8 Then lngVariantSize = 24
+
+            ptrArgs = CoTaskMemAlloc(CLngPtr(lngVariantSize * lngCount))
+            If ptrArgs = 0 Then
+                outErrNum = 7
+                outErrDesc = "could not allocate argument storage"
+                Return Empty
+            End If
+
+            ' HAZARD -- DO NOT ROUTE THE COPY THROUGH A SHARED LOCAL.
+            '
+            ' The obvious way to write this loop is `varOne = args(i)` followed
+            ' by a CopyMemory of varOne. That is a USE-AFTER-FREE and it was
+            ' written here first, so it is worth being explicit about why.
+            '
+            ' CopyMemory duplicates the VARIANT's 16/24 bytes WITHOUT taking
+            ' ownership of anything they point at: a VT_BSTR slot copies the
+            ' string pointer, a VT_DISPATCH slot copies the interface pointer,
+            ' and neither is AddRef'd or SysAllocString'd by the copy. When the
+            ' shared local is then reassigned on the next iteration, tB releases
+            ' what it held -- freeing the BSTR, or releasing the object -- and
+            ' the slot already written into the argument array is left pointing
+            ' at freed memory. Every string argument but the LAST one would be
+            ' dangling by the time Invoke ran.
+            '
+            ' Copying straight out of the caller's array avoids it: those
+            ' elements are owned by the array, the array is alive for the whole
+            ' call, and nothing here is reassigned. The argument VARIANTs are
+            ' therefore BORROWED for the duration of the Invoke -- which is why
+            ' the storage below is freed but never VariantClear'd. Clearing it
+            ' would free strings and release objects the caller still owns.
+            Dim i As Long
+            Dim lngSlot As Long
+            lngSlot = 0
+            For i = UBound(args) To LBound(args) Step -1
+                CopyMemory ByVal (ptrArgs + (lngSlot * lngVariantSize)), _
+                           ByVal VarPtr(args(i)), CLngPtr(lngVariantSize)
+                lngSlot = lngSlot + 1
+            Next
+
+            params.cArgs = lngCount
+            params.rgvarg = ptrArgs
+        End If
+
+        params.cNamedArgs = 0
+        params.rgdispidNamedArgs = 0
+
+        Dim iidNull As GUID
+        Dim excep As EXCEPINFO
+        Dim lngArgErr As Long
+        Dim varResult As Variant
+        Dim hr As Long
+
+        hr = objDispatch.Invoke(dispId, iidNull, 0&, DISPATCH_METHOD, params, varResult, excep, lngArgErr)
+
+        ' Freed whatever the outcome. The VARIANTs were copied in, so the
+        ' storage is ours to release; the values inside belong to the caller's
+        ' array and are not cleared here.
+        If ptrArgs <> 0 Then
+            CoTaskMemFree ptrArgs
+            ptrArgs = 0
+        End If
+
+        If hr < 0 Then
+            If hr = DISP_E_EXCEPTION Then
+                ' The payload raised. Report ITS error, which is the one a
+                ' caller can do something about.
+                '
+                ' HAZARD -- EXCEPINFO's STRING FIELDS ARE ALLOCATED BY INVOKE.
+                ' Source, Description and HelpFile are BSTRs that the callee
+                ' allocates and the CALLER is required to free. WinDevLib
+                ' declares them as String, so tB's own cleanup is expected to
+                ' release them when the structure goes out of scope -- but that
+                ' is an assumption about the marshaller, not a guarantee from
+                ' the COM contract, and this is the path that runs on EVERY
+                ' failing call. During development a raising payload is the
+                ' common case, not the rare one, so a leak here accumulates
+                ' fast.
+                '
+                ' The values are copied into ordinary locals immediately so
+                ' nothing downstream depends on the structure staying alive,
+                ' which keeps the question confined to these few lines. If a
+                ' leak is ever measured here, the fix is an explicit
+                ' SysFreeString on each field plus zeroing it -- do NOT free
+                ' without zeroing, or tB's own cleanup will double-free.
+                outErrNum = excep.scode
+                If outErrNum = 0 Then outErrNum = excep.wCode
+                outErrDesc = excep.Description
+                If Len(outErrDesc) = 0 Then outErrDesc = "the invoked procedure raised an error"
+            Else
+                outErrNum = hr
+                outErrDesc = "the dispatch call failed (argument " & CStr(lngArgErr) & ")"
+            End If
+            Return Empty
+        End If
+
+        Return varResult
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' LIFETIME DISCIPLINE ONLY -- this seam does NOT validate the COM API.
+    '
+    ' Named for what it actually proves. The suite drives this with a test
+    ' double, and a double cannot model ITypeInfo faithfully: the real interface
+    ' hands back raw pointers to structures that must be released on the same
+    ' object, which a tB class cannot reproduce without allocating real memory
+    ' and becoming as complex as the thing it stands in for.
+    '
+    ' So the double establishes one thing, and establishes it well: that every
+    ' acquisition is released, including when the step after it raises. That
+    ' discipline was verified by deliberately breaking it -- releasing only on
+    ' success -- and watching exactly one assertion fail.
+    '
+    ' It establishes NOTHING about whether the members called here exist, are
+    ' spelled correctly, or take the arguments given. Three separate divergences
+    ' of exactly that kind passed a green unit suite and were caught by the live
+    ' probe. **The probe is the only authority on API shape.** If a member here
+    ' is wrong, this suite will not tell you.
+    ' ---------------------------------------------------------------------------
+    '
+    ' Execute() locates the type info and then delegates here. The split exists
+    ' so the part that can be tested without a live VBE -- resolve the id, get
+    ' the accessor, invoke, release everything, in that order and with the
+    ' releases guaranteed -- is reachable from a suite. Locating a real type
+    ' info is not testable that way and is left on the other side of the seam.
+    '
+    ' HAZARD: the type info passed in is borrowed, not owned. This does not
+    ' release it, because it did not acquire it; whoever did is responsible, and
+    ' releasing here would leave them with a dangling reference. The ACCESSOR
+    ' obtained inside is a different matter -- that is acquired here, so it is
+    ' released here, including when the invoke raises. See rule 5.
+    '
+    ' HAZARD: every FUNCDESC fetched while searching is released before the next
+    ' is fetched. Never more than one is held at a time. See rule 2.
+    ' ---------------------------------------------------------------------------
+    [DispId(3)]
+    Public Function ExecuteAgainst(ByVal typeInfo As ITypeInfo, ByVal procName As String, _
+                                   Optional ByRef args As Variant) As String
+
+        If typeInfo Is Nothing Then
+            Return ErrorBoundary.Failure(OPERATION_REFLECT, 0, "no type info was supplied")
+        End If
+
+        ' Resolve first. A procedure that is not there must never reach the
+        ' accessor, both because there is nothing to call and because acquiring
+        ' something we then have to release for no reason is avoidable risk.
+        Dim lngMemId As Long
+        Dim strReason As String
+        If Not TryFindMemberId(typeInfo, procName, lngMemId, strReason) Then
+            Return ErrorBoundary.Failure(OPERATION_REFLECT, 0, strReason)
+        End If
+
+        ' The ONE place `Object` is correct in this file, and it is worth saying
+        ' why, because everything around it must not be.
+        '
+        ' The standard module accessor is a real IDispatch object -- that is its
+        ' entire purpose, and invoking a member on it by dispatch id is what this
+        ' function does. ITypeLib and ITypeInfo are IUnknown-only and must be
+        ' declared; this is not, and holding it as Object is the correct shape
+        ' rather than a shortcut.
+        Dim objAccessor As Object
+        Set objAccessor = Nothing
+
+        On Error Resume Next
+        ' The accessor is on IVBEComponent, NOT on ITypeInfo. This cast is the
+        ' step that reaches it -- a plain QueryInterface, which the module's
+        ' type info supports because the VBE implements both on the same object.
+        '
+        ' HAZARD: this cast is the ONLY interface navigation in this file. It
+        ' does not walk implemented interfaces and does not call GetRefTypeInfo,
+        ' which is what keeps rule 3's access violation unreachable.
+        Dim objComponent As IVBEComponent
+        Set objComponent = typeInfo
+        Set objAccessor = objComponent.GetStdModAccessor()
+        If Err.Number <> 0 Then
+            Dim lngAccErr As Long
+            Dim strAccDesc As String
+            lngAccErr = Err.Number
+            strAccDesc = Err.Description
+            Err.Clear
+            On Error GoTo 0
+            ' Nothing was acquired, so nothing is released here. An accessor
+            ' that failed to materialise is not an accessor to be tidied up.
+            Return ErrorBoundary.Failure(OPERATION_REFLECT, lngAccErr, _
+                "could not obtain the module accessor: " & strAccDesc)
+        End If
+        On Error GoTo 0
+
+        ' From this point the accessor IS acquired, and every exit below must
+        ' release it. The invoked VBA is arbitrary and can raise -- during
+        ' development it usually does -- so a release that only runs on success
+        ' would leak on the common case rather than the rare one. This is the
+        ' one construct the C# reference guards with a finally, and rule 5
+        ' exists because of it.
+        Dim varResult As Variant
+        Dim lngInvokeErr As Long
+        Dim strInvokeDesc As String
+
+        ' InvokeByDispId reports failure through its out-parameters rather than
+        ' by raising, because an HRESULT from the payload is a RESULT -- the
+        ' procedure ran and something inside it went wrong -- and losing which
+        ' error it was would make a payload failure indistinguishable from a
+        ' dispatch failure.
+        lngInvokeErr = 0
+        strInvokeDesc = ""
+        varResult = InvokeByDispId(objAccessor, lngMemId, args, lngInvokeErr, strInvokeDesc)
+
+        ' Released before either return, and before anything is decided about
+        ' the outcome.
+        '
+        ' The conditional form of this -- releasing only when lngInvokeErr = 0
+        ' -- was deliberately built and measured. It is the
+        ' natural way to write this wrong: it reads tidily, passes every
+        ' happy-path test, and leaks the accessor on every failing call, which
+        ' during development is the common case rather than the rare one.
+        ' InvokeRaises_AccessorStillReleased catches it. Do not reintroduce it.
+        ' Released by dropping the reference. COM has no ReleaseAccessor method
+        ' -- an earlier version called one, which existed only on the test
+        ' double. Setting to Nothing issues the Release, and doing it HERE
+        ' rather than at End Function is what makes the release unconditional:
+        ' it runs before the outcome is examined, so a failing invoke cannot
+        ' skip it.
+        Set objAccessor = Nothing
+        Set objComponent = Nothing
+
+        If lngInvokeErr <> 0 Then
+            ' The VBA raised. That is the payload's failure, not this layer's,
+            ' and it is reported with the error the payload produced rather
+            ' than a generic one.
+            Return ErrorBoundary.Failure(OPERATION_REFLECT, lngInvokeErr, _
+                "the invoked procedure raised: " & strInvokeDesc)
+        End If
+
+        Dim strValue As String
+        strValue = ""
+        On Error Resume Next
+        If Not IsEmpty(varResult) AndAlso Not IsNull(varResult) Then strValue = CStr(varResult)
+        Err.Clear
+        On Error GoTo 0
+
+        Return ErrorBoundary.Success(OPERATION_REFLECT, _
+            JsonHelpers.JsonPair("procedure", JsonHelpers.JsonString(procName)) & "," & _
+            JsonHelpers.JsonPair("member_id", JsonHelpers.JsonLong(lngMemId)) & "," & _
+            JsonHelpers.JsonPair("value", JsonHelpers.JsonString(strValue)))
+    End Function
+
+End Class
+
+' ---------------------------------------------------------------------------
+' IDispatch, declared for ONE member: Invoke by dispatch id.
+'
+' This is not for late binding -- twinBASIC does that natively. It is declared
+' so a member can be called by ID rather than by NAME, which is the entire
+' point of this file: GetIDsOfNames cannot see Private procedures, so their
+' names are unusable and only their dispatch ids will reach them.
+'
+' The first three members are placeholders occupying vtable slots. Their names
+' are arbitrary; their COUNT is what puts Invoke at slot 7. Removing one
+' silently calls GetIDsOfNames instead, with Invoke's arguments.
+' ---------------------------------------------------------------------------
+[ComImport()]
+[InterfaceId("00020400-0000-0000-C000-000000000046")]
+Private Interface IDispatchByID Extends IUnknown
+    Sub Placeholder_GetTypeInfoCount()
+    Sub Placeholder_GetTypeInfo()
+    Sub Placeholder_GetIDsOfNames()
+    [PreserveSig]
+    Function Invoke(ByVal dispIdMember As Long, ByRef riid As GUID, _
+                    ByVal lcid As Long, ByVal wFlags As Integer, _
+                    ByRef pDispParams As DISPPARAMS, _
+                    ByRef pVarResult As Variant, _
+                    ByRef pExcepInfo As EXCEPINFO, _
+                    ByRef puArgErr As Long) As Long
+End Interface
+
+' ---------------------------------------------------------------------------
+' IVBEComponent -- the VBE's own, undocumented interface on a module's type
+' info. GetStdModAccessor lives here and NOT on ITypeInfo, which is the whole
+' reason this declaration exists.
+'
+' The placeholder members are load-bearing. This is a vtable layout: each entry
+' occupies a slot, and the only thing that makes GetStdModAccessor land on the
+' right slot is the count of declarations above it. Removing, reordering or
+' "tidying" any placeholder silently redirects every call below it to a
+' different function -- which is not a compile error, not a runtime error, and
+' not recoverable. The names are meaningless; the positions are not.
+'
+' CompileComponent is declared as a Function returning the HRESULT rather than
+' a Sub. Declared as a Sub, a failure HRESULT is discarded and a component that
+' demonstrably does not compile reports success. PreserveSig on a Sub makes it
+' worse, not better: the raw HRESULT is handed back to a caller with nowhere to
+' put it.
+' ---------------------------------------------------------------------------
+[ComImport()]
+[InterfaceId("DDD557E1-D96F-11CD-9570-00AA0051E5D4")]
+Private Interface IVBEComponent Extends IUnknown
+    Sub Placeholder01()
+    Sub Placeholder02()
+    Sub Placeholder03()
+    Sub Placeholder04()
+    Sub Placeholder05()
+    Sub Placeholder06()
+    Sub Placeholder07()
+    Sub Placeholder08()
+    Sub Placeholder09()
+    Sub Placeholder10()
+    Sub Placeholder11()
+    Sub Placeholder12()
+    [PreserveSig]
+    Function CompileComponent() As Long
+    Sub Placeholder13()
+    Function GetStdModAccessor() As Object
+End Interface

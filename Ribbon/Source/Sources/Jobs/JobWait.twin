@@ -1,0 +1,506 @@
+[ClassId("B1E4C7A2-3F58-4D91-A6C0-7E2B9D845F13")]
+[InterfaceId("C2F5D8B3-4069-4EA2-B7D1-8F3CAE956024")]
+[EventInterfaceId("D30619C4-5170-4FB3-C8E2-9040BFA67135")]
+Class JobWait
+
+    ' ===========================================================================
+    ' The wait a VBA caller makes while a background job runs.
+    '
+    ' VBA calls this ONCE and blocks. It must not spin in a DoEvents loop: that
+    ' burns CPU for the whole job, has no timeout, and cannot report what it let
+    ' through.
+    '
+    ' HOW IT WAITS, and why it is not a full message pump.
+    '
+    '   The wait dispatches COM CALLS ONLY. Measured inside Access against the
+    '   alternatives, that serves inbound COM exactly as well as the DoEvents
+    '   loop this replaces -- 15 calls against 15 over four seconds -- while
+    '   leaving all 20 queued probe messages untouched, where a full message
+    '   pump consumed every one.
+    '
+    '   The practical difference: a worker calling back into Access gets
+    '   through, and queued input does not. A user clicking a button, or a form
+    '   timer coming due, does not run VBA underneath the waiting caller.
+    '
+    '   Do not "simplify" this into a PeekMessage/DispatchMessage loop. That
+    '   would widen the door back to everything, which is the behaviour this was
+    '   chosen to avoid.
+    '
+    ' RE-ENTRANCY IS NARROWED, NOT ELIMINATED. An inbound automation call IS a
+    ' COM call, so it is admitted by design, and VBA was measured running
+    ' underneath the waiting call. That is why the diagnostics and guards below
+    ' exist rather than being belt-and-braces.
+    ' ===========================================================================
+
+    ' CoWaitForMultipleHandles: dispatch COM calls, and deliberately NOT
+    ' COWAIT_DISPATCH_WINDOW_MESSAGES.
+    Private Const COWAIT_DISPATCH_CALLS As Long = 8
+
+    ' What CoWaitForMultipleHandles returns instead of a timeout code.
+    Private Const RPC_S_CALLPENDING As Long = &H80010115
+
+    Private Const S_OK As Long = 0
+
+    ' The wait-status vocabulary, the cancel marker's name and the envelope
+    ' shape are NOT redefined here. They live in JobContract, shared with the
+    ' worker, because they are the values the two components must agree on --
+    ' a second definition here is exactly the drift this project already had.
+
+    Private Const SYNCHRONIZE                     As Long = &H100000
+    Private Const PROCESS_QUERY_LIMITED_INFORMATION As Long = &H1000
+
+    Private Declare PtrSafe Function CoWaitForMultipleHandles Lib "ole32" _
+        (ByVal dwFlags As Long, ByVal dwTimeout As Long, ByVal cHandles As Long, _
+         ByRef pHandles As LongPtr, ByRef lpdwindex As Long) As Long
+    Private Declare PtrSafe Function CreateEventW Lib "kernel32" _
+        (ByVal lpEventAttributes As LongPtr, ByVal bManualReset As Long, _
+         ByVal bInitialState As Long, ByVal lpName As LongPtr) As LongPtr
+    ' Handle closing and tick readings come from JobHelpers now, so neither
+    ' API is declared here.
+    Private Declare PtrSafe Function OpenProcess Lib "kernel32" _
+        (ByVal dwDesiredAccess As Long, ByVal bInheritHandle As Long, _
+         ByVal dwProcessId As Long) As LongPtr
+
+    ' Diagnostics. These ship in the product, not just in tests: re-entrancy
+    ' that nobody can see is re-entrancy nobody can diagnose.
+    Private m_depth          As Long
+    Private m_maxDepth       As Long
+    Private m_refusedDepth   As Long
+    Private m_refusedPayload As Long
+    Private m_waitCount      As Long
+    Private m_payloadActive  As Boolean
+
+    ' ---------------------------------------------------------------------------
+    ' Declare that a payload is executing, so the wait refuses to run beneath it.
+    '
+    ' This is the guard that has to be asked for, because a payload running
+    ' out-of-process cannot be detected from here. The depth guard below is the
+    ' one that cannot be forgotten; this one covers the case depth cannot see.
+    ' ---------------------------------------------------------------------------
+    Public Sub SetPayloadActive(ByVal active As Boolean)
+        m_payloadActive = active
+    End Sub
+
+    Public Function DiagnosticsJson() As String
+        Return "{""depth"":" & CStr(m_depth) & _
+               ",""max_depth"":" & CStr(m_maxDepth) & _
+               ",""wait_count"":" & CStr(m_waitCount) & _
+               ",""refused_depth"":" & CStr(m_refusedDepth) & _
+               ",""refused_payload"":" & CStr(m_refusedPayload) & _
+               ",""payload_active"":" & LCase(CStr(m_payloadActive)) & "}"
+    End Function
+
+    Public Sub ResetDiagnostics()
+        m_depth = 0
+        m_maxDepth = 0
+        m_refusedDepth = 0
+        m_refusedPayload = 0
+        m_waitCount = 0
+        m_payloadActive = False
+    End Sub
+
+    ' ---------------------------------------------------------------------------
+    ' Wait for a job result. Returns the same envelope shape the worker produces,
+    ' so one parser serves both sides.
+    '
+    ' wait_status is "completed", "timed_out", "cancelled" or "worker_died";
+    ' a refusal is a FAILURE naming which guard fired, never a raise.
+    ' ---------------------------------------------------------------------------
+    Public Function WaitForResult(ByVal resultPath As String, _
+                                  ByVal eventName As String, _
+                                  ByVal cancelEventName As String, _
+                                  ByVal workerPid As Long, _
+                                  ByVal timeoutMs As Long) As String
+        On Error GoTo Failed
+
+        ' -- guards, before anything else -------------------------------------
+        ' Refusing has to be immediate. A guard that refuses only after sitting
+        ' out the timeout has already done the harm it exists to prevent.
+        If m_payloadActive Then
+            m_refusedPayload = m_refusedPayload + 1
+            Return ErrorBoundary.Failure(JobContract.OPERATION_WAIT, 0, _
+                "refused: a payload is active on this thread, so waiting here would " & _
+                "let other work run underneath it")
+        End If
+
+        If m_depth > 0 Then
+            ' Re-entrant waiting. This guard is automatic and cannot be
+            ' forgotten by a caller, which is why it exists alongside the
+            ' payload marker rather than instead of it.
+            m_refusedDepth = m_refusedDepth + 1
+            Return ErrorBoundary.Failure(JobContract.OPERATION_WAIT, 0, _
+                "refused: a wait is already in progress on this thread " & _
+                "(depth " & CStr(m_depth) & ")")
+        End If
+
+        If Len(resultPath) = 0 Then
+            Return ErrorBoundary.Failure(JobContract.OPERATION_WAIT, 0, "no result path was supplied")
+        End If
+
+        m_depth = m_depth + 1
+        If m_depth > m_maxDepth Then m_maxDepth = m_depth
+        m_waitCount = m_waitCount + 1
+
+        Dim llStart As LongLong
+        llStart = JobHelpers.TickCount()
+
+        ' -- already finished, or already cancelled? ---------------------------
+        ' Both are checked against DURABLE artefacts rather than events. An
+        ' event exists only while some handle is open, so a publisher that
+        ' signals and closes before this wait begins leaves nothing behind; the
+        ' file and the marker survive that gap. A result outranks a
+        ' cancellation: a job that finished and was then cancelled has
+        ' finished, and reporting it as cancelled would discard a real result.
+        If JobHelpers.FileIsPresent(resultPath) Then
+            Return Finish(JobContract.CompletedEnvelope(resultPath, JobHelpers.ElapsedSince(llStart)))
+        End If
+        If JobContract.CancelWasRequested(resultPath, cancelEventName) Then
+            Return Finish(JobContract.StatusEnvelope(JobContract.STATUS_CANCELLED, "", JobHelpers.ElapsedSince(llStart)))
+        End If
+
+        ' -- build the wait set -------------------------------------------------
+        ' Index order encodes priority: the result event sits first, so it wins
+        ' any tie against cancellation or the worker's death.
+        Dim handles(0 To 2) As LongPtr
+        Dim lngCount As Long
+
+        Dim hResult As LongPtr
+        hResult = CreateEventW(0, 1, 0, StrPtr(eventName))
+        If hResult = 0 Then
+            Return Finish(ErrorBoundary.Failure(JobContract.OPERATION_WAIT, 0, _
+                "could not open the completion event " & eventName))
+        End If
+        handles(0) = hResult
+        lngCount = 1
+
+        Dim lngCancelIndex As Long: lngCancelIndex = -1
+        Dim hCancel As LongPtr
+        If Len(cancelEventName) > 0 Then
+            hCancel = CreateEventW(0, 1, 0, StrPtr(cancelEventName))
+            If hCancel <> 0 Then
+                handles(lngCount) = hCancel
+                lngCancelIndex = lngCount
+                lngCount = lngCount + 1
+            End If
+        End If
+
+        ' A pid of 0 means "do not watch". It must not be read as a dead
+        ' process, or every wait without a pid would report death.
+        Dim lngDeathIndex As Long: lngDeathIndex = -1
+        Dim hProcess As LongPtr
+        If workerPid <> 0 Then
+            hProcess = OpenProcess(SYNCHRONIZE Or PROCESS_QUERY_LIMITED_INFORMATION, 0, workerPid)
+            If hProcess = 0 Then
+                JobHelpers.CloseQuietly hResult
+                JobHelpers.CloseQuietly hCancel
+                If JobHelpers.FileIsPresent(resultPath) Then
+                    Return Finish(JobContract.CompletedEnvelope(resultPath, JobHelpers.ElapsedSince(llStart)))
+                End If
+                Return Finish(JobContract.StatusEnvelope(JobContract.STATUS_WORKER_DIED, "", JobHelpers.ElapsedSince(llStart)))
+            End If
+            handles(lngCount) = hProcess
+            lngDeathIndex = lngCount
+            lngCount = lngCount + 1
+        End If
+
+        ' -- the wait itself ----------------------------------------------------
+        ' COM calls are dispatched; window messages are NOT. Measured against
+        ' the alternatives inside Access, this serves inbound COM exactly as
+        ' well as the DoEvents loop it replaces while leaving the message queue
+        ' untouched, so a worker calling back gets through and a queued click
+        ' does not run VBA underneath this caller.
+        Dim lngIndex  As Long
+        Dim lngResult As Long
+        lngResult = CoWaitForMultipleHandles(COWAIT_DISPATCH_CALLS, timeoutMs, _
+                                             lngCount, handles(0), lngIndex)
+
+        JobHelpers.CloseQuietly hResult
+        JobHelpers.CloseQuietly hCancel
+        JobHelpers.CloseQuietly hProcess
+
+        ' Whatever woke us, a result outranks it.
+        If JobHelpers.FileIsPresent(resultPath) Then
+            Return Finish(JobContract.CompletedEnvelope(resultPath, JobHelpers.ElapsedSince(llStart)))
+        End If
+        If JobContract.CancelWasRequested(resultPath, cancelEventName) Then
+            Return Finish(JobContract.StatusEnvelope(JobContract.STATUS_CANCELLED, "", JobHelpers.ElapsedSince(llStart)))
+        End If
+
+        If lngResult = S_OK Then
+            If lngIndex = 0 Then
+                ' Signalled with nothing to read. Reporting an empty success
+                ' would let a caller mistake a broken transport for a job that
+                ' produced no output.
+                Return Finish(ErrorBoundary.Failure(JobContract.OPERATION_WAIT, 0, _
+                    "the completion event was signalled but no result file was found at " & resultPath))
+            End If
+            If lngIndex = lngCancelIndex Then
+                Return Finish(JobContract.StatusEnvelope(JobContract.STATUS_CANCELLED, "", JobHelpers.ElapsedSince(llStart)))
+            End If
+            If lngIndex = lngDeathIndex Then
+                Return Finish(JobContract.StatusEnvelope(JobContract.STATUS_WORKER_DIED, "", JobHelpers.ElapsedSince(llStart)))
+            End If
+        End If
+
+        Return Finish(JobContract.StatusEnvelope(JobContract.STATUS_TIMED_OUT, "", JobHelpers.ElapsedSince(llStart)))
+
+Failed:
+        Dim strReason As String
+        strReason = "waiting for the result at " & resultPath & " failed: " & Err.Description
+        Err.Clear
+        Return Finish(ErrorBoundary.Failure(JobContract.OPERATION_WAIT, 0, strReason))
+    End Function
+
+    ' Unwinds the depth counter on every exit path. Depth that fails to unwind
+    ' would make the next legitimate wait refuse itself for no reason, so it
+    ' must not depend on remembering to decrement at each return.
+    Private Function Finish(ByVal envelope As String) As String
+        If m_depth > 0 Then m_depth = m_depth - 1
+        Return envelope
+    End Function
+
+    ' The envelope builders and the file/time/handle helpers that used to sit
+    ' here are gone, not inlined: they are in JobContract and JobHelpers, shared
+    ' with the worker. The worker had byte-identical copies of every one of
+    ' them, and the status strings they wrote were bare literals on both sides.
+    '
+    ' Do not reintroduce a local copy of any of them, however small. The whole
+    ' failure this guards against is a private helper here that drifts from its
+    ' twin over there while both components keep passing their own tests.
+
+    ' ---------------------------------------------------------------------------
+    ' DIAGNOSTIC -- NOT PART OF THE SHIPPING CONTRACT.
+    '
+    ' Blocks this thread for blockMs the way a real collect would, with an
+    ' observer thread running inside THIS process, and reports what that thread
+    ' saw while this one was unavailable.
+    '
+    ' THE QUESTION IT ANSWERS. A worker cannot call back into a synchronously
+    ' blocked VBA caller (measured) -- an inbound COM call is not serviced
+    ' while Access's main thread is busy. So a synchronous dispatch/collect must
+    ' pump COM from the waiting frame (which WaitForResult does) AND, if it is to
+    ' report a wedge, must observe from a thread inside this process rather than
+    ' from the worker. WatchdogGuard proves the worker's side; this probe is the
+    ' only way to know whether the same thing works from in here.
+    '
+    ' THE BLOCK IS A REAL WAIT, not a Sleep. It calls straight through to
+    ' WaitForResult against a path that will never appear, so this thread sits in
+    ' CoWaitForMultipleHandles exactly as it would during a live collect. A Sleep
+    ' would prove something about Sleep.
+    '
+    ' Takes the target PID rather than reading it, because the caller already
+    ' knows it and a probe that guesses its own process id would silently measure
+    ' the wrong thing if it ever ran out-of-process.
+    ' ---------------------------------------------------------------------------
+    ' ---------------------------------------------------------------------------
+    ' THE OBSERVER, AS RunVBA USES IT. Three calls: arm, run your own payload,
+    ' read.
+    '
+    ' WHY NOT CreateObject("...InProcObserver") DIRECTLY. InProcObserver is a
+    ' MODULE, not a creatable class, and deliberately so: it owns one observer
+    ' thread per process, and a creatable class would imply several instances
+    ' sharing it. JobWait is already the COM entry point for this library, so the
+    ' observer is reached through it rather than by making a second one.
+    '
+    ' WHY ARM AND READ ARE SEPARATE FROM RUNNING. The add-in runs its payload
+    ' through its OWN unchanged path -- that path owns the error wrapper, the
+    ' temp-module cleanup and the compile gate, and reimplementing any of it here
+    ' would be a second copy that drifts. So this class starts the watching and
+    ' reports what it saw; it does not want to know what is being watched.
+    ' (`RunVbaObserved` below does invoke a payload; it is a diagnostic kept for
+    ' integration testing -- not the production path.)
+    '
+    ' ORDER MATTERS AND CANNOT BE RELAXED: arm BEFORE the payload runs. Once
+    ' Access is blocked on a dialog it cannot run the VBA that would start an
+    ' observer, so a caller can only be protected by one it started itself.
+    ' ---------------------------------------------------------------------------
+    [DispId(22)]
+    Public Function ArmObserver(ByVal targetPid As Long, _
+                                ByVal mainHwnd As LongPtr, _
+                                ByVal autoDismiss As Boolean) As LongPtr
+        On Error GoTo Failed
+        InProcObserver.Reset(targetPid, mainHwnd)
+        InProcObserver.SetAutoDismiss(autoDismiss)
+        Return InProcObserver.StartObserver()
+    Failed:
+        Err.Clear
+        Return 0
+    End Function
+
+
+    ' Arm the observer for the scratch companion's COMPILE GATE: the caller is
+    ' about to run the VBE's Compile command on the companion and nothing else.
+    ' A compile error raised there is dismissed -- whatever the caller's RunVBA
+    ' mode -- because OK then leaves design mode and the gate has its answer;
+    ' the same dialog raised while code runs is not (see InProcObserver's
+    ' allow-list). Disarm and read the report as for ArmObserver; the report's
+    ' context is "gate".
+    [DispId(25)]
+    Public Function ArmCompileGate(ByVal targetPid As Long, _
+                                   ByVal mainHwnd As LongPtr) As LongPtr
+        On Error GoTo Failed
+        InProcObserver.Reset(targetPid, mainHwnd)
+        InProcObserver.SetAutoDismiss(True)
+        InProcObserver.SetCompileGate(True)
+        Return InProcObserver.StartObserver()
+    Failed:
+        Err.Clear
+        Return 0
+    End Function
+
+
+    ' Stop the observer and wait for it to finish. Bounded: a thread that will
+    ' not end must not take the caller down with it. Returns False when it
+    ' outlived the timeout, which the caller reports rather than hides.
+    [DispId(23)]
+    Public Function DisarmObserver(ByVal threadHandle As LongPtr, _
+                                   ByVal timeoutMs As Long) As Boolean
+        On Error GoTo Failed
+        Return InProcObserver.StopObserver(threadHandle, timeoutMs)
+    Failed:
+        Err.Clear
+        Return False
+    End Function
+
+
+    ' What the observer recorded. Read AFTER disarming, never while it runs --
+    ' a half-written observation is worse than none.
+    [DispId(24)]
+    Public Function ObserverReportJson() As String
+        On Error GoTo Failed
+        Return InProcObserver.ReportJson()
+    Failed:
+        Err.Clear
+        Return "{""thread_ran"":false,""wedged"":false}"
+    End Function
+
+
+    [DispId(20)]
+    Public Function ObserveWhileWaiting(ByVal targetPid As Long, _
+                                        ByVal blockMs As Long) As String
+        On Error GoTo Failed
+
+        InProcObserver.Reset(targetPid)
+
+        Dim hThread As LongPtr
+        hThread = InProcObserver.StartObserver()
+        If hThread = 0 Then
+            Return ErrorBoundary.Failure(JobContract.OPERATION_WAIT, 0, _
+                "the in-process observer thread did not start")
+        End If
+
+        ' THE BLOCK. Everything reported below happened while this thread was in
+        ' here, which is the whole property being demonstrated.
+        Dim strWait As String
+        strWait = WaitForResult("C:\nul\never-appears.result", _
+                                "VcsSpike18InProc", "", 0, blockMs)
+
+        ' Stop and JOIN before reading, so the report cannot be a half-written
+        ' observation from a thread still running.
+        Dim blnStopped As Boolean
+        blnStopped = InProcObserver.StopObserver(hThread, 5000)
+
+        Return "{""id"":""inproc_observe"",""success"":true" & _
+               ",""thread_joined"":" & LCase(CStr(blnStopped)) & _
+               ",""observer"":" & InProcObserver.ReportJson() & _
+               ",""wait_result"":" & strWait & "}"
+
+    Failed:
+        Return ErrorBoundary.Failure(JobContract.OPERATION_WAIT, Err.Number, Err.Description)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' DIAGNOSTIC -- NOT PART OF THE SHIPPING CONTRACT.
+    '
+    ' The whole chain in one call, which is what distinguishes this from
+    ' ObserveWhileWaiting above: that one blocks on a wait nothing will ever
+    ' satisfy, so it proves the observer runs but never invokes anything. This
+    ' one INVOKES a VBA procedure and is blocked BY it -- the arrangement a
+    ' synchronous RunVBA actually has.
+    '
+    '   a. a VBA caller calls this                     (the RunVBA equivalent)
+    '   b. this is the JobWait implementation
+    '   c. it arms the in-process observer             (thread inside Access)
+    '   d. it invokes procName through accessApp.Run   (the payload)
+    '   e. the payload runs, or wedges on a dialog
+    '   f. autoDismiss decides whether the observer's finding is acted on
+    '   g. everything observed comes back in the return value
+    '
+    ' WHY THE INVOKE IS HERE AND NOT IN THE CALLER. If the caller invoked the
+    ' payload itself it would block before reaching any wait, and nothing would
+    ' be armed to watch it. Arming has to precede the call that wedges, and once
+    ' Access is wedged it cannot run the VBA that would arm anything (measured).
+    ' So the component that waits has to be the component that invokes.
+    '
+    ' THE RETURN VALUE IS THE POINT. A caller today gets error 40040 and nothing
+    ' else: it cannot tell a torn-down stack from a modal dialog, and if a human
+    ' clears the dialog the caller never learns that either. This returns what
+    ' the observer saw -- whether a dialog appeared, its kind, its TEXT, whether
+    ' anything dismissed it and what the payload finally did.
+    '
+    ' accessApp is passed in rather than created: CreateObject here would make a
+    ' NEW Access, and the payload has to run in the caller's own instance.
+    ' ---------------------------------------------------------------------------
+    [DispId(21)]
+    Public Function RunVbaObserved(ByVal accessApp As Object, _
+                                   ByVal targetPid As Long, _
+                                   ByVal procName As String, _
+                                   ByVal autoDismiss As Boolean) As String
+        On Error GoTo Failed
+
+        If accessApp Is Nothing Then
+            Return ErrorBoundary.Failure(JobContract.OPERATION_WAIT, 0, _
+                "no Access application object was supplied")
+        End If
+
+        InProcObserver.Reset(targetPid)
+        InProcObserver.SetAutoDismiss(autoDismiss)
+
+        Dim hThread As LongPtr
+        hThread = InProcObserver.StartObserver()
+        If hThread = 0 Then
+            Return ErrorBoundary.Failure(JobContract.OPERATION_WAIT, 0, _
+                "the in-process observer thread did not start")
+        End If
+
+        ' THE INVOKE. This thread is now blocked inside VBA until the payload
+        ' returns -- or until whatever it raised is cleared. Everything the
+        ' observer records below happens while this line has not yet returned.
+        Dim llStart As LongLong
+        llStart = JobHelpers.TickCount()
+
+        Dim strPayload As String
+        Dim lngErr     As Long
+        Dim strErrDesc As String
+
+        On Error Resume Next
+        strPayload = CStr(accessApp.Run(procName))
+        lngErr = Err.Number
+        strErrDesc = Err.Description
+        Err.Clear
+        On Error GoTo Failed
+
+        Dim llElapsed As LongLong
+        llElapsed = JobHelpers.ElapsedSince(llStart)
+
+        ' Stop and JOIN before reading, so nothing reported is half-written.
+        Dim blnStopped As Boolean
+        blnStopped = InProcObserver.StopObserver(hThread, 5000)
+
+        ' A payload that raised is reported as data, never re-raised. The caller
+        ' asked what happened; making it catch an exception to find out would be
+        ' the same blindness this exists to remove.
+        Return "{""id"":""run_vba_observed"",""success"":true" & _
+               ",""proc"":" & JsonHelpers.JsonString(procName) & _
+               ",""elapsed_ms"":" & CStr(llElapsed) & _
+               ",""payload_value"":" & JsonHelpers.JsonString(strPayload) & _
+               ",""payload_err"":" & CStr(lngErr) & _
+               ",""payload_err_desc"":" & JsonHelpers.JsonString(strErrDesc) & _
+               ",""thread_joined"":" & LCase(CStr(blnStopped)) & _
+               ",""observer"":" & InProcObserver.ReportJson() & "}"
+
+    Failed:
+        Return ErrorBoundary.Failure(JobContract.OPERATION_WAIT, Err.Number, Err.Description)
+    End Function
+
+End Class
