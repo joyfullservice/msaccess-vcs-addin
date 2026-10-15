@@ -347,13 +347,38 @@ End Function
 '           : and used by SaveOptionOverride to determine the override filename.
 '           : Stored as a module-level variable (not in udtObjects) so it survives
 '           : ReleaseObjects teardown between operations.
+'           :
+'           : ALSO PERSISTED TO THE REGISTRY, because surviving ReleaseObjects is not
+'           : the same as surviving a project state reset. A module-level variable does
+'           : not survive the latter, and this one is the add-in's only piece of state
+'           : whose loss is SILENT rather than loud: SaveOptionOverride falls back to
+'           : "default" when the session id is empty, so a lost id writes a caller's
+'           : option overrides to options-default.json - wrong file, no error raised,
+'           : nothing failing. Every other casualty of a reset announces itself.
+'           :
+'           : The persist-on-set, recover-on-read pattern is the one modTimer already
+'           : uses for TimerID; it is reused rather than reinvented so there is one way
+'           : this codebase survives a reset rather than two.
 '---------------------------------------------------------------------------------------
 '
 Public Property Get SessionId() As String
+    ' Recover from the registry only when the in-memory value is gone. A reset
+    ' clears the variable without clearing the registry, so an empty variable is
+    ' the signal that recovery is needed.
+    If Len(m_strSessionId) = 0 Then
+        m_strSessionId = GetSetting(PROJECT_NAME, "Session", "SessionId", vbNullString)
+    End If
     SessionId = m_strSessionId
 End Property
 Public Property Let SessionId(strValue As String)
     m_strSessionId = strValue
+    If Len(strValue) = 0 Then
+        ' An explicit clear must clear the persisted copy too, or the next read
+        ' would recover a session the caller has deliberately ended.
+        SaveSetting PROJECT_NAME, "Session", "SessionId", vbNullString
+    Else
+        SaveSetting PROJECT_NAME, "Session", "SessionId", strValue
+    End If
 End Property
 
 
