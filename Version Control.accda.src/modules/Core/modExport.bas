@@ -36,17 +36,23 @@ Public Sub ExportSource(blnFullExport As Boolean, Optional intFilter As eContain
     Dim lngCount As Long
     Dim lngCurrent As Long
     Dim strTempFile As String
+    Dim dteVbaInSync As Date
+    Dim blnCompleted As Boolean
 
     ' Use inline error handling functions to trap and log errors.
     If DebugMode(True) Then On Error GoTo 0 Else On Error Resume Next
 
     ' Can't export without an open database
-    If Not DatabaseFileOpen Then Exit Sub
+    If Not DatabaseFileOpen Then
+        Operation.ErrorLevel = eelCritical
+        Exit Sub
+    End If
 
     ' If we are running this from the current database, we need to run it a different
     ' way to prevent file corruption issues. (This really shouldn't happen after v4.02)
     If StrComp(CurrentProject.FullName, CodeProject.FullName, vbTextCompare) = 0 Then
         MsgBox2 T("Unabled to Export Running Database", "Please launch the export using the add-in menu or ribbon"), , vbExclamation
+        Operation.ErrorLevel = eelCritical
         Exit Sub
     End If
 
@@ -139,7 +145,7 @@ Public Sub ExportSource(blnFullExport As Boolean, Optional intFilter As eContain
         Log.Add T("Export Canceled"), , , "Red", True
         Log.Flush
         Operation.ErrorLevel = eelCritical
-        Exit Sub
+        GoTo StoppedBeforeExport
     End If
 
     ' Check project VCS version
@@ -151,12 +157,12 @@ Public Sub ExportSource(blnFullExport As Boolean, Optional intFilter As eContain
                     vbNewLine & "Would you like to continue anyway?", _
                     var0:=Options.GetLoadedVersion, var1:=GetVCSVersion), _
                 T("Click YES to continue this operation, or NO to cancel."), _
-                vbExclamation + vbYesNo + vbDefaultButton2) <> vbYes Then
+                vbExclamation + vbYesNo + vbDefaultButton2, , vbNo) <> vbYes Then
                     Log.Spacer
                     Log.Add T("Export Canceled"), , , "Red", True
                     Log.Flush
                     Operation.ErrorLevel = eelCritical
-                    Exit Sub
+                    GoTo StoppedBeforeExport
             End If
         Case evcOlderVersion
             Log.Add T("Updated VCS ({0} -> {1})", var0:=Options.GetLoadedVersion, var1:=GetVCSVersion), , , "blue"
@@ -218,6 +224,10 @@ Public Sub ExportSource(blnFullExport As Boolean, Optional intFilter As eContain
     ' Export any external database schemas
     ExportSchemas blnFullExport
     If Operation.ErrorLevel = eelCritical Then GoTo CleanUp
+
+    ' The VBA project is saved and will not change from here on. If this export checks
+    ' every module, form, and report, the index will match the project as of this date.
+    If intFilter = ecfAllObjects Or intFilter = ecfVBAItems Then dteVbaInSync = GetVbaProjectDate
 
     ' Finish header section
     Log.Spacer
@@ -288,6 +298,7 @@ Public Sub ExportSource(blnFullExport As Boolean, Optional intFilter As eContain
                 Log.Spacer
                 Log.Add T("Export Canceled"), , , "Red", True
                 Operation.ErrorLevel = eelCritical
+                Operation.Result = eorCanceled
                 GoTo CleanUp
             End If
         End If
@@ -406,6 +417,7 @@ Public Sub ExportSource(blnFullExport As Boolean, Optional intFilter As eContain
     ' Show final output and save log
     Log.Spacer
     Log.Add T("Done. ({0} seconds)", var0:=Round(Perf.TotalTime, 2)), , False, "green", True
+    blnCompleted = True
 
 CleanUp:
 
@@ -440,9 +452,29 @@ CleanUp:
             .ExportDate = Now
             If blnFullExport Then .FullExportDate = Now
             Set .CategoryHashes = dCurrentHashes
+            ' Every modified module, form, and report was exported, so the fast path
+            ' can trust the project date again. Not after a skip or an error: the
+            ' object left behind must still be found by hashing on the next scan.
+            If blnCompleted And Operation.ErrorLevel < eelError Then
+                If Not .Conflicts.SkippedAny Then .CertifyVBAProjectDate dteVbaInSync
+            End If
             .Save
         End With
     End If
+    Exit Sub
+
+StoppedBeforeExport:
+    ' Stopped before anything was exported, by a check the caller may not have seen:
+    ' an unattended caller gets the default answer instead of the question. Save the
+    ' log so the reason reaches it, but leave the options and the index as they were.
+    ' Saving the options would write this add-in's version into the project, which is
+    ' what the newer version check is there to prevent.
+    Perf.EndTiming
+    With Log
+        .SaveFile
+        .Active = False
+        .Flush
+    End With
 
 End Sub
 
@@ -796,6 +828,7 @@ Public Sub ExportSingleObject(objItem As AccessObject, Optional frmMain As Form_
                     Log.Spacer
                     Log.Add T("Export Canceled"), , , "Red", True
                     Operation.ErrorLevel = eelCritical
+                    Operation.Result = eorCanceled
                     GoTo CleanUp
                 End If
             End If
