@@ -1250,7 +1250,10 @@ End Sub
 '           : Accepts any type string recognized by ResolveComponentType (singular,
 '           : plural, or alias forms). For core Access objects the name is required;
 '           : for single-file component types the name is ignored.
-'           : Returns JSON: {"success":true/false, "logPath":"...", "error":"..."}
+'           : Returns JSON: {"success":true/false, "logPath":"...", "sourceFile":"...", "error":"..."}
+'           : sourceFile is the full path of the source file written for the object (for a
+'           : single-file component type, that type's file); it is present only when that
+'           : file exists after the export.
 '           : Public method for external API access (e.g., via MCP tools).
 '---------------------------------------------------------------------------------------
 '
@@ -1264,6 +1267,7 @@ Public Function ExportObject(ByVal strObjectType As String, Optional ByVal strOb
     Dim varKey As Variant
     Dim blnFound As Boolean
     Dim dResult As Dictionary
+    Dim strSourceFile As String
 
     LogUnhandledErrors
     On Error GoTo ErrHandler
@@ -1319,6 +1323,7 @@ Public Function ExportObject(ByVal strObjectType As String, Optional ByVal strOb
 
             modExport.ExportSingleObject objItem, , _
                 blnNoIndex:=(Operation.Source = eosMCPTool) Or (Operation.Source = eosExternalAPI)
+            strSourceFile = GetClassFromObject(objItem).SourceFile
             Set objItem = Nothing
 
         Case Else
@@ -1384,6 +1389,7 @@ Public Function ExportObject(ByVal strObjectType As String, Optional ByVal strOb
                 For Each varKey In dItems.Keys
                     Set cItem = dItems(varKey)
                     cItem.Export
+                    strSourceFile = cItem.SourceFile
                 Next varKey
             Else
                 ' Multi-file type: find the named item
@@ -1400,6 +1406,7 @@ Public Function ExportObject(ByVal strObjectType As String, Optional ByVal strOb
                     Set cItem = dItems(varKey)
                     If StrComp(FSO.GetBaseName(CStr(varKey)), strObjectName, vbTextCompare) = 0 Then
                         cItem.Export
+                        strSourceFile = cItem.SourceFile
                         blnFound = True
                         Exit For
                     End If
@@ -1441,6 +1448,9 @@ ExportCleanUp:
             dResult.Add "error", "Export completed with errors. Check the log for details."
         End If
         dResult.Add "logPath", Log.SavedLogFilePath
+        If Len(strSourceFile) > 0 Then
+            If FSO.FileExists(strSourceFile) Then dResult.Add "sourceFile", strSourceFile
+        End If
     End If
 
     Operation.Finish
