@@ -88,6 +88,7 @@ Begin Form
                     ControlSource ="=\"about:blank\""
                     OnBeforeNavigation ="[Event Procedure]"
                     OnDocumentComplete ="[Event Procedure]"
+                    OnMouseMove ="[Event Procedure]"
                 End
                 Begin Label
                     OverlapFlags =93

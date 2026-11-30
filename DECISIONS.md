@@ -124,6 +124,105 @@ revert them.
 
 ---
 
+## 2026-11-27 — Test runner: the X button unloads; Escape and a Hide button hide
+
+**Trigger**: An open, visible runner blocked Access from closing. `Form_Unload`
+cancelled every unload without `AllowClose` and hid the form instead, and a
+cancelled unload cancels the database close or `Quit` that caused it. A person had
+to close Access twice. Under automation the close never finished: on 2026-11-24
+the MCP server terminated an instance a minute after a module was saved into its
+database, which left that database's VBA project broken. Nothing in the add-in
+ever called `CloseWebTestRunner`, the one caller that set `AllowClose`.
+
+**Options explored**:
+- `QueryClose` and its `CloseMode`: not available. They exist only on UserForms;
+  an Access form gets `Form_Unload(Cancel)` and `Form_Close`, neither of which says
+  what started the close (already noted in the 2026-07-08 entry).
+- Hide only when the pointer is over the form's close button (`WM_NCHITTEST`
+  returns `HTCLOSE`): rejected as brittle. It also missed Alt+F4.
+- Hide only when the runner is the foreground window: rejected after a trace.
+  During `CloseCurrentDatabase` and `Quit`, Access activates the form before
+  unloading it, so the runner is in front exactly as it is for a click on its X.
+- Keep hide-on-X and set `AllowClose` in the add-in's own close paths
+  (`CloseCurrentDatabase2`, `QuitForRebuild`): rejected. A person's quit and any
+  outside automation would still be cancelled.
+- Never cancel the unload, and drop hide-on-close: chosen, with Escape and a new
+  toolbar **Hide** button (bridge call `HideRunner`) keeping the instant reopen.
+
+**Decision**: `Form_Unload` never cancels; `AllowClose` and `m_blnAllowClose` are
+gone. The X button, Alt+F4, a database close, and a quit all unload the form, so
+the next open after them is cold. Hiding is an explicit choice, through Escape
+(`Form_KeyDown`) or the Hide button, and both keep the browser control warm.
+Ctrl+W never reaches the form: the browser control keeps it.
+
+**What this rules out**: Any code that relies on the runner surviving a close.
+Revisit only if Access gains a way to tell a user's close from a shutdown inside
+`Form_Unload`.
+
+**Relevant files**:
+- `Version Control.accda.src/forms/frmVCSTestRunner.cls` — `Form_Unload`
+- `Version Control.accda.src/modules/Tests/modTestRunnerUI.bas` — `BridgeHideRunner`, `ALLOWED_CALLBACKS`, `CloseWebTestRunner`
+- `TestRunner/runner.html` — `btn-hide`
+- `docs/web-test-runner.md` — "Form lifecycle"
+
+---
+
+## 2026-11-27 — Test runner polls only in front; mouse and keys wake it (#835)
+
+**Trigger**: With the web test runner open, typing in the VBE was disturbed:
+IntelliSense and auto-complete broke mid-word. Any VBA execution does this, even a
+timer tick that returns at once, and the runner's outbox poll ticked every
+100 ms–2 s for as long as the form was open. Separately, after a cold load of the
+browser control, clicks on the VBE or the Access window did not activate them
+until the user Alt+Tabbed away and back.
+
+**Options explored**:
+- Skip the poll when the VBE has focus (checked every 500 ms): rejected. The
+  check itself is a timer tick, so it still disturbed typing.
+- A foreground-change hook (`SetWinEventHook`): rejected. The callback runs VBA
+  on every focus change anywhere on the desktop, and a hook left installed by a
+  reset VBA project crashes Access.
+- Hide and show the form to clear the activation lock: rejected. The window only
+  has to lose the focus lock, not disappear, and the flash is visible.
+- Bounce activation away and back after the page loads: `VBE.MainWindow.SetFocus`,
+  `SetActiveWindow` or Win32 `SetFocus` on the Access window, then back to the
+  form; or fake `WM_NCACTIVATE`/`WM_ACTIVATE` messages; or
+  `webTestRunner.SetFocus`. None cleared the lock. `SetForegroundWindow` on the
+  desktop and back did, but it takes the foreground away from Access.
+- **Chosen**: the timer stops (`TimerInterval = 0`) once the runner is not the
+  foreground window or the owner of it. No event fires when the user comes back,
+  so `MouseMove` on the browser control and `Form_KeyDown` (with `KeyPreview`)
+  call `WakePoll`, which runs 250 ms focus-only ticks for 3 s; full polling
+  resumes only when the runner is in front. Mouse moves that report the same
+  position are ignored, because Windows sends them when a window appears or
+  disappears under a resting pointer.
+
+**Decision**: The activation lock comes from Win32 keyboard focus resting on the
+form window itself (`GetFocus = Me.hwnd`) after a cold load, instead of on the
+browser host child. `FocusBrowserHost` in `DocumentComplete` moves it to the
+`Chrome_WidgetWin_0` descendant with the Win32 `SetFocus`; a warm reopen already
+has it there. The cost is that a user who returns with Alt+Tab, without crossing
+the page or pressing a key, sees the runner idle until they do; a click on a
+button crosses the page first, so it always works.
+
+The first `RetrieveJavascriptValue` after the page sat hidden or behind another
+window takes about a second. Averaged into the adaptive poll interval, it stretched
+the next poll to `IDLE_MAX_MS` (2 s), so the first click after returning waited
+that long. `m_blnResumeRead`, set while the runner is in the background and by
+`ShowRunner`, leaves that one read out of the average.
+
+**What this rules out**: Any background work on the runner's timer while another
+window is in front. Deferred hydration of prior results now waits until the user
+returns. Revisit if the browser control gains a focus or activation event, or if
+the host class name changes in a WebView2 update (`FocusBrowserHost` then logs
+`found=False` and the lock returns).
+
+**Relevant files**:
+- `Version Control.accda.src/forms/frmVCSTestRunner.cls` — `Form_Timer`, `WakePoll`, `RunnerInForeground`, `FocusBrowserHost`, `webTestRunner_MouseMove`, `m_blnResumeRead`
+- `Version Control.accda.src/forms/frmVCSTestRunner.form` — `OnMouseMove` on `webTestRunner`
+
+---
+
 ## 2026-11-27 — An export to another folder lasts one operation and writes no index
 
 **Trigger**: Agents (and the ribbon's export-to-folder idea) need a project's
@@ -6165,6 +6264,12 @@ tests passed" after a prior suite run).
 
 ## 2026-07-08 — Web test runner: hide-on-close, no auto-run, Escape key
 
+> **⚠ Partially superseded** (2026-11-27): The X button no longer hides the runner.
+> `Form_Unload` never cancels, because Access unloads the form the same way on a
+> database close or quit, and the cancel blocked them; `AllowClose` is gone. Escape
+> and a toolbar Hide button keep the warm reopen. See "Test runner: the X button
+> unloads; Escape and a Hide button hide" above.
+
 > **⚠ Partially superseded** (2026-07-09): The `BridgeRunAll`/`BridgeRunSelected`/
 > `BridgeRunFailed` callbacks were replaced by the `AcceptBridgeRun` /
 > `ExecutePendingBridgeRun` split so the JS promise resolves at acceptance rather
@@ -6380,6 +6485,11 @@ as a third UI mode.
 > timer / VBA flow, never from inside a control navigation event (it times out
 > there). `DocumentComplete` is still used for readiness + cold-start re-navigate.
 > The historical event-driven analysis below is retained for context.
+
+> **⚠ Partially superseded** (2026-11-27): The timer no longer runs for as long as
+> the form is open. It stops while another window is in front and restarts on mouse
+> movement over the page or a key press. See "Test runner polls only in front;
+> mouse and keys wake it (#835)" above.
 
 > **⚠ Superseded by diagnostics** (2026-07-07, same day): The diagnostic trace
 > (`beforenavigate.raw` logging + JS breadcrumbs) resolved the bridge questions

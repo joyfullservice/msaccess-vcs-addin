@@ -1248,6 +1248,9 @@
       <button class="btn" id="btn-copy-results-path" title="Copy the results JSON path to the clipboard">
         <span class="btn-icon">&#128203;</span> Copy path
       </button>
+      <button class="btn" id="btn-hide" title="Hide the runner; it reopens instantly (Esc)">
+        <span class="btn-icon">&#8600;</span> Hide
+      </button>
       <button class="btn" id="btn-cancel" style="display:none">
         <span class="btn-icon">&#9632;</span> Stop
       </button>
@@ -3535,6 +3538,10 @@ $('btn-copy-results-path').addEventListener('click', () => {
   VBA.call('CopyResultsPath')
     .then(res => toast('Copied: ' + ((res && res.path) || 'results path')))
     .catch(err => toast('Could not copy path: ' + (err && err.message ? err.message : err)));
+});
+
+$('btn-hide').addEventListener('click', () => {
+  VBA.call('HideRunner').catch(() => {});
 });
 
 $('detail-content').addEventListener('click', e => {

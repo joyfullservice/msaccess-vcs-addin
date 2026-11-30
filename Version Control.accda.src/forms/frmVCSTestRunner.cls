@@ -19,6 +19,11 @@ Attribute VB_Exposed = False
 '           : stack). Mid-run Cancel is handled by modTestRunnerUI.PollBridgeCancel from
 '           : the clsTestRunner loop (throttled to 1s), not by this timer.
 '           :
+'           : The timer stops whenever the runner is not the foreground window, because
+'           : reading the page pumps messages and disturbs typing in the VBE (#835). No
+'           : focus event fires when the user comes back, so mouse movement over the page
+'           : or a key press restarts it (WakePoll) for a few seconds of focus checks.
+'           :
 '           : Why polling, not events: exhaustive testing showed the only inbound signal
 '           : that reaches this control's BeforeNavigate is a MAIN-FRAME navigation
 '           : (iframe sub-frame navigations and the "vba://" scheme never fire it), and a
@@ -40,6 +45,22 @@ Private Const IDLE_MIN_MS As Long = 100           ' fastest idle poll (button re
 Private Const IDLE_MAX_MS As Long = 2000          ' slowest idle poll (heavy interaction)
 Private Const IDLE_INTERVAL_FACTOR As Long = 10   ' interval = readEwma x factor (clamped)
 Private Const EWMA_ALPHA As Double = 0.3          ' smoothing for measured read cost
+Private Const WAKE_POLL_MS As Long = 250          ' focus check while waiting for the runner
+Private Const WAKE_GRACE_SEC As Currency = 3      ' how long a mouse move or key keeps checking
+
+Private Declare PtrSafe Function GetForegroundWindow Lib "user32" () As LongPtr
+Private Declare PtrSafe Function GetAncestor Lib "user32" (ByVal hwnd As LongPtr, ByVal gaFlags As Long) As LongPtr
+Private Declare PtrSafe Function GetWindow Lib "user32" (ByVal hwnd As LongPtr, ByVal uCmd As Long) As LongPtr
+Private Declare PtrSafe Function GetFocusApi Lib "user32" Alias "GetFocus" () As LongPtr
+Private Declare PtrSafe Function SetFocusApi Lib "user32" Alias "SetFocus" (ByVal hwnd As LongPtr) As LongPtr
+Private Declare PtrSafe Function FindWindowEx Lib "user32" Alias "FindWindowExA" ( _
+    ByVal hWndParent As LongPtr, ByVal hWndChildAfter As LongPtr, _
+    ByVal lpszClass As String, ByVal lpszWindow As String) As LongPtr
+Private Declare PtrSafe Function GetClassName Lib "user32" Alias "GetClassNameA" ( _
+    ByVal hwnd As LongPtr, ByVal lpClassName As String, ByVal nMaxCount As Long) As Long
+Private Const GA_ROOT As Long = 2
+Private Const GW_OWNER As Long = 4
+Private Const BROWSER_HOST_CLASS As String = "Chrome_WidgetWin_0"
 
 ' Legacy inbound bridge marker (https://msaccess/__vba__/<fn>/<id>). The navigation-
 ' based inbound path was replaced by outbox polling (see header); BeforeNavigate now
@@ -50,8 +71,6 @@ Private Const BRIDGE_MARKER As String = "/__vba__/"
 Private m_ctlWeb As Object
 Private m_dHandledRequests As Object
 Private m_blnDispatchBusy As Boolean
-Private m_blnAllowClose As Boolean
-
 ' Poll performance monitoring (the RetrieveJavascriptValue drain cost). Aggregated over
 ' a window and reported to the diagnostic trace so we can watch the polling overhead.
 Private Const POLL_SLOW_MS As Double = 100          ' log any single drain slower than this
@@ -69,6 +88,10 @@ Private m_lngReentrantCount As Long    ' drains in the current poll.stats window
 Private m_dblEwmaReadMs As Double    ' EWMA of RetrieveJavascriptValue drain cost (ms)
 Private m_lngLastInterval As Long      ' last Me.TimerInterval set by DrainOutbox
 Private m_blnEwmaInited As Boolean
+Private m_curWakeUntil As Currency     ' Perf.MicroTimer until which focus checks continue
+Private m_blnResumeRead As Boolean     ' next drain is the first since the page was idle
+Private m_sngMouseX As Single          ' last pointer position reported over the page
+Private m_sngMouseY As Single
 
 
 '---------------------------------------------------------------------------------------
@@ -86,6 +109,7 @@ Private Sub Form_Load()
     ' Start the inbound poll. It no-ops until the runner document is ready (guarded in
     ' DrainOutbox), so it is safe to run from load through the about:blank cold-start.
     Me.TimerInterval = IDLE_MIN_MS
+    WakePoll "load"
     ' OpenForm clears the hourglass; keep it on until DocumentComplete / WaitForWebRunnerReady.
     DoCmd.Hourglass True
 
@@ -109,10 +133,116 @@ Private Sub Form_Timer()
         Me.TimerInterval = 0
         Exit Sub
     End If
+    If Not RunnerInForeground() Then
+        m_blnResumeRead = True
+        If Perf.MicroTimer > m_curWakeUntil Then
+            Me.TimerInterval = 0
+            modTestRunnerDiag.Diag "poll.stop"
+        ElseIf Me.TimerInterval <> WAKE_POLL_MS Then
+            Me.TimerInterval = WAKE_POLL_MS
+        End If
+        Exit Sub
+    End If
     EnsureInit
     DrainOutbox
     modTestRunnerUI.PumpDeferredHydrate
 End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : WakePoll
+' Author    : Adam Waller
+' Date      : 11/27/2026
+' Purpose   : Restart a stopped timer and keep it checking for the runner coming to the
+'           : front for the next few seconds. Called on mouse movement over the page and
+'           : on key presses, since no focus event fires when the user returns.
+'---------------------------------------------------------------------------------------
+'
+Private Sub WakePoll(ByVal strSource As String)
+    m_curWakeUntil = Perf.MicroTimer + WAKE_GRACE_SEC
+    If Me.TimerInterval = 0 Then
+        If Me.Visible Then
+            Me.TimerInterval = WAKE_POLL_MS
+            modTestRunnerDiag.Diag "poll.wake", strSource
+        End If
+    End If
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : RunnerInForeground
+' Author    : Adam Waller
+' Date      : 11/27/2026
+' Purpose   : True when the foreground window is the runner or a window it owns, such
+'           : as a message box raised from a bridge command.
+'---------------------------------------------------------------------------------------
+'
+Private Function RunnerInForeground() As Boolean
+
+    Dim hwnd As LongPtr
+
+    hwnd = GetAncestor(GetForegroundWindow(), GA_ROOT)
+    Do While hwnd <> 0
+        If hwnd = Me.hwnd Then
+            RunnerInForeground = True
+            Exit Do
+        End If
+        hwnd = GetWindow(hwnd, GW_OWNER)
+    Loop
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : FocusBrowserHost
+' Author    : Adam Waller
+' Date      : 11/27/2026
+' Purpose   : Move the keyboard focus from the form's own window to the browser control's
+'           : host window. A cold open leaves it on the form, and until it moves, a click
+'           : on the VBE or the Access window does not activate them (#835). A form shown
+'           : again from hidden already has the focus on the host.
+'---------------------------------------------------------------------------------------
+'
+Private Sub FocusBrowserHost()
+
+    Dim hwndHost As LongPtr
+
+    If GetFocusApi() <> Me.hwnd Then Exit Sub
+    hwndHost = FindDescendantWindow(Me.hwnd, BROWSER_HOST_CLASS)
+    If hwndHost <> 0 Then SetFocusApi hwndHost
+    modTestRunnerDiag.Diag "focus.host", "found=" & (hwndHost <> 0)
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : FindDescendantWindow
+' Author    : Adam Waller
+' Date      : 11/27/2026
+' Purpose   : Depth-first search of a window's descendants for the first one with the
+'           : given class name. Returns 0 when there is none.
+'---------------------------------------------------------------------------------------
+'
+Private Function FindDescendantWindow(ByVal hwndParent As LongPtr, ByVal strClass As String) As LongPtr
+
+    Dim hwnd As LongPtr
+    Dim strName As String
+    Dim lngLen As Long
+
+    hwnd = FindWindowEx(hwndParent, 0, vbNullString, vbNullString)
+    Do While hwnd <> 0
+        strName = String$(256, vbNullChar)
+        lngLen = GetClassName(hwnd, strName, Len(strName))
+        If Left$(strName, lngLen) = strClass Then
+            FindDescendantWindow = hwnd
+            Exit Function
+        End If
+        FindDescendantWindow = FindDescendantWindow(hwnd, strClass)
+        If FindDescendantWindow <> 0 Then Exit Function
+        hwnd = FindWindowEx(hwndParent, hwnd, vbNullString, vbNullString)
+    Loop
+
+End Function
 
 
 '---------------------------------------------------------------------------------------
@@ -170,10 +300,11 @@ End Function
 ' Procedure : Form_Unload
 ' Author    : Adam Waller
 ' Date      : 7/7/2026
-' Purpose   : When the user closes the form (X button or Escape), hide it instead of
-'           : unloading to keep the WebView2 control warm. Programmatic callers set
-'           : m_blnAllowClose via AllowClose before issuing DoCmd.Close, which lets the
-'           : unload proceed so Access shutdown is never blocked.
+' Purpose   : Release the browser control. The unload is never cancelled, because a
+'           : database close or Access quit unloads the form the same way the X button
+'           : does (Access even activates the form first), and cancelling would cancel
+'           : them too. To keep the control warm for an instant reopen, the user hides
+'           : the runner with Escape or the page's Hide button instead (HideRunner).
 '---------------------------------------------------------------------------------------
 '
 Private Sub Form_Unload(Cancel As Integer)
@@ -181,14 +312,6 @@ Private Sub Form_Unload(Cancel As Integer)
     modTestRunnerDiag.Diag "form.unload.entry", _
         "sinceIdleMs=" & Format$(modTestRunnerDiag.DiagSinceIdleMs(), "0") & _
         " drainDepth=" & m_lngDrainDepth
-
-    ' Allow close when: (a) programmatic callers set AllowClose, or (b) the form is
-    ' already hidden (Access shutdown closing a hidden form — no user to hide for).
-    If Not m_blnAllowClose And Me.Visible Then
-        Cancel = True
-        HideRunner
-        Exit Sub
-    End If
 
     If TestRunner.State = etrsRunning Then TestRunner.Cancel
 
@@ -218,6 +341,7 @@ End Sub
 '
 Private Sub Form_KeyDown(KeyCode As Integer, Shift As Integer)
 
+    WakePoll "key"
     If KeyCode = vbKeyEscape Then
         KeyCode = 0
         modTestRunnerDiag.Diag "form.escape", _
@@ -227,19 +351,6 @@ Private Sub Form_KeyDown(KeyCode As Integer, Shift As Integer)
     End If
 
 End Sub
-
-
-'---------------------------------------------------------------------------------------
-' Procedure : AllowClose
-' Author    : Adam Waller
-' Date      : 7/8/2026
-' Purpose   : Set by programmatic callers before DoCmd.Close to bypass the hide-on-
-'           : close behavior and allow a real unload (e.g., application shutdown).
-'---------------------------------------------------------------------------------------
-'
-Public Property Let AllowClose(ByVal blnValue As Boolean)
-    m_blnAllowClose = blnValue
-End Property
 
 
 '---------------------------------------------------------------------------------------
@@ -294,6 +405,8 @@ Public Sub ShowRunner()
     modTestRunnerDiag.Diag "form.show"
     Me.Visible = True
     Me.TimerInterval = IDLE_MIN_MS
+    m_blnResumeRead = True
+    WakePoll "show"
     Me.SetFocus
 
 End Sub
@@ -519,6 +632,7 @@ Private Sub webTestRunner_DocumentComplete(URL As Variant)
     ' driven, no timer.
     If InStr(1, strUrl, "msaccess", vbTextCompare) > 0 _
         And InStr(1, strUrl, BRIDGE_MARKER, vbTextCompare) = 0 Then
+        FocusBrowserHost
         modTestRunnerUI.NotifyDocumentReady
     Else
         ' about:blank (cold-init), a bridge nav that slipped through un-cancelled, or
@@ -527,6 +641,24 @@ Private Sub webTestRunner_DocumentComplete(URL As Variant)
         NavigateRunnerHtml
     End If
 
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : webTestRunner_MouseMove
+' Author    : Adam Waller
+' Date      : 11/27/2026
+' Purpose   : The pointer crossing the page is the only sign that the user is coming
+'           : back to a runner whose timer stopped while another window was in front.
+'           : Windows also sends a move without motion when a window appears or
+'           : disappears under a resting pointer; those must not wake the timer.
+'---------------------------------------------------------------------------------------
+'
+Private Sub webTestRunner_MouseMove(Button As Integer, Shift As Integer, X As Single, Y As Single)
+    If X = m_sngMouseX And Y = m_sngMouseY Then Exit Sub
+    WakePoll "mouse"
+    m_sngMouseX = X
+    m_sngMouseY = Y
 End Sub
 
 
@@ -712,7 +844,12 @@ Private Sub DrainOutbox()
 
 CleanUp:
     If blnDidDrain Then
-        If TestRunner.State <> etrsRunning And m_lngLastInterval = RUN_POLL_MS Then
+        If m_blnResumeRead Then
+            ' The first read after the page sat hidden or behind another window takes
+            ' about a second; averaging it in would stretch the poll to IDLE_MAX_MS
+            ' just as the user comes back to click something.
+            m_blnResumeRead = False
+        ElseIf TestRunner.State <> etrsRunning And m_lngLastInterval = RUN_POLL_MS Then
             m_dblEwmaReadMs = EwmaSeedMs()
         Else
             m_dblEwmaReadMs = (EWMA_ALPHA * dblDrainMs) + ((1 - EWMA_ALPHA) * m_dblEwmaReadMs)

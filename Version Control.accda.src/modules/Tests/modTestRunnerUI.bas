@@ -12,7 +12,7 @@ Option Private Module
 '---------------------------------------------------------------------------------------
 
 Private Const ModuleName As String = "modTestRunnerUI"
-Private Const ALLOWED_CALLBACKS As String = "RunAll,RunSelected,RunFailed,Cancel,OpenTestSource,ReportJsError,RefreshTests,OpenResultsReport,CopyResultsPath"
+Private Const ALLOWED_CALLBACKS As String = "RunAll,RunSelected,RunFailed,Cancel,OpenTestSource,ReportJsError,RefreshTests,OpenResultsReport,CopyResultsPath,HideRunner"
 Private Const JS_RETRIEVE_METHOD_NAME As String = "RetrieveJavascriptValue"
 Private Const MIN_EDGE_BUILD As Long = 16327
 Private Const WEB_RUNNER_CACHE_FOLDER As String = "TestRunnerCache"
@@ -175,8 +175,8 @@ End Function
 ' Author    : Adam Waller
 ' Date      : 7/7/2026
 ' Purpose   : Open (or reuse) frmVCSTestRunner and navigate to runner HTML. The form
-'           : hides instead of unloading when the user clicks X or presses Escape,
-'           : keeping the WebView2 control warm for the next open. ShowRunner re-enables
+'           : hides instead of unloading when the user presses Escape or the page's
+'           : Hide button, keeping the WebView2 control warm for the next open. ShowRunner re-enables
 '           : the poll timer that was disabled while hidden.
 '---------------------------------------------------------------------------------------
 '
@@ -319,10 +319,7 @@ Public Sub CloseWebTestRunner()
     ResetWebRunnerHostState
     On Error Resume Next
     Set frm = RunnerForm()
-    If Not frm Is Nothing Then
-        frm.AllowClose = True
-        DoCmd.Close acForm, "frmVCSTestRunner", acSaveNo
-    End If
+    If Not frm Is Nothing Then DoCmd.Close acForm, "frmVCSTestRunner", acSaveNo
     Err.Clear
 
 End Sub
@@ -771,6 +768,8 @@ Public Function DispatchBridgeCall(ByVal strFnName As String, ByVal strRequestId
             DispatchBridgeCall = BridgeOpenResultsReport(strPayloadJson)
         Case "CopyResultsPath"
             DispatchBridgeCall = BridgeCopyResultsPath(strPayloadJson)
+        Case "HideRunner"
+            DispatchBridgeCall = BridgeHideRunner(strPayloadJson)
         Case Else
             Err.Raise vbObjectError + 513, FunctionName, "Unhandled bridge callback: " & strFnName
     End Select
@@ -1072,6 +1071,25 @@ Public Function BridgeCopyResultsPath(ByVal strPayloadJson As String) As String
 
     SetClipboardText strPath
     BridgeCopyResultsPath = "{""ok"":true,""path"":""" & Replace(strPath, "\", "\\") & """}"
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : BridgeHideRunner
+' Author    : Adam Waller
+' Date      : 11/27/2026
+' Purpose   : Hide the runner from the page's Hide button, keeping the browser control
+'           : warm for an instant reopen (the X button unloads it).
+'---------------------------------------------------------------------------------------
+'
+Public Function BridgeHideRunner(ByVal strPayloadJson As String) As String
+
+    Dim frm As Object
+
+    Set frm = RunnerForm()
+    If Not frm Is Nothing Then frm.HideRunner
+    BridgeHideRunner = "{""ok"":true}"
 
 End Function
 
