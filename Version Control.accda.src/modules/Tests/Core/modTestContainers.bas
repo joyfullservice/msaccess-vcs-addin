@@ -168,6 +168,48 @@ End Sub
 
 
 '---------------------------------------------------------------------------------------
+' Procedure : TestScanDateMatchesFsoForAFileFromTheOtherDstPeriod
+' Author    : Adam Waller
+' Date      : 11/30/2026
+' Purpose   : The folder scan must report the date FSO.DateLastModified reports, for a
+'           : file last written in the other daylight-saving period too. The index is
+'           : seeded through FSO and checked against the scan, so any difference makes
+'           : the merge fast path miss the component.
+'---------------------------------------------------------------------------------------
+'
+Public Sub TestScanDateMatchesFsoForAFileFromTheOtherDstPeriod()
+
+    Dim strFolder As String
+    Dim strFile As String
+    Dim dMeta As Dictionary
+    Dim dteScan As Date
+    Dim dteFso As Date
+
+    ' SIX MONTHS AGO IS THE OTHER PERIOD wherever the local time zone observes one.
+    ' FSO converts a file time with the offset in force today; a conversion that uses
+    ' the offset in force at the file's own date is an hour away from it -- which is
+    ' how the fast path silently stopped matching after a daylight-saving change, for
+    ' every file not written since. In a zone without daylight saving the two agree
+    ' and this test passes for the right reason.
+    strFolder = GetTempFolder("vcs_dst")
+    strFile = strFolder & PathSep & "dst.txt"
+    WriteFile "dst", strFile
+    SetFileDate strFile, DateAdd("m", -6, Now), True
+
+    Set dMeta = ScanFolderMetadata(strFolder, False)
+    TestAssert dMeta.Exists(strFile), "the scan found the file"
+    If dMeta.Exists(strFile) Then
+        dteScan = dMeta(strFile)(0)
+        dteFso = FSO.GetFile(strFile).DateLastModified
+        TestAssert dteScan = dteFso, "the scan's date (" & dteScan & ") matches FSO.DateLastModified (" & dteFso & ")"
+    End If
+
+    DeleteFile strFile
+    If FSO.FolderExists(strFolder) Then FSO.DeleteFolder StripSlash(strFolder), True
+
+End Sub
+
+'---------------------------------------------------------------------------------------
 ' Procedure : TestContentHashIdenticalWithAndWithoutMetaScan
 ' Author    : Adam Waller
 ' Date      : 7/29/2026
