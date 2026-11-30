@@ -82,13 +82,13 @@ Begin Form
                     Width =24000
                     Height =13500
                     Name ="webTestRunner"
+                    OnMouseMove ="[Event Procedure]"
                     HorizontalAnchor =2
                     VerticalAnchor =2
 
                     ControlSource ="=\"about:blank\""
                     OnBeforeNavigation ="[Event Procedure]"
                     OnDocumentComplete ="[Event Procedure]"
-                    OnMouseMove ="[Event Procedure]"
                 End
                 Begin Label
                     OverlapFlags =93
