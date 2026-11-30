@@ -261,18 +261,156 @@ Module BuildAndInstallJob
     ' something else entirely -- that the job could not run at all -- and
     ' conflating the two would make a refused install indistinguishable from a
     ' worker that crashed.
-    Public Function FailedEnvelope(ByVal phase As String, ByVal reason As String) As String
+    Public Function FailedEnvelope(ByVal phase As String, ByVal reason As String, _
+        Optional ByVal compileErrorJson As String = "") As String
 
         On Error GoTo Failed
+
+        ' A compile failure also carries what the compiler said and where
+        ' (CompileErrorJson), for a caller that acts on it rather than shows it.
+        Dim strCompileError As String
+        If Len(compileErrorJson) > 0 And compileErrorJson <> "null" Then
+            strCompileError = "," & JsonHelpers.JsonPair("compile_error", compileErrorJson)
+        End If
 
         Return ErrorBoundary.Success(OPERATION_BUILD_INSTALL, _
             JsonHelpers.JsonPair("installed", JsonHelpers.JsonBool(False)) & "," & _
             JsonHelpers.JsonPair("phase", JsonHelpers.JsonString(phase)) & "," & _
-            JsonHelpers.JsonPair("reason", JsonHelpers.JsonString(reason)))
+            JsonHelpers.JsonPair("reason", JsonHelpers.JsonString(reason)) & strCompileError)
 
     Failed:
         Return ErrorBoundary.Failure(OPERATION_BUILD_INSTALL, Err.Number, _
             "the job failed and its failure could not be serialised: " & Err.Description)
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' What the compiler said, on one line.
+    '
+    ' The compile-error dialog's message control holds "Compile error:", a blank
+    ' line, then the message. Joined with single spaces it reads as the compiler
+    ' meant it -- "Compile error: Variable not defined" -- in a status file, a
+    ' log line or a JSON field, none of which carry line breaks well.
+    ' ---------------------------------------------------------------------------
+    Public Function CompileErrorMessage(ByVal rawMessage As String) As String
+        Dim parts() As String = Split(Replace(Replace(rawMessage, vbCr, vbLf), vbTab, " "), vbLf)
+        Dim strOut As String
+        Dim i As Long
+        For i = LBound(parts) To UBound(parts)
+            If Len(Trim$(parts(i))) > 0 Then
+                If Len(strOut) > 0 Then strOut = strOut & " "
+                strOut = strOut & Trim$(parts(i))
+            End If
+        Next i
+        Return strOut
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The reason a compile failure reports: the sentence it always gave, then --
+    ' when the job could read them -- the compiler's message and where it points.
+    '
+    ' NOTHING READ STILL READS AS A SENTENCE. The window walk or the code pane
+    ' can come back empty; the reason then is exactly what it was before, never
+    ' one with holes in it.
+    ' ---------------------------------------------------------------------------
+    Public Function CompileFailureReason(ByVal target As String, ByVal message As String, _
+        ByVal moduleName As String, ByVal lineNo As Long, ByVal lineText As String) As String
+        Dim strReason As String = "The rebuilt add-in does not compile, so it was not installed: " & target
+        If Len(message) > 0 Then strReason = strReason & ". " & message
+        If Len(moduleName) > 0 And lineNo > 0 Then
+            strReason = strReason & IIf(Len(message) > 0, ", in ", ". In ") & moduleName & ", line " & CStr(lineNo)
+            If Len(lineText) > 0 Then strReason = strReason & ": " & lineText
+        End If
+        Return strReason
+    End Function
+
+    ' ---------------------------------------------------------------------------
+    ' The same facts for a program: message, module, line and the line's text,
+    ' as the envelope's `compile_error`. "null" when nothing was read, so a
+    ' caller tests one field rather than four empty ones.
+    ' ---------------------------------------------------------------------------
+    Public Function CompileErrorJson(ByVal message As String, ByVal moduleName As String, _
+        ByVal lineNo As Long, ByVal lineText As String) As String
+        If Len(message) = 0 And Len(moduleName) = 0 Then Return "null"
+        Return "{" & _
+            JsonHelpers.JsonPair("message", JsonHelpers.JsonString(message)) & "," & _
+            JsonHelpers.JsonPair("module", JsonHelpers.JsonString(moduleName)) & "," & _
+            JsonHelpers.JsonPair("line", JsonHelpers.JsonLong(lineNo)) & "," & _
+            JsonHelpers.JsonPair("text", JsonHelpers.JsonString(lineText)) & "}"
+    End Function
+
+    ' The VBE's Debug > Compile command.
+    Private Const VBE_COMPILE_CONTROL As Long = 578
+
+    ' ---------------------------------------------------------------------------
+    ' Read the compile error from the build instance: what the compiler says and
+    ' where it points.
+    '
+    ' THE GATE CANNOT SAY. RunCommand 126, driven from outside the process,
+    ' answers a failure with nothing at all -- no error, no dialog, no position;
+    ' IsCompiled is the whole verdict. The VBE's own Compile command does more:
+    ' it raises the compiler's dialog, which a window walk can read, and leaves
+    ' the code pane on the offending line. It is run here, after the gate has
+    ' failed, so a build that compiles never pays for it.
+    '
+    ' THE REBUILT PROJECT IS MADE ACTIVE FIRST. The installed add-in is loaded
+    ' beside it to run the build, and compiling that one would answer a
+    ' different question.
+    '
+    ' The dialog is left where it is: it is the error, on screen, for whoever
+    ' looks at the instance the job leaves open.
+    ' ---------------------------------------------------------------------------
+    Public Function ReadCompileError(ByVal accessApp As Object, ByVal projectFile As String, _
+        ByRef messageOut As String, ByRef moduleOut As String, ByRef lineOut As Long, _
+        ByRef textOut As String) As Boolean
+
+        On Error Resume Next
+        messageOut = ""
+        moduleOut = ""
+        lineOut = 0
+        textOut = ""
+        If accessApp Is Nothing Then Return False
+
+        Dim oProject As Object
+        For Each oProject In accessApp.VBE.VBProjects
+            If StrComp(oProject.FileName, projectFile, vbTextCompare) = 0 Then
+                Set accessApp.VBE.ActiveVBProject = oProject
+                Exit For
+            End If
+        Next
+        Err.Clear
+
+        accessApp.VBE.CommandBars.FindControl(Id:=VBE_COMPILE_CONTROL).Execute
+        Err.Clear
+
+        Dim strFound As String
+        strFound = WindowProbe.FindDialogForProcess(AccessProcessId(accessApp))
+        If JsonHelpers.ParseBool(strFound, "dialog_found") Then
+            Dim strIds As String
+            strIds = JsonHelpers.ParseRawValue(strFound, "control_ids")
+            If DialogPolicy.ClassifyDialog(strIds) = DialogPolicy.KIND_COMPILE_ERROR Then
+                messageOut = CompileErrorMessage(JobStatus.MessageOf(strIds, _
+                    JsonHelpers.ParseRawValue(strFound, "control_text")))
+            End If
+        End If
+        Err.Clear
+
+        Dim oModule As Object
+        Set oModule = accessApp.VBE.ActiveCodePane.CodeModule
+        If Not oModule Is Nothing Then
+            Dim lngStartLine As Long
+            Dim lngStartColumn As Long
+            Dim lngEndLine As Long
+            Dim lngEndColumn As Long
+            accessApp.VBE.ActiveCodePane.GetSelection lngStartLine, lngStartColumn, lngEndLine, lngEndColumn
+            If lngStartLine > 0 Then
+                moduleOut = oModule.Parent.Name
+                lineOut = lngStartLine
+                textOut = Trim$(oModule.Lines(lngStartLine, 1))
+            End If
+        End If
+        Err.Clear
+
+        Return (Len(messageOut) > 0 Or Len(moduleOut) > 0)
     End Function
 
     ' ---------------------------------------------------------------------------
@@ -344,14 +482,14 @@ Module BuildAndInstallJob
 
     Public Function FailAndReport(ByVal statusFile As String, ByVal phase As String, _
         ByVal reason As String, ByVal buildLog As String, ByVal phaseStarted As String, _
-        ByVal unattended As Boolean) As String
+        ByVal unattended As Boolean, Optional ByVal compileErrorJson As String = "") As String
 
         ' STATUS FIRST, DIALOG SECOND -- the same ordering the success path uses,
         ' and for the same reason: a watcher polling the status file must never be
         ' held up behind a modal dialog nobody has dismissed yet.
         ReportStatus statusFile, StatusForPhase(phase), reason, buildLog, phaseStarted
         NotifyFailed unattended, phase, reason
-        Return FailedEnvelope(phase, reason)
+        Return FailedEnvelope(phase, reason, compileErrorJson)
 
     End Function
 
@@ -847,9 +985,28 @@ Module BuildAndInstallJob
 
         ' 5. COMPILE. The gate that a clean build does not imply -- measured.
         If Not CompilesCleanly(oAccess) Then
+            ' WHAT FAILED AND WHERE. The gate only knows that it failed; the
+            ' compiler's message and the line it points at are read from the
+            ' instance, so the caller -- a person or a program -- does not have to
+            ' go and find them.
+            Dim strCompileMessage As String
+            Dim strCompileModule As String
+            Dim lngCompileLine As Long
+            Dim strCompileLineText As String
+            ReadCompileError oAccess, strRepoAddIn, strCompileMessage, strCompileModule, _
+                lngCompileLine, strCompileLineText
+
             ' DELIBERATELY LEFT OPEN, with the editor visible. See the header.
+            '
+            ' HANDED TO THE USER, SO STAYING OPEN IS A DECISION, NOT AN ACCIDENT. An
+            ' instance started through COM closes once nothing holds it -- measured
+            ' on a plain database, where it was gone the moment its last reference
+            ' was released. This one has been seen to stay even without this, held
+            ' by what the build leaves running in it; UserControl makes leaving it
+            ' open for Debug > Compile independent of that.
             On Error Resume Next
             oAccess.VBE.MainWindow.Visible = True
+            oAccess.UserControl = True
             Err.Clear
             On Error GoTo Failed
 
@@ -858,8 +1015,10 @@ Module BuildAndInstallJob
             ' printing it twice, and keeps the status file's `error` field to the
             ' fact an unattended caller actually wants.
             Return FailAndReport(strStatusFile, "compile", _
-                "The rebuilt add-in does not compile, so it was not installed: " & _
-                strRepoAddIn, strBuildLog, strPhaseStarted, blnUnattended)
+                CompileFailureReason(strRepoAddIn, strCompileMessage, strCompileModule, _
+                    lngCompileLine, strCompileLineText), _
+                strBuildLog, strPhaseStarted, blnUnattended, _
+                CompileErrorJson(strCompileMessage, strCompileModule, lngCompileLine, strCompileLineText))
         End If
 
         ' 6. CLOSE THE BUILD INSTANCE and wait for its lock, so the installer is

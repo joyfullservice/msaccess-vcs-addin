@@ -366,6 +366,7 @@ exists for did not arise). Each script's header says exactly what it checks.
 | Probe | Checks | Needs |
 |---|---|---|
 | `Worker\Tests\Invoke-SaveVbaProjectProbe.ps1` | A saved VBA edit survives reopening; an unsaved one does not | Access |
+| `Worker\Tests\Invoke-CompileReportProbe.ps1` | A rebuild of source that does not compile reports the compiler's message, module and line, installs nothing, and leaves the build instance open | Access |
 | `Worker\Tests\Invoke-SaveVbaUncProbe.ps1` | The save job finds a project opened through a mapped drive | Access; the repository on a local fixed drive (the probe maps a free letter, default `T:`, to the machine's own admin share) |
 | `Worker\Tests\Invoke-UninstallProbe.ps1` | The uninstall job closes the session holding a file, then deletes it | Access |
 | `Worker\Tests\Invoke-InstallDialogProbe.ps1` | The install and uninstall progress window, driven from outside: its steps, Cancel, the Restore / Keep ending (after a cancel and after a failure), closing it from the taskbar, abandoning a restore, and reopening the add-in after installing | Access, no other Access open. Installs builds of this checkout into the real install folder and leaves this checkout's build installed; uninstalls only a copy in `scratch` |

@@ -433,6 +433,55 @@ Module BuildAndInstallJobTests
         CheckCall "Failure_MessageNamesTheAddIn", _
             InStr(strMsg, "could not be rebuilt") > 0
 
+        ' == a compile failure says WHAT failed and WHERE =======================
+        '
+        ' It used to say only "does not compile" and point at an Access window
+        ' that had in fact already closed. The compiler's own dialog and the
+        ' VBE's code pane carry the message and the place; the job reads them and
+        ' these functions turn them into the reason and the envelope.
+        strActual = BuildAndInstallJob.CompileErrorMessage("Compile error:" & vbCrLf & vbCrLf & "Variable not defined")
+        CheckEqCall "CompileError_MessageOnOneLine", "Compile error: Variable not defined", strActual
+
+        strActual = BuildAndInstallJob.CompileErrorMessage("  Compile error:" & vbLf & "Expected: end of statement  ")
+        CheckEqCall "CompileError_MessageTrimmedAndJoined", "Compile error: Expected: end of statement", strActual
+
+        strActual = BuildAndInstallJob.CompileErrorMessage("")
+        CheckEqCall "CompileError_NoDialogNoMessage", "", strActual
+
+        strActual = BuildAndInstallJob.CompileFailureReason("C:\r\Version Control.accda", _
+            "Compile error: Variable not defined", "modX", 12, "x = Undefined")
+        CheckCall "CompileError_ReasonNamesTheMessage", InStr(strActual, "Variable not defined") > 0
+        CheckCall "CompileError_ReasonNamesTheModuleAndLine", _
+            InStr(strActual, "modX") > 0 And InStr(strActual, "line 12") > 0
+        CheckCall "CompileError_ReasonQuotesTheLine", InStr(strActual, "x = Undefined") > 0
+        CheckCall "CompileError_ReasonStillSaysNotInstalled", InStr(strActual, "was not installed") > 0
+
+        ' Nothing read (no dialog, no code pane): the reason is what it always was,
+        ' never a sentence with holes in it.
+        strActual = BuildAndInstallJob.CompileFailureReason("C:\r\V.accda", "", "", 0, "")
+        CheckEqCall "CompileError_NothingReadKeepsTheOldReason", _
+            "The rebuilt add-in does not compile, so it was not installed: C:\r\V.accda", strActual
+
+        ' A message without a place still says the message.
+        strActual = BuildAndInstallJob.CompileFailureReason("C:\r\V.accda", "Compile error: X", "", 0, "")
+        CheckCall "CompileError_MessageWithoutAPlace", _
+            InStr(strActual, "Compile error: X") > 0 And InStr(strActual, "line") = 0
+
+        strActual = BuildAndInstallJob.CompileErrorJson("Compile error: Variable not defined", "modX", 12, "x = ""Undefined""")
+        CheckEqCall "CompileError_JsonCarriesTheFields", _
+            "{""message"":""Compile error: Variable not defined"",""module"":""modX"",""line"":12,""text"":""x = \""Undefined\""""}", strActual
+
+        strActual = BuildAndInstallJob.CompileErrorJson("", "", 0, "")
+        CheckEqCall "CompileError_JsonNullWhenNothingRead", "null", strActual
+
+        strActual = BuildAndInstallJob.FailedEnvelope("compile", "r", _
+            BuildAndInstallJob.CompileErrorJson("Compile error: X", "modX", 3, "y"))
+        CheckCall "CompileError_EnvelopeCarriesIt", _
+            InStr(strActual, """compile_error"":{""message"":""Compile error: X""") > 0
+
+        strActual = BuildAndInstallJob.FailedEnvelope("build", "r")
+        CheckCall "CompileError_OtherPhasesCarryNone", InStr(strActual, "compile_error") = 0
+
         ' == nothing here may create a window ===================================
         Check "NoDialogCreated", Not WindowProbe.HasNewDialogSince(m_dialogsAtStart)
 
