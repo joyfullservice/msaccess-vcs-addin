@@ -450,7 +450,8 @@ Public Sub WaitForQueue(dblTimeout As Double, Optional strAction As String = "Al
                 '   never_launched  the process never started at all -- a launch
                 '                   failure that currently costs a full timeout
                 '                   to discover.
-                Log.Error eelError, T("Job {0} ({1}) timed out after {2} seconds. Job state at timeout: {3}.", _
+                Log.Error TimeoutSeverity(cJob.Action), _
+                    T("Job {0} ({1}) timed out after {2} seconds. Job state at timeout: {3}.", _
                     var0:=cJob.KeyHash, var1:=cJob.Action, _
                     var2:=Round(Perf.MicroTimer - cJob.Start, 0), _
                     var3:=modRunVbaJobs.JobState(cJob.ResultFile)), _
@@ -466,7 +467,10 @@ Public Sub WaitForQueue(dblTimeout As Double, Optional strAction As String = "Al
 
         ' Check the overall timeout before we start another iteration
         If dblStart + dblTimeout < Perf.MicroTimer Then
-            Log.Error eelError, T("Timed out waiting for job queue"), ModuleName(Me) & ".WaitForQueue"
+            ' At the level the awaited action calls for (TimeoutSeverity); waiting on
+            ' the whole queue is always an error.
+            Log.Error TimeoutSeverity(strAction), T("Timed out waiting for job queue"), _
+                ModuleName(Me) & ".WaitForQueue"
             Log.Add " (" & Me.Queue.Count & " jobs still in the queue.)", False
 
             ' Name what is still outstanding and what state each one is in, for
@@ -1297,6 +1301,38 @@ Friend Function QueueFileResultJob(strKey As String, strAction As String, _
     Me.Queue.Add strHash, cJob
     Set QueueFileResultJob = cJob
 
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : TimeoutSeverity
+' Author    : Adam Waller
+' Date      : 11/30/2026
+' Purpose   : The level at which a timed-out job of this action is logged.
+'           :
+'           : A TIMEOUT IS AN ERROR UNLESS THE CALLER HAS AN ANSWER FOR "NO ANSWER".
+'           :
+'           : The accessibility check is the one that does. Its caller treats an
+'           : unknown result as "not accessible" and reopens the database in shared
+'           : mode, which is always safe, and logs its own warning saying so. The
+'           : check is also the job most exposed to its deadline: one budget pays for
+'           : the worker's launch and for opening the database from a second engine
+'           : while this one still holds it. Logging that timeout as an error counted
+'           : a diagnostic against a build whose objects had all imported, and a
+'           : build log with an error is a failed build to anything reading it.
+'           :
+'           : Every other action's result IS the work -- a save, an install -- so
+'           : losing it stays an error. So does an action this class does not know,
+'           : and a wait on the whole queue.
+'---------------------------------------------------------------------------------------
+'
+Friend Function TimeoutSeverity(strAction As String) As eErrorLevel
+    Select Case strAction
+        Case "CheckDatabaseAccessible"
+            TimeoutSeverity = eelWarning
+        Case Else
+            TimeoutSeverity = eelError
+    End Select
 End Function
 
 

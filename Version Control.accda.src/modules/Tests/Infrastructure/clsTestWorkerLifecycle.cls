@@ -280,3 +280,83 @@ Private Function WriteTokenFile(strToken As String) As String
     WriteTokenFile = strReservation
 
 End Function
+
+
+Public Sub TestTimeoutSeverityWarnsOnlyForTheAccessibilityCheck()
+
+    Dim cWorker As clsWorker
+    Dim varAction As Variant
+    Dim strName As String
+
+    Set cWorker = New clsWorker
+
+    ' THE ONE ACTION WHOSE CALLER HAS AN ANSWER FOR "NO ANSWER".
+    '
+    ' A build that cannot learn whether other clients can open the database reopens it
+    ' in shared mode, which is always safe, and says so in its own warning. Logging the
+    ' timeout as an error as well counted a diagnostic against a build that succeeded.
+    TestAssert cWorker.TimeoutSeverity("CheckDatabaseAccessible") = eelWarning, _
+        "a timed-out accessibility check is a warning: its caller reopens the database instead"
+
+    ' Every other action's result is the work itself, so losing it is still an error --
+    ' and so is anything this class does not know, or the whole queue.
+    For Each varAction In Array("SaveVbaProject", "Uninstall", "BuildAndInstall", _
+        "InstallAddIn", "All", "NoSuchAction", vbNullString)
+        strName = IIf(Len(varAction) = 0, "(no name)", CStr(varAction))
+        TestAssert cWorker.TimeoutSeverity(CStr(varAction)) = eelError, _
+            "a timed-out " & strName & " job is still an error"
+    Next varAction
+
+End Sub
+
+
+Public Sub TestAnExpiredAccessibilityCheckLogsAWarningNotAnError()
+
+    Dim cWorker As clsWorker
+    Dim cJob As clsJob
+    Dim lngErrors As Long
+    Dim lngWarnings As Long
+
+    ' A job already past its own deadline, with no verdict on disk: the per-job
+    ' timeout inside WaitForQueue is the path that expires it.
+    Set cWorker = New clsWorker
+    Set cJob = cWorker.QueueFileResultJob("lifecycle-expired", "CheckDatabaseAccessible", _
+        WriteTokenFile(vbNullString), 0)
+    TestAssert Not cJob Is Nothing, "job was queued, already past its deadline"
+
+    lngErrors = Log.ErrorCount
+    lngWarnings = Log.WarningCount
+    cWorker.WaitForQueue 5, "CheckDatabaseAccessible", 0.05
+
+    TestAssert Not cWorker.Queue.Exists(cJob.KeyHash), "the expired job left the queue"
+    TestAssert IsEmpty(cJob.Result), "its result is still unknown, for the caller to decide"
+    TestAssert Log.ErrorCount = lngErrors, "no error was logged for the timeout"
+    TestAssert Log.WarningCount = lngWarnings + 1, "one warning was"
+
+End Sub
+
+
+Public Sub TestAQueueTimeoutWaitingOnTheAccessibilityCheckLogsAWarning()
+
+    Dim cWorker As clsWorker
+    Dim cJob As clsJob
+    Dim lngErrors As Long
+    Dim lngWarnings As Long
+
+    ' THE OTHER TIMEOUT. A job whose own deadline is still far off, and a wait that
+    ' gives up first: the overall "timed out waiting for job queue" path, which must
+    ' follow the same rule when the wait is for this action alone.
+    Set cWorker = New clsWorker
+    Set cJob = cWorker.QueueFileResultJob("lifecycle-wait", "CheckDatabaseAccessible", _
+        WriteTokenFile(vbNullString), 60)
+    TestAssert Not cJob Is Nothing, "job was queued with a distant deadline"
+
+    lngErrors = Log.ErrorCount
+    lngWarnings = Log.WarningCount
+    cWorker.WaitForQueue 0.2, "CheckDatabaseAccessible", 0.05
+
+    TestAssert Not cWorker.Queue.Exists(cJob.KeyHash), "the abandoned job was expired"
+    TestAssert Log.ErrorCount = lngErrors, "no error was logged for the wait"
+    TestAssert Log.WarningCount = lngWarnings + 1, "one warning was"
+
+End Sub
