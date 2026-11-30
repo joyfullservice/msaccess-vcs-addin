@@ -83,6 +83,55 @@ contradictory guidance.
 
 ---
 
+## 2026-11-30 — Fast Save exports any object whose source file is missing (#826)
+
+**Trigger**: With Fast Save on, an object deleted from the database, exported
+(its files removed as orphans), and then re-added unchanged was never written
+again: "No modified modules found in this database." The object's change check
+matched the index and never looked at the disk, so a build from source would
+silently drop it. Deleting a source file by hand while the index entry stayed
+behind had the same effect.
+
+**Options explored**:
+- Fix each class's `IsModified`, for example by treating an object with no
+  index entry as modified: rejected. Twenty-nine classes each decide "modified"
+  in their own way, and a missing file can come from paths that leave the index
+  entry in place (resolving an orphan conflict as a delete, in
+  `clsConflictItem.Resolve`, deletes the file and keeps the entry).
+- `FSO.FileExists` on every object's `SourceFile`: works, but it adds one file
+  system call per object to every Fast Save.
+- Let each class decide whether its source exists, through a new
+  `IDbComponent` member: rejected as more surface than the one exception
+  needs (extracted themes, below).
+- **Chosen**: `modOrphaned.AddObjectsMissingSource`, called in `ExportSource`
+  and `ExportScoped` right after the modified-only scan, adds every object
+  from `GetAllFromDB(False)` whose `SourceFile` is not in the class's own
+  `GetFileList`. Both lists already exist: every modified-only scan also builds
+  the full list, and `GetFileList` is one cached Win32 folder scan per class.
+  The lookup is case-insensitive, because the file list keeps the case on disk.
+  A single-file type (`project.json` and the like) checks its one file with
+  `FileExists` and, when the file is missing, exports the whole category.
+  A folder at `SourceFile` without its extension counts as present. That
+  covers extracted themes, whose export replaces the `.thmx` with a folder
+  that `clsDbTheme.GetFileList` lists.
+
+**Decision**: An object present in the database always has a source file after
+any export, whatever the index says. The check adds no export conflicts: a
+missing file is never one (`GetExportConflictFiles`). On this repository's 200
+modules the check took under 10 ms.
+
+**What this rules out**: Using the index alone to decide that an object's files
+are current. Objects whose export can write nothing are retried on every Fast
+Save: an empty theme or shared-image blob (cheap), and a table whose back end
+is unreachable (one connection probe per back end, and only for a table that
+never had a source file).
+
+**Relevant files**: `modOrphaned.bas` (`AddObjectsMissingSource`,
+`SourceOnDisk`), `modExport.bas` (`ExportSource`, `ExportScoped`),
+`modTestOrphaned.bas`.
+
+---
+
 ## 2026-11-27 — Session overrides are never saved to an options file
 
 **Trigger**: An export over MCP wrote the session's overrides into the

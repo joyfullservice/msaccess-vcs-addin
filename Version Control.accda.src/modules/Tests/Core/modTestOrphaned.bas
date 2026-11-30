@@ -204,6 +204,137 @@ CleanUp:
 End Sub
 
 
+Public Sub TestMissingSourceAddsObjectsWithoutFiles()
+    Dim cModule As IDbComponent
+    Dim dItems As Dictionary
+    Dim dModified As Dictionary
+    Dim strSavedFolder As String
+    Dim strRoot As String
+    Dim strKept As String
+    Dim lngErr As Long
+    Dim strErr As String
+
+    strSavedFolder = BeginOrphanSandbox(strRoot)
+    On Error GoTo ErrHandler
+
+    Set cModule = New clsDbModule
+    Set dItems = cModule.GetAllFromDB(False)
+    TestAssert dItems.Count > 1, "project has modules to check"
+    strKept = dItems.Keys(0)
+    VerifyPath FSO.GetParentFolderName(strKept) & PathSep
+    WriteFile FixtureContent, strKept
+
+    Set dModified = New Dictionary
+    AddObjectsMissingSource cModule, dModified
+
+    TestAssert dModified.Count = dItems.Count - 1, "every module without a file is added"
+    TestAssert Not dModified.Exists(strKept), "module with a file is not added"
+
+CleanUp:
+    On Error Resume Next
+    EndOrphanSandbox strSavedFolder, strRoot
+    If lngErr <> 0 Then TestAssert False, "missing source " & lngErr & ": " & strErr
+    Exit Sub
+
+ErrHandler:
+    lngErr = Err.Number
+    strErr = Err.Description
+    Resume CleanUp
+End Sub
+
+
+Public Sub TestMissingSourceIgnoresFileNameCase()
+    Dim cModule As IDbComponent
+    Dim dItems As Dictionary
+    Dim dModified As Dictionary
+    Dim strSavedFolder As String
+    Dim strRoot As String
+    Dim strKept As String
+    Dim lngErr As Long
+    Dim strErr As String
+
+    strSavedFolder = BeginOrphanSandbox(strRoot)
+    On Error GoTo ErrHandler
+
+    Set cModule = New clsDbModule
+    Set dItems = cModule.GetAllFromDB(False)
+    strKept = dItems.Keys(0)
+    VerifyPath FSO.GetParentFolderName(strKept) & PathSep
+    WriteFile FixtureContent, FSO.BuildPath(FSO.GetParentFolderName(strKept), UCase$(FSO.GetFileName(strKept)))
+
+    Set dModified = New Dictionary
+    AddObjectsMissingSource cModule, dModified
+
+    TestAssert Not dModified.Exists(strKept), "file whose name differs only in case counts as present"
+
+CleanUp:
+    On Error Resume Next
+    EndOrphanSandbox strSavedFolder, strRoot
+    If lngErr <> 0 Then TestAssert False, "missing source case " & lngErr & ": " & strErr
+    Exit Sub
+
+ErrHandler:
+    lngErr = Err.Number
+    strErr = Err.Description
+    Resume CleanUp
+End Sub
+
+
+Public Sub TestMissingSourceSingleFileAddsWholeCategory()
+    Dim cProject As IDbComponent
+    Dim dItems As Dictionary
+    Dim dModified As Dictionary
+    Dim strSavedFolder As String
+    Dim strRoot As String
+    Dim lngErr As Long
+    Dim strErr As String
+
+    strSavedFolder = BeginOrphanSandbox(strRoot)
+    On Error GoTo ErrHandler
+
+    Set cProject = New clsDbProject
+    Set dItems = cProject.GetAllFromDB(False)
+    TestAssert dItems.Count > 0, "project has properties to check"
+
+    Set dModified = New Dictionary
+    AddObjectsMissingSource cProject, dModified
+    TestAssert dModified.Count = dItems.Count, "missing single file adds every item"
+
+    VerifyPath FSO.GetParentFolderName(cProject.SourceFile) & PathSep
+    WriteFile FixtureContent, cProject.SourceFile
+    Set dModified = New Dictionary
+    AddObjectsMissingSource cProject, dModified
+    TestAssert dModified.Count = 0, "present single file adds nothing"
+
+CleanUp:
+    On Error Resume Next
+    EndOrphanSandbox strSavedFolder, strRoot
+    If lngErr <> 0 Then TestAssert False, "missing single file " & lngErr & ": " & strErr
+    Exit Sub
+
+ErrHandler:
+    lngErr = Err.Number
+    strErr = Err.Description
+    Resume CleanUp
+End Sub
+
+
+Public Sub TestSourceOnDiskCountsExtractedThemeFolder()
+    Dim dOnDisk As Dictionary
+    Dim strFolder As String
+
+    strFolder = "C:\path\to\export\themes\"
+    Set dOnDisk = New Dictionary
+    dOnDisk.CompareMode = TextCompare
+    dOnDisk.Add strFolder & "Extracted", vbNullString
+    dOnDisk.Add strFolder & "Packed.thmx", vbNullString
+
+    TestAssert SourceOnDisk(strFolder & "Extracted.thmx", dOnDisk), "extracted theme folder counts"
+    TestAssert SourceOnDisk(strFolder & "Packed.thmx", dOnDisk), "theme file counts"
+    TestAssert Not SourceOnDisk(strFolder & "Missing.thmx", dOnDisk), "absent theme is missing"
+End Sub
+
+
 '---------------------------------------------------------------------------------------
 ' Procedure : BeginOrphanSandbox
 ' Author    : Adam Waller
