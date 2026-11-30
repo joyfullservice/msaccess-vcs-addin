@@ -377,8 +377,8 @@ End Sub
 '           : per-file FSO.GetFile, which is ~20x faster on large source folders.
 '           : The date is converted to the same local VBA Date that FSO.DateLastModified
 '           : returns, so property hashes built from this data match the FSO-based values
-'           : already stored in the index. Keys use case-insensitive comparison to mirror
-'           : FSO.FileExists semantics.
+'           : already stored in the index (see FileTimeToFsoDate). Keys use
+'           : case-insensitive comparison to mirror FSO.FileExists semantics.
 '---------------------------------------------------------------------------------------
 '
 Public Function ScanFolderMetadata(strFolder As String, Optional blnRecursive As Boolean = True) As Dictionary
@@ -466,7 +466,7 @@ Private Sub ScanMetadataRecurse(strFolder As String, dMeta As Dictionary, blnRec
             ' nFileSizeLow is a signed Long, so correct the sign for 2-4 GB files.)
             dblSize = (tFileData.nFileSizeHigh * 4294967296#) + tFileData.nFileSizeLow
             If tFileData.nFileSizeLow < 0 Then dblSize = dblSize + 4294967296#
-            dMeta.Add strBase & strName, Array(FileTimeToDate(tFileData.ftLastWriteTime, True), dblSize)
+            dMeta.Add strBase & strName, Array(FileTimeToFsoDate(tFileData.ftLastWriteTime), dblSize)
         End If
     Loop While FindNextFileW(pFileHandle, VarPtr(tFileData))
     FindClose pFileHandle
@@ -580,6 +580,42 @@ Public Function FileTimeToDate(tFileTime As FILETIME, blnAsLocalTime As Boolean)
     ' Convert to a VBA date value
     With tReturnTime
         FileTimeToDate = DateSerial(.wYear, .wMonth, .wDay) + TimeSerial(.wHour, .wMinute, .wSecond)
+    End With
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : FileTimeToFsoDate
+' Author    : Adam Waller
+' Date      : 11/30/2026
+' Purpose   : Convert a Win32 FILETIME to the local VBA date FSO.DateLastModified reports
+'           : for the same file.
+'           :
+'           : FSO CONVERTS WITH THE OFFSET IN FORCE NOW, not the one in force at the file's
+'           : own date: a file written in summer reads an hour earlier from FSO once
+'           : daylight saving has ended. FileTimeToDate(..., True) uses the file's own
+'           : date (SystemTimeToTzSpecificLocalTime), which is what Explorer shows, and is
+'           : an hour away from FSO for every file from the other period.
+'           :
+'           : That difference is not cosmetic. The index records each component's
+'           : property hash through FSO, and a merge checks it against a folder scan; if
+'           : the scan converted the other way, every component with a file from the
+'           : other period would miss the "nothing written since" fast path after each
+'           : daylight-saving change, and a legacy multi-file entry would be merged.
+'           : FileTimeToLocalFileTime applies the current offset, exactly as FSO does.
+'---------------------------------------------------------------------------------------
+'
+Private Function FileTimeToFsoDate(tFileTime As FILETIME) As Date
+
+    Dim tLocalFileTime As FILETIME
+    Dim tLocalTime As SYSTEMTIME
+
+    FileTimeToLocalFileTime tFileTime, tLocalFileTime
+    FileTimeToSystemTime tLocalFileTime, tLocalTime
+
+    With tLocalTime
+        FileTimeToFsoDate = DateSerial(.wYear, .wMonth, .wDay) + TimeSerial(.wHour, .wMinute, .wSecond)
     End With
 
 End Function
