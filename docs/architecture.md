@@ -90,9 +90,9 @@ The primary entry point for external automation. Exposed via the `VCS` object in
 
 ```vba
 ' Key public methods:
-VCS.Export              ' Export all source (fast save)
-VCS.FullExport          ' Export all source (full)
-VCS.ExportVBA           ' Export VBA components only
+VCS.Export [folder]     ' Export all source (fast save), or a full export to another folder
+VCS.FullExport [folder] ' Export all source (full)
+VCS.ExportVBA [folder]  ' Export VBA components only
 VCS.ExportByType types  ' Export one or more categories (category-scoped sync)
 VCS.Build strFolder     ' Full build from source
 VCS.RebuildAddIn [folder] ' Rebuild and install this add-in from source
@@ -253,8 +253,12 @@ eotOther = 9   ' Other / catch-all operations
 ## Modifying the query parser
 
 The query parser (`clsQueryComposer.cls` + `clsDbQuery.cls`) carries hard-won
-decisions in places that are not always obvious from a casual read. Before
-modifying either class, read these in order:
+decisions in places that are not always obvious from a casual read. Export writes
+a query's `.sql` in three stages with separate jobs: the builder
+(`clsQueryComposer.ReconstructSQL`) keeps Access's structure, `clsSqlCanonicalizer`
+removes only redundant WHERE/HAVING parentheses, and `clsSqlFormatter` changes only
+whitespace. Keep a change in the stage that owns it; see "Export stages" in
+access-query-storage.md. Before modifying any of these classes, read these in order:
 
 - **[access-query-storage.md](access-query-storage.md)** — how Access stores
   queries, what shapes our parser handles (with the canonical fixture for each),

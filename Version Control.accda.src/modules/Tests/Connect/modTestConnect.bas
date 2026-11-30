@@ -133,6 +133,46 @@ Public Sub TestAccessBackEndConnectKey()
 End Sub
 
 
+Public Sub TestFileBackEndConnection()
+
+    Const TEXT_LINK As String = "Text;FMT=Delimited;HDR=YES;IMEX=2;ACCDB=YES;DATABASE="
+    Const EXCEL_LINK As String = "Excel 12.0 Xml;HDR=YES;IMEX=2;ACCDB=YES;DATABASE="
+
+    Dim strDir As String
+    Dim strMissing As String
+    Dim lngErr As Long
+    Dim strErr As String
+
+    On Error GoTo ErrHandler
+
+    strDir = GetTempFolder("FileLink")
+    strMissing = strDir & PathSep & "missing"
+    WriteFile "ID", strDir & PathSep & "book.xlsx"
+
+    TestAssert TestBackEndConnection(TEXT_LINK & strDir), "text link to an existing folder"
+    TestAssert Not TestBackEndConnection(TEXT_LINK & strMissing), "text link to a missing folder"
+    TestAssert TestBackEndConnection(EXCEL_LINK & strDir & PathSep & "book.xlsx"), _
+        "Excel link to an existing file"
+    TestAssert Not TestBackEndConnection(EXCEL_LINK & strMissing & ".xlsx"), _
+        "Excel link to a missing file"
+    TestAssert TestBackEndConnection("WSS;HDR=NO;IMEX=2;ACCDB=YES;" & _
+        "DATABASE=https://example.com/sites/team;LIST={00000000-0000-0000-0000-000000000000};"), _
+        "a SharePoint list has no local path to check"
+
+CleanUp:
+    On Error Resume Next
+    If Len(strDir) > 0 Then If FSO.FolderExists(strDir) Then FSO.DeleteFolder strDir, True
+    If lngErr <> 0 Then TestAssert False, "file back-end connection " & lngErr & ": " & strErr
+    Exit Sub
+
+ErrHandler:
+    lngErr = Err.Number
+    strErr = Err.Description
+    Resume CleanUp
+
+End Sub
+
+
 Public Sub TestGetConnectionEnvKey()
     Dim strKey As String
 
@@ -152,6 +192,66 @@ Public Sub TestGetConnectionEnvKey()
     TestAssert Len(strKey) = 12, "hash fallback is conn_ plus 7-char hash"
     TestAssert GetConnectionEnvKey("ODBC;DRIVER={SQL Server};SERVER=svr;UID=user;PWD=secret") = strKey, _
         "hash fallback is deterministic"
+End Sub
+
+
+Public Sub TestGetConnStateKey()
+
+    Const CONN_A As String = "ODBC;DRIVER={SQL Server};SERVER=host.domain;Trusted_Connection=Yes;DATABASE=Db1"
+    Const CONN_B As String = "ODBC;DRIVER={SQL Server};SERVER=host;Trusted_Connection=Yes;DATABASE=Db1"
+    Const CONN_USER As String = "ODBC;DRIVER={SQL Server};SERVER=host;DATABASE=Db1;UID=user"
+
+    TestAssert GetConnectionEnvKey(CONN_A) = GetConnectionEnvKey(CONN_B), _
+        "the .env key alone cannot tell the two servers apart"
+    TestAssert GetConnStateKey(CONN_A, vbNullString) <> GetConnStateKey(CONN_B, vbNullString), _
+        "connections that differ only by SERVER= keep separate state"
+    TestAssert GetConnStateKey(";DATABASE=C:\a\be.accdb", vbNullString) <> _
+        GetConnStateKey(";DATABASE=C:\b\be.accdb", vbNullString), _
+        "Access back ends with the same file name keep separate state"
+    TestAssert GetConnStateKey(CONN_A, "conn_db1") = "conn_db1", _
+        "an .env reference is keyed by its .env key"
+    TestAssert GetConnStateKey(CONN_USER & ";PWD=secret", vbNullString) = GetConnStateKey(CONN_USER, vbNullString), _
+        "the password does not change the key"
+    TestAssert InStr(1, GetConnStateKey(CONN_USER & ";PWD=secret", vbNullString), "secret", vbTextCompare) = 0, _
+        "the key does not hold the password"
+    TestAssert GetConnStateKey(CONN_USER, vbNullString) <> _
+        GetConnStateKey(Replace(CONN_USER, "UID=user", "UID=other"), vbNullString), _
+        "another user is another connection"
+    TestAssert GetConnStateKey(UCase$(CONN_B), vbNullString) = GetConnStateKey(CONN_B, vbNullString), _
+        "the key ignores case"
+    TestAssert Len(GetConnStateKey(vbNullString, vbNullString)) = 0, "no connection, no key"
+
+End Sub
+
+
+Public Sub TestGetEnvKeyClash()
+
+    Const ENV_KEY As String = "conn_db1"
+    Const CONN_A As String = "ODBC;DRIVER={SQL Server};SERVER=host.domain;Trusted_Connection=Yes;DATABASE=Db1"
+    Const CONN_B As String = "ODBC;DRIVER={SQL Server};SERVER=host;Trusted_Connection=Yes;DATABASE=Db1"
+
+    Dim strFullBackEnd As String
+
+    ClearEnvCache
+    TestAssert GetEnvKeyClash(ENV_KEY, CONN_A, "tblFirst") = vbNullString, "the first save is not a clash"
+    TestAssert GetEnvKeyClash(ENV_KEY, CONN_A & ";APP=Microsoft Office", "tblSame") = vbNullString, _
+        "a driver-added setting is not a clash"
+    TestAssert GetEnvKeyClash(ENV_KEY, CONN_B, "tblSecond") = "tblFirst", _
+        "another server on the same key names the first object"
+    TestAssert GetEnvKeyClash(ENV_KEY, CONN_B, "tblThird") = vbNullString, "a key is reported once"
+    TestAssert GetEnvKeyClash("conn_db2", Replace(CONN_B, "Db1", "Db2"), "tblOther") = vbNullString, _
+        "another key is tracked on its own"
+
+    ClearEnvCache
+    TestAssert GetEnvKeyClash(ENV_KEY, CONN_A, "tblFirst") = vbNullString, "clearing the cache starts a new export"
+
+    ClearEnvCache
+    strFullBackEnd = FSO.BuildPath(CurrentProject.Path, "be.accdb")
+    GetEnvKeyClash "conn_be", ";DATABASE=" & strFullBackEnd, "tblRaw"
+    TestAssert GetEnvKeyClash("conn_be", ";DATABASE=rel:be.accdb", "tblSanitized") = vbNullString, _
+        "a relative path to the same back end is not a clash"
+    ClearEnvCache
+
 End Sub
 
 
@@ -401,6 +501,91 @@ Public Sub TestPrepareCompletedConnectForSave()
 End Sub
 
 
+Public Sub TestGetLinkConnect()
+
+    Const CONN_STORED As String = "ODBC;DSN=MyDsn;Trusted_Connection=Yes;DATABASE=Db2"
+    Const CONN_COMPLETED As String = "ODBC;DSN=MyDsn;Description=x;Trusted_Connection=Yes;" & _
+        "APP=Microsoft Office;DATABASE=Db2;TrustServerCertificate=Yes;"
+
+    TestAssert GetLinkConnect(CONN_STORED, CONN_COMPLETED) = CONN_STORED, _
+        "links with the source string, not the driver-completed one"
+    TestAssert GetLinkConnect(CONN_STORED, CONN_STORED) = CONN_STORED, _
+        "an unchanged completed string links the same"
+    TestAssert GetLinkConnect("ODBC;", CONN_COMPLETED) = CONN_COMPLETED, _
+        "the bare placeholder for a missing .env key links with the dialog's string"
+    TestAssert GetLinkConnect(vbNullString, CONN_COMPLETED) = CONN_COMPLETED, _
+        "an empty source links with the completed string"
+
+End Sub
+
+
+Public Sub TestCompletedConnectSavesButDoesNotLink()
+
+    Const ENV_KEY As String = "conn_db2"
+    Const CONN_STORED As String = "ODBC;DSN=MyDsn;Trusted_Connection=Yes;DATABASE=Db2"
+    Const CONN_COMPLETED As String = "ODBC;DSN=MyDsn;Description=x;Trusted_Connection=Yes;" & _
+        "APP=Microsoft Office;DATABASE=Db2;TrustServerCertificate=Yes;"
+
+    Dim strSavedFolder As String
+    Dim eSavedUseEnv As eUseEnvConnections
+    Dim blnSaved As Boolean
+    Dim strRoot As String
+    Dim cEnv As clsDotEnv
+    Dim dState As Dictionary
+    Dim lngErr As Long
+    Dim strErr As String
+
+    On Error GoTo ErrHandler
+
+    strSavedFolder = Options.ExportFolder
+    eSavedUseEnv = Options.UseEnvForConnections
+    blnSaved = True
+
+    strRoot = GetTempFolder("DbConnLink") & PathSep
+    Set cEnv = New clsDotEnv
+    cEnv.SetVar ENV_KEY, CONN_STORED
+    cEnv.SaveToFile strRoot & ".env"
+    Options.ExportFolder = strRoot
+    Options.UseEnvForConnections = uecAlways
+    ClearEnvCache
+    ClearConnState
+
+    ' The same calls clsDbConnection.Import makes after CacheConnection succeeds
+    RecordAuthenticatedConnection ENV_KEY, ENV_KEY, GetLinkConnect(CONN_STORED, CONN_COMPLETED), _
+        CONN_COMPLETED, "db connection", Not ConnectionSettingsMatch(CONN_STORED, CONN_COMPLETED)
+    Set dState = GetConnState(ENV_KEY)
+    TestAssert dState("LinkConnect") = CONN_STORED, "later linked tables use the stored string"
+    TestAssert dState("NeedsSave"), "the completed settings are offered for .env"
+    TestAssert dState("SaveConnect") = CONN_COMPLETED, ".env would receive the completed string"
+
+    ClearConnState
+    Options.UseEnvForConnections = uecNever
+    RecordAuthenticatedConnection ENV_KEY, ENV_KEY, GetLinkConnect(CONN_STORED, CONN_COMPLETED), _
+        CONN_COMPLETED, "db connection", True
+    Set dState = GetConnState(ENV_KEY)
+    TestAssert dState("LinkConnect") = CONN_STORED, "with .env off, tables still use the stored string"
+    TestAssert Not dState("NeedsSave"), "with .env off, nothing is saved"
+
+CleanUp:
+    On Error Resume Next
+    If blnSaved Then
+        Options.ExportFolder = strSavedFolder
+        Options.UseEnvForConnections = eSavedUseEnv
+    End If
+    ClearConnState
+    ClearEnvCache
+    If Len(strRoot) Then CleanupTempDotEnvFolder strRoot
+    If lngErr <> 0 Then TestAssert False, "completed connect roles " & lngErr & ": " & strErr
+    Exit Sub
+
+ErrHandler:
+    lngErr = Err.Number
+    strErr = Err.Description
+    Resume CleanUp
+
+End Sub
+
+
 Private Function CountConnectKey(strConnect As String, strKey As String) As Long
     CountConnectKey = (Len(strConnect) - Len(Replace(strConnect, strKey, vbNullString, , , vbTextCompare))) \ Len(strKey)
 End Function
@@ -506,4 +691,128 @@ Private Sub CleanupTempDotEnvFolder(strDir As String)
     On Error Resume Next
     If FSO.FolderExists(StripSlash(strDir)) Then FSO.DeleteFolder StripSlash(strDir), True
     On Error GoTo 0
+End Sub
+
+
+Public Sub TestDataSourceKind()
+
+    Dim strProject As String
+    Dim strOther As String
+    Dim lngErr As Long
+    Dim strErr As String
+
+    On Error GoTo ErrHandler
+
+    strProject = GetTempFolder("vcs_datasource_project")
+    strOther = GetTempFolder("vcs_datasource_other")
+    FSO.CreateTextFile(strProject & "\be.accdb").Close
+    FSO.CreateTextFile(strProject & "\lib.accda").Close
+    FSO.CreateTextFile(strOther & "\shared.accdb").Close
+    FSO.CreateFolder strProject & "-copy"
+    FSO.CreateTextFile(strProject & "-copy\be.accdb").Close
+
+    TestAssert GetDataSourceKind(";DATABASE=" & strProject & "\be.accdb", strProject) = "project", _
+        "back end beside the database is per copy"
+    TestAssert GetDataSourceKind(strProject & "\lib.accda", strProject) = "project", _
+        "library path beside the database is per copy"
+    TestAssert GetDataSourceKind("Text;DSN=x;DATABASE=" & strProject, strProject & "\") = "project", _
+        "a text link to the database folder itself is per copy"
+    TestAssert GetDataSourceKind("MS Access;PWD=secret;DATABASE=" & strOther & "\shared.accdb", strProject) = "outside", _
+        "back end in another local folder is shared"
+    TestAssert GetDataSourceKind(";DATABASE=" & strProject & "\absent.accdb", strProject) = "missing", _
+        "back end that was not copied is missing"
+    TestAssert GetDataSourceKind(";DATABASE=" & strProject & "-copy\be.accdb", strProject) = "outside", _
+        "a sibling folder with the same prefix is not the project folder"
+    TestAssert GetDataSourceKind("ODBC;DRIVER={SQL Server};SERVER=svr;DATABASE=db", strProject) = "server", _
+        "ODBC is a server"
+    TestAssert GetDataSourceKind("WSS;HDR=NO;DATABASE=https://example.com/site;LIST={1}", strProject) = "server", _
+        "a SharePoint list is a server"
+
+CleanUp:
+    On Error Resume Next
+    If Len(strProject) Then
+        FSO.DeleteFolder strProject, True
+        FSO.DeleteFolder strProject & "-copy", True
+    End If
+    If Len(strOther) Then FSO.DeleteFolder strOther, True
+    If lngErr <> 0 Then TestAssert False, "data source kind " & lngErr & ": " & strErr
+    Exit Sub
+
+ErrHandler:
+    lngErr = Err.Number
+    strErr = Err.Description
+    Resume CleanUp
+
+End Sub
+
+
+Public Sub TestDataSourceLabelHasNoCredentials()
+    Dim strLabel As String
+
+    strLabel = GetDataSourceLabel("ODBC;DRIVER={SQL Server};SERVER=svr;UID=user;PWD=secret;DATABASE=db")
+    TestAssert InStr(strLabel, "secret") = 0, "ODBC label has no password"
+    TestAssert InStr(1, strLabel, "SVR", vbTextCompare) > 0, "ODBC label names the server"
+
+    strLabel = GetDataSourceLabel("MS Access;PWD=secret;DATABASE=C:\data\be.accdb")
+    TestAssert strLabel = "C:\data\be.accdb", "Access back end is labeled by its path"
+
+    strLabel = GetDataSourceLabel("WSS;PWD=secret;DATABASE=https://example.com/site;LIST={1}")
+    TestAssert strLabel = "https://example.com/site", "SharePoint list is labeled by its site"
+
+    TestAssert GetDataSourceLabel("C:\lib\shared.accda") = "C:\lib\shared.accda", "library path is its own label"
+End Sub
+
+
+Public Sub TestLinkedDataSourcesIncludeUnlinked()
+
+    Dim colSources As Collection
+    Dim varSource As Variant
+    Dim dSource As Dictionary
+    Dim lngTableMissing As Long
+    Dim lngEnvMissing As Long
+    Dim lngLibraryMissing As Long
+    Dim lngErr As Long
+    Dim strErr As String
+
+    On Error GoTo ErrHandler
+
+    ClearConnState
+    RecordUnlinkedSource "table", ";DATABASE=C:\nonexistent\vcs_datasource\be.accdb"
+    RecordUnlinkedSource "table", ";DATABASE=C:\nonexistent\vcs_datasource\be.accdb"
+    RecordUnlinkedSource "table", vbNullString, "conn_vcs_datasource_test"
+    RecordUnlinkedSource "table", "ODBC;", "conn_vcs_datasource_test"
+    RecordUnlinkedSource "table", vbNullString
+    RecordUnlinkedSource "library", "C:\nonexistent\vcs_datasource\lib.accda"
+
+    Set colSources = GetLinkedDataSources
+    For Each varSource In colSources
+        Set dSource = varSource
+        Select Case dSource("source")
+            Case "C:\nonexistent\vcs_datasource\be.accdb"
+                TestAssert dSource("kind") = "missing" And dSource("type") = "table", "uncopied back end is missing"
+                lngTableMissing = dSource("notLinked")
+            Case "env:conn_vcs_datasource_test"
+                TestAssert dSource("kind") = "missing", "a .env key with no value is missing"
+                lngEnvMissing = dSource("notLinked")
+            Case "C:\nonexistent\vcs_datasource\lib.accda"
+                TestAssert dSource("kind") = "missing" And dSource("type") = "library", "uncopied library is missing"
+                lngLibraryMissing = dSource("notLinked")
+        End Select
+    Next varSource
+
+    TestAssert lngTableMissing = 2, "both tables on the missing back end are counted"
+    TestAssert lngEnvMissing = 2, "both tables on the missing .env key are counted"
+    TestAssert lngLibraryMissing = 1, "the missing library is listed"
+
+CleanUp:
+    On Error Resume Next
+    ClearConnState
+    If lngErr <> 0 Then TestAssert False, "linked data sources " & lngErr & ": " & strErr
+    Exit Sub
+
+ErrHandler:
+    lngErr = Err.Number
+    strErr = Err.Description
+    Resume CleanUp
+
 End Sub

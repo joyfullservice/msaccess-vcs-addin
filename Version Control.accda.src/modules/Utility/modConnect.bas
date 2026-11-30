@@ -19,6 +19,7 @@ Private m_dUnavailableBackEnds As Dictionary
 Private m_cEnvCache As clsDotEnv
 Private m_cEnvResolved As clsDotEnv
 Private m_dEnvKeysWritten As Dictionary
+Private m_dEnvKeyConnect As Dictionary
 Private m_dMissingEnvKeys As Dictionary
 Private m_dConnState As Dictionary
 Private m_dStrippedConnWarn As Dictionary
@@ -26,6 +27,7 @@ Private m_dDsnDrivers As Dictionary
 Private m_dDsnDriverPaths As Dictionary
 Private m_dFileDsnDrivers As Dictionary
 Private m_dLearnedOracle As Dictionary
+Private m_dUnlinkedSources As Dictionary
 
 
 '---------------------------------------------------------------------------------------
@@ -189,6 +191,7 @@ Public Sub ClearConnState()
     Set m_dDsnDriverPaths = Nothing
     Set m_dFileDsnDrivers = Nothing
     Set m_dLearnedOracle = Nothing
+    Set m_dUnlinkedSources = Nothing
 End Sub
 
 
@@ -212,13 +215,46 @@ Public Function GetConnState(strKey As String) As Dictionary
     Else
         Set dState = New Dictionary
         dState.Add "Status", csUnknown
-        dState.Add "Completed", vbNullString
+        dState.Add "LinkConnect", vbNullString
         dState.Add "EnvKey", vbNullString
         dState.Add "Source", vbNullString
         dState.Add "NeedsSave", False
         dState.Add "SaveConnect", vbNullString
         m_dConnState.Add strKey, dState
         Set GetConnState = dState
+    End If
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : GetConnStateKey
+' Author    : Adam Waller
+' Date      : 11/20/2026
+' Purpose   : Return the key for a connection's build state. An .env reference is keyed
+'           : by its .env key, so every object that names it shares one connection.
+'           : Any other connection is keyed by its own string without the password.
+'           : Its .env key is not enough: it holds only the DATABASE= or DSN= value (or
+'           : an Access back end's file name), so connections to different servers
+'           : shared one state and later tables linked to the first one's server (#827).
+'           : UID= stays in the key, because another user is another connection.
+'---------------------------------------------------------------------------------------
+'
+Public Function GetConnStateKey(strConnect As String, strEnvKey As String) As String
+
+    Dim varPart As Variant
+
+    If Len(strEnvKey) > 0 Then
+        GetConnStateKey = strEnvKey
+    ElseIf Len(strConnect) > 0 Then
+        With New clsConcat
+            .AppendOnAdd = ";"
+            For Each varPart In Split(strConnect, ";")
+                If Not StartsWith(CStr(varPart), "PWD=", vbTextCompare) Then .Add CStr(varPart)
+            Next varPart
+            If .Length > 0 Then .Remove 1
+            GetConnStateKey = "connect:" & LCase$(.GetStr)
+        End With
     End If
 
 End Function
@@ -674,14 +710,16 @@ End Function
 ' Author    : Adam Waller
 ' Date      : 06/19/2026
 ' Purpose   : Remember a successfully authenticated connection for reuse and optional
-'           : .env save at the end of the build. Pass blnSettingsCompleted when the
-'           : driver completed settings beyond the stored string (see CacheConnection).
-'           : The first caller to schedule a save for a key decides the saved value;
-'           : later linked tables may report a Connect that Access has stripped.
+'           : .env save at the end of the build. strLinkConnect is what later objects
+'           : on this key link with; strCompletedConnect only decides what is saved to
+'           : .env. Pass blnSettingsCompleted when the driver completed settings beyond
+'           : the stored string (see CacheConnection). The first caller to schedule a
+'           : save for a key decides the saved value; later linked tables may report a
+'           : Connect that Access has stripped.
 '---------------------------------------------------------------------------------------
 '
 Public Sub RecordAuthenticatedConnection(strKey As String, strEnvKey As String, _
-    strCompletedConnect As String, strSource As String, _
+    strLinkConnect As String, strCompletedConnect As String, strSource As String, _
     Optional blnSettingsCompleted As Boolean = False)
 
     Dim dState As Dictionary
@@ -690,11 +728,13 @@ Public Sub RecordAuthenticatedConnection(strKey As String, strEnvKey As String, 
     Dim cEnv As clsDotEnv
 
     If Len(strKey) = 0 Then Exit Sub
-    If Len(strCompletedConnect) = 0 Then Exit Sub
+    If Len(strLinkConnect) = 0 Then Exit Sub
 
     Set dState = GetConnState(strKey)
     dState("Status") = csOK
-    dState("Completed") = strCompletedConnect
+    dState("LinkConnect") = strLinkConnect
+
+    If Len(strCompletedConnect) = 0 Then Exit Sub
 
     If Len(strEnvKey) = 0 Then Exit Sub
     If Options.UseEnvForConnections = uecNever Then Exit Sub
@@ -720,6 +760,28 @@ Public Sub RecordAuthenticatedConnection(strKey As String, strEnvKey As String, 
     dState("SaveConnect") = strSaveConnect
 
 End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : GetLinkConnect
+' Author    : Adam Waller
+' Date      : 11/20/2026
+' Purpose   : Return the string to link objects with after CacheConnection succeeds.
+'           : Drivers return their full completed string (the DSN's current settings,
+'           : APP=, their own key order) whether or not a dialog was shown, so linking
+'           : with it rewrites every linked table. Link with the source string, and
+'           : leave the completed string to the .env save decision. Only the bare
+'           : "ODBC;" used for a missing .env key has nothing to link with, so the
+'           : string the user completed in the driver dialog is used instead.
+'---------------------------------------------------------------------------------------
+'
+Public Function GetLinkConnect(strConnect As String, strCompletedConnect As String) As String
+    If Len(strConnect) = 0 Or StrComp(strConnect, "ODBC;", vbTextCompare) = 0 Then
+        GetLinkConnect = strCompletedConnect
+    Else
+        GetLinkConnect = strConnect
+    End If
+End Function
 
 
 '---------------------------------------------------------------------------------------
@@ -800,6 +862,8 @@ End Sub
 '           : property returns the string the driver completed (including any dialog
 '           : choices such as TrustServerCertificate). blnSettingsCompleted reports
 '           : whether that string differs from strConnect beyond driver-added keys.
+'           : strCompletedConnect is for the .env save decision only; callers link
+'           : with GetLinkConnect.
 '---------------------------------------------------------------------------------------
 '
 Public Function CacheConnection(strConnect As String, _
@@ -1107,10 +1171,12 @@ End Sub
 ' Procedure : TestBackEndConnection
 ' Author    : Adam Waller
 ' Date      : 03/11/2026
-' Purpose   : Perform a lightweight server-level connection test for non-Access
-'           : connections (ODBC, etc.) via GetConnectivityProbeSql.
-'           : Returns True if the server responds. Used to distinguish "server down"
-'           : from "single table missing" when a linked table fails TableExists.
+' Purpose   : Test whether the back end of a linked table is reachable. Used to
+'           : distinguish "server down" from "single table missing" when a linked
+'           : table fails TableExists. ODBC connections get a lightweight query via
+'           : GetConnectivityProbeSql; file-based links (Text, Excel, dBASE) check that
+'           : the file or folder exists. A connection that cannot be tested this way,
+'           : such as a SharePoint list, is reported as reachable.
 '---------------------------------------------------------------------------------------
 '
 Public Function TestBackEndConnection(strConnect As String) As Boolean
@@ -1144,7 +1210,12 @@ Public Function TestBackEndConnection(strConnect As String) As Boolean
         Exit Function
     End If
 
-    ' For ODBC and other connection types, attempt a lightweight query
+    ' A pass-through probe raises error 3305 on anything but an ODBC connection
+    If Not StartsWith(strConnect, "ODBC;", vbTextCompare) Then
+        TestBackEndConnection = FileBackEndExists(strConnect)
+        Exit Function
+    End If
+
     Set qdf = CurrentDb.CreateQueryDef("")
     RunConnectivityProbe qdf, strConnect, lngErr, strErrDesc
     TestBackEndConnection = (lngErr = 0)
@@ -1152,6 +1223,30 @@ Public Function TestBackEndConnection(strConnect As String) As Boolean
     If Not qdf Is Nothing Then
         qdf.Close
         Set qdf = Nothing
+    End If
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : FileBackEndExists
+' Author    : Adam Waller
+' Date      : 11/20/2026
+' Purpose   : Returns True if the DATABASE= path of a file-based link exists. A Text or
+'           : dBASE link names a folder, an Excel link names a file. A connection with
+'           : no local path (such as a SharePoint URL) cannot be checked here, so it
+'           : returns True and the table itself is reported as unavailable.
+'---------------------------------------------------------------------------------------
+'
+Private Function FileBackEndExists(strConnect As String) As Boolean
+
+    Dim strPath As String
+
+    strPath = GetConnectPath(strConnect)
+    If Len(strPath) = 0 Or InStr(1, strPath, "://") > 0 Then
+        FileBackEndExists = True
+    Else
+        FileBackEndExists = FSO.FolderExists(strPath) Or FSO.FileExists(strPath)
     End If
 
 End Function
@@ -1169,11 +1264,11 @@ Private Sub RunConnectivityProbe(qdf As DAO.QueryDef, strConnect As String, _
     ByRef lngErr As Long, ByRef strErrDesc As String)
 
     qdf.SQL = GetConnectivityProbeSql(strConnect)
-    qdf.Connect = strConnect
 
     LogUnhandledErrors
     On Error Resume Next
-    qdf.OpenRecordset
+    qdf.Connect = strConnect
+    If Err.Number = 0 Then qdf.OpenRecordset
     lngErr = Err.Number
     If lngErr Then
         strErrDesc = GetConnectErrorDetail()
@@ -1568,6 +1663,7 @@ Public Sub SaveConnectionToEnv(strKey As String, strConnect As String, strSource
     Dim strFile As String
     Dim strCommentKey As String
     Dim blnNewFile As Boolean
+    Dim strFirstSource As String
 
     ' Track this key as written during the current export
     If m_dEnvKeysWritten Is Nothing Then Set m_dEnvKeysWritten = New Dictionary
@@ -1578,6 +1674,16 @@ Public Sub SaveConnectionToEnv(strKey As String, strConnect As String, strSource
     ' For named connections (Tier 2), don't overwrite the user's .env value.
     ' The key is tracked above for unused-entry detection.
     If IsDefinedConnectionName(strKey) Then Exit Sub
+
+    strFirstSource = GetEnvKeyClash(strKey, strConnect, strSourceObject)
+    If Len(strFirstSource) Then
+        Log.Error eelWarning, T("{0} and {1} have different connection strings that share " & _
+            "the .env key {2}. The .env file keeps only one of them, so a build links both " & _
+            "to the same connection. To keep them apart, give each its own key under " & _
+            "EnvConnectionNames in vcs-options.json.", _
+            var0:=strFirstSource, var1:=strSourceObject, var2:=strKey), _
+            ModuleName & ".SaveConnectionToEnv"
+    End If
 
     strFile = GetEnvFilePath
     Set cEnv = GetEnvCache(True)
@@ -1608,6 +1714,42 @@ Public Sub SaveConnectionToEnv(strKey As String, strConnect As String, strSource
     Set m_cEnvResolved = Nothing
 
 End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : GetEnvKeyClash
+' Author    : Adam Waller
+' Date      : 11/20/2026
+' Purpose   : Record the first connection saved to an auto-generated .env key during
+'           : the current export. When a later save brings a different connection to
+'           : the same key, return the object that saved the first one, once per key.
+'           : Relative paths are expanded and driver-added settings are ignored, so a
+'           : table's raw and sanitized connection strings are not a clash.
+'---------------------------------------------------------------------------------------
+'
+Public Function GetEnvKeyClash(strKey As String, strConnect As String, strSourceObject As String) As String
+
+    Dim varFirst As Variant
+
+    If m_dEnvKeyConnect Is Nothing Then
+        Set m_dEnvKeyConnect = New Dictionary
+        m_dEnvKeyConnect.CompareMode = TextCompare
+    End If
+
+    ' Each entry holds the first connection, its object, and whether it was reported
+    If Not m_dEnvKeyConnect.Exists(strKey) Then
+        m_dEnvKeyConnect.Add strKey, Array(strConnect, strSourceObject, False)
+        Exit Function
+    End If
+
+    varFirst = m_dEnvKeyConnect(strKey)
+    If varFirst(2) Then Exit Function
+    If ConnectionSettingsMatch(GetFullConnect(CStr(varFirst(0))), GetFullConnect(strConnect)) Then Exit Function
+
+    m_dEnvKeyConnect(strKey) = Array(varFirst(0), varFirst(1), True)
+    GetEnvKeyClash = varFirst(1)
+
+End Function
 
 
 '---------------------------------------------------------------------------------------
@@ -2005,7 +2147,7 @@ End Function
 '---------------------------------------------------------------------------------------
 '
 Public Function GetEnvFilePath() As String
-    GetEnvFilePath = Options.GetExportFolder & ".env"
+    GetEnvFilePath = Options.GetConfiguredExportFolder & ".env"
 End Function
 
 
@@ -2056,7 +2198,7 @@ Private Function BuildResolvedEnv() As clsDotEnv
     Dim strAppEnv As String
     Dim cEnv As clsDotEnv
 
-    strDir = Options.GetExportFolder
+    strDir = Options.GetConfiguredExportFolder
     Set cEnv = New clsDotEnv
     cEnv.LoadFromFileIfExists strDir & ".env"
     cEnv.LoadFromFileIfExists strDir & ".env.local", blnMerge:=True
@@ -2087,6 +2229,7 @@ Public Sub ClearEnvCache()
     Set m_cEnvCache = Nothing
     Set m_cEnvResolved = Nothing
     Set m_dEnvKeysWritten = Nothing
+    Set m_dEnvKeyConnect = Nothing
     Set m_dMissingEnvKeys = Nothing
     Set m_dStrippedConnWarn = Nothing
 End Sub
@@ -2140,5 +2283,263 @@ Public Sub LogUnusedEnvEntries()
             End If
         End If
     Next varKey
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : GetDataSourceKind
+' Author    : Adam Waller
+' Date      : 11/27/2026
+' Purpose   : Classify a linked data source by where it lives, so whoever builds a second
+'           : copy of the project (such as a git worktree) can tell what that copy
+'           : shares. strSource is a connection string or a library file path.
+'           :   server  - ODBC, or a connection with no local path (SharePoint)
+'           :   missing - a file or folder that does not exist
+'           :   project - under strProjectFolder, so every copy needs its own
+'           :   network - a UNC path or mapped network drive, shared by every copy
+'           :   outside - a local file outside strProjectFolder, shared by every copy
+'---------------------------------------------------------------------------------------
+'
+Public Function GetDataSourceKind(strSource As String, strProjectFolder As String) As String
+
+    Dim strPath As String
+    Dim strFolder As String
+
+    If StartsWith(strSource, "ODBC;", vbTextCompare) Then
+        GetDataSourceKind = "server"
+        Exit Function
+    End If
+
+    If InStr(1, strSource, "DATABASE=", vbTextCompare) > 0 Then
+        strPath = GetConnectPath(strSource)
+    Else
+        strPath = strSource
+    End If
+    strFolder = StripSlash(strProjectFolder) & PathSep
+
+    Select Case True
+        Case Len(strPath) = 0, InStr(1, strPath, "://") > 0
+            GetDataSourceKind = "server"
+        Case Not (FSO.FileExists(strPath) Or FSO.FolderExists(strPath))
+            GetDataSourceKind = "missing"
+        Case StartsWith(strPath & PathSep, strFolder, vbTextCompare), _
+            StartsWith(GetUncPath(strPath) & PathSep, GetUncPath(strFolder), vbTextCompare)
+            GetDataSourceKind = "project"
+        Case Left$(strPath, 2) = PathSep & PathSep, _
+            StrComp(GetUncPath(strPath), strPath, vbTextCompare) <> 0
+            GetDataSourceKind = "network"
+        Case Else
+            GetDataSourceKind = "outside"
+    End Select
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : GetDataSourceLabel
+' Author    : Adam Waller
+' Date      : 11/27/2026
+' Purpose   : How a data source is named in the build log and the headless result:
+'           : the file path for a file-based link or library, the back-end key for
+'           : ODBC, and otherwise the connection string. Never carries credentials.
+'---------------------------------------------------------------------------------------
+'
+Public Function GetDataSourceLabel(strSource As String) As String
+    Select Case True
+        Case StartsWith(strSource, "ODBC;", vbTextCompare)
+            GetDataSourceLabel = GetBackEndKey(strSource)
+        Case Len(GetConnectPath(strSource)) > 0
+            GetDataSourceLabel = GetConnectPath(strSource)
+        Case InStr(1, strSource, ";") > 0
+            GetDataSourceLabel = StripConnectionCredentials(strSource)
+        Case Else
+            GetDataSourceLabel = strSource
+    End Select
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : RecordUnlinkedSource
+' Author    : Adam Waller
+' Date      : 11/27/2026
+' Purpose   : Remember a linked table or library reference that a build could not
+'           : create. It never reaches the database, so GetLinkedDataSources would
+'           : otherwise not know it exists. strType is "table" or "library". A table
+'           : whose .env key has no value passes an empty strSource and its key.
+'---------------------------------------------------------------------------------------
+'
+Public Sub RecordUnlinkedSource(strType As String, ByVal strSource As String, _
+    Optional strEnvKey As String)
+
+    Dim strKey As String
+    Dim dSource As Dictionary
+
+    If StrComp(strSource, "ODBC;", vbTextCompare) = 0 Then strSource = vbNullString
+    If Len(strSource) = 0 Then
+        If Len(strEnvKey) = 0 Then Exit Sub
+        strKey = "env:" & strEnvKey
+    Else
+        strKey = strType & ":" & strSource
+    End If
+
+    If m_dUnlinkedSources Is Nothing Then
+        Set m_dUnlinkedSources = New Dictionary
+        m_dUnlinkedSources.CompareMode = TextCompare
+    End If
+
+    If m_dUnlinkedSources.Exists(strKey) Then
+        Set dSource = m_dUnlinkedSources(strKey)
+        dSource("count") = dSource("count") + 1
+    Else
+        Set dSource = New Dictionary
+        dSource.Add "type", strType
+        dSource.Add "connect", strSource
+        dSource.Add "label", IIf(Len(strSource) = 0, strKey, vbNullString)
+        dSource.Add "count", 1
+        m_dUnlinkedSources.Add strKey, dSource
+    End If
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : GetLinkedDataSources
+' Author    : Adam Waller
+' Date      : 11/27/2026
+' Purpose   : List each distinct linked data source of the current database once: the
+'           : back ends of its linked tables, its references to other Access databases,
+'           : and anything the current build tried to link and could not. Each item has
+'           : type, kind (see GetDataSourceKind), source, linked, and notLinked.
+'---------------------------------------------------------------------------------------
+'
+Public Function GetLinkedDataSources() As Collection
+
+    Dim dSources As Dictionary
+    Dim dUnlinked As Dictionary
+    Dim dbs As DAO.Database
+    Dim tdf As DAO.TableDef
+    Dim ref As VBIDE.Reference
+    Dim strFolder As String
+    Dim strPath As String
+    Dim blnBroken As Boolean
+    Dim varKey As Variant
+
+    LogUnhandledErrors
+    On Error Resume Next
+
+    Set GetLinkedDataSources = New Collection
+    Set dSources = New Dictionary
+    dSources.CompareMode = TextCompare
+    strFolder = CurrentProject.Path
+
+    Set dbs = CurrentDb
+    For Each tdf In dbs.TableDefs
+        If Len(tdf.Connect) > 0 Then AddDataSource dSources, "table", tdf.Connect, strFolder, 1, 0
+    Next tdf
+
+    For Each ref In CurrentVBProject.References
+        If ref.Type = vbext_rk_Project Then
+            blnBroken = ref.IsBroken
+            strPath = ref.FullPath
+            If Err.Number <> 0 Then
+                Err.Clear
+                strPath = ref.Name
+            End If
+            AddDataSource dSources, "library", strPath, strFolder, IIf(blnBroken, 0, 1), IIf(blnBroken, 1, 0)
+        End If
+    Next ref
+
+    If Not m_dUnlinkedSources Is Nothing Then
+        For Each varKey In m_dUnlinkedSources.Keys
+            Set dUnlinked = m_dUnlinkedSources(varKey)
+            AddDataSource dSources, dUnlinked("type"), dUnlinked("connect"), strFolder, _
+                0, dUnlinked("count"), dUnlinked("label")
+        Next varKey
+    End If
+
+    CatchAny eelWarning, T("Could not list every linked data source"), ModuleName & ".GetLinkedDataSources"
+
+    For Each varKey In dSources.Keys
+        GetLinkedDataSources.Add dSources(varKey)
+    Next varKey
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : AddDataSource
+' Author    : Adam Waller
+' Date      : 11/27/2026
+' Purpose   : Add a data source to the list built by GetLinkedDataSources, or add its
+'           : counts to the entry already there for the same back end.
+'---------------------------------------------------------------------------------------
+'
+Private Sub AddDataSource(dSources As Dictionary, ByVal strType As String, ByVal strSource As String, _
+    ByVal strFolder As String, ByVal lngLinked As Long, ByVal lngNotLinked As Long, _
+    Optional ByVal strLabel As String)
+
+    Dim strKey As String
+    Dim dSource As Dictionary
+
+    If Len(strSource) = 0 Then
+        strKey = strType & ":" & strLabel
+    ElseIf strType = "library" Then
+        strKey = strType & ":" & strSource
+    Else
+        strKey = strType & ":" & GetBackEndKey(strSource)
+    End If
+
+    If dSources.Exists(strKey) Then
+        Set dSource = dSources(strKey)
+        dSource("linked") = dSource("linked") + lngLinked
+        dSource("notLinked") = dSource("notLinked") + lngNotLinked
+    Else
+        Set dSource = New Dictionary
+        dSource.Add "type", strType
+        If Len(strSource) = 0 Then
+            dSource.Add "kind", "missing"
+            dSource.Add "source", strLabel
+        Else
+            dSource.Add "kind", GetDataSourceKind(strSource, strFolder)
+            dSource.Add "source", GetDataSourceLabel(strSource)
+        End If
+        dSource.Add "linked", lngLinked
+        dSource.Add "notLinked", lngNotLinked
+        dSources.Add strKey, dSource
+    End If
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : LogLinkedDataSources
+' Author    : Adam Waller
+' Date      : 11/27/2026
+' Purpose   : Write the list from GetLinkedDataSources to the log file, one line each.
+'---------------------------------------------------------------------------------------
+'
+Public Sub LogLinkedDataSources(colSources As Collection)
+
+    Dim dSource As Dictionary
+    Dim varSource As Variant
+    Dim strDetail As String
+
+    If colSources Is Nothing Then Exit Sub
+    If colSources.Count = 0 Then Exit Sub
+
+    Log.Add T("Linked data sources:"), False
+    For Each varSource In colSources
+        Set dSource = varSource
+        If dSource("type") = "library" Then
+            strDetail = T("library reference")
+        ElseIf dSource("notLinked") > 0 Then
+            strDetail = T("{0} linked table(s), {1} not linked", _
+                var0:=dSource("linked"), var1:=dSource("notLinked"))
+        Else
+            strDetail = T("{0} linked table(s)", var0:=dSource("linked"))
+        End If
+        Log.Add "  [" & dSource("kind") & "] " & dSource("source") & " - " & strDetail, False
+    Next varSource
 
 End Sub

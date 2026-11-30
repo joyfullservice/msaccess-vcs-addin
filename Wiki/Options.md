@@ -9,7 +9,7 @@ The screenshot below shows the **General** section as a representative example o
 
 |Setting <img width = 175> |**Default** <p> *(Setting)*|Description
 |-|:-:|:-
-|**Export Folder** |**Default: [Blank]**|Blank uses `\[database].src` beside the database. Relative paths start with `\`. Absolute paths and `%dbName%` placeholders are supported. See [issue #139](https://github.com/joyfullservice/msaccess-vcs-addin/issues/139).
+|**Export Folder** |**Default: [Blank]**|Blank uses `\[database].src` beside the database. Relative paths start with `\`. Absolute paths and `%dbName%` placeholders are supported. An absolute path names the same folder for every copy of the project, so in a git clone or worktree use blank or a folder below the database, such as `\src\` (not `\..\src\`, which a build cannot trace back to the database). See [issue #139](https://github.com/joyfullservice/msaccess-vcs-addin/issues/139).
 |**Developer Settings**||_Note:_ Items below are local-only (registry), not saved in `vcs-options.json`.
 |File Diff Tool|**Default: WinMerge**|Select the diff tool used by git.
 ||_WinMerge_
@@ -43,6 +43,7 @@ Note: export options control what is written to source files. Import applies wha
 || *Standard*| Remove most exported noise (GUIDs, the like). Removes object GUIDs, name maps, and other data that changes from build to build. (These values are recreated automatically when importing source files.) From a development perspective, these are more like binary artifacts that just add noise to the version control commits, reducing clarity on actual code changes.
 ||*Extended*|Remove as much as possible. This may lead to unexpected changes upon rebuilding. Features that are still in testing or confirmed to be temperamental may be introduced here prior to being implemented. **_User beware!_**<p>
 |**Sanitize Colors**|**Default: Minimal**|Removes color exports on forms where themes are used, or other situations where the color can be correctly set upon rebuild. These colors export differently in different machines, or different settings and are largely noise. <P> ***NOTE:* The most aggressive options may lead to unexpected color changes on forms!**
+|**Snap Form Layout Geometry**|**Default: On**|Snaps the size and position of controls in form layouts (Tabular or Stacked) to a 60-twip grid, so a form exports identically at any display scaling from 100% to 200%. Requires export format 5.1.0 and Sanitize Level Standard or above. Turn off only if every developer on the project uses the same display scaling and you need exact control sizes, such as 16x16 icons that blur when resized. Changing it re-exports all forms. See [Form Layout Geometry](Form-Layout-Geometry).
 |**Save Printer Settings**|**Default: On**|Saves a copy of the print configuration for reports and forms. This is especially useful when you are using specific printer settings. The output is stored in human-readable json. By default, page orientation and paper size are saved with each report, but additional options are also available in the advanced printer options sub-dialog.
 |**Decode conditional formatting to JSON**|**Default: On**|Conditional formatting rules are always preserved; this option only controls *how* they are stored. When **on**, the rules are decoded from the opaque binary `ConditionalFormat`/`ConditionalFormat14` hex blocks into human-readable rules in the companion `.json` file (keyed by control name), producing cleaner, more meaningful diffs when formatting changes. When **off**, the original binary blocks are left inline in the form/report source file. Either way the blocks are rebuilt automatically on import. <p> **_Note:_** Decoding is gated behind the version 5.0 export format; existing projects keep their current format until you bump the export format version.
 |**Save Query SQL**|**Default: On**|In addition to the Access object, this option exports a copy of just the SQL code from queries. I find this much more readable than the source of the Access Object when reviewing what I actually changed on the SQL side. (The Access object includes other information relating to the layout of the query designer.)
@@ -175,7 +176,7 @@ Agent automation permissions (all **Off** by default). Full security discussion:
 | **Export JUnit XML test results (for CI)** | On | Write `test-results/test-results.xml` after each run. |
 | **Export HTML test results report** | On | Write a self-contained `test-results/test-results.html` dashboard after each run. |
 | **Preserve RubberDuck ID** | Off | Keep Rubberduck annotation IDs in exports. |
-| **Save Linked Table Definitions** | Off | Extra linked-table metadata export. |
+| **Save Table SQL for Linked Tables** | Off | Also writes the table SQL file for linked tables. Needs **Save Table SQL**. A linked table's `.json` definition is saved either way. |
 | **Save All Document Properties** | Off | Export extended document container metadata. |
 
 ## Translation
