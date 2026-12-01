@@ -82,6 +82,7 @@ Begin Form
                     Width =24000
                     Height =13500
                     Name ="webTestRunner"
+                    OnMouseMove ="[Event Procedure]"
                     HorizontalAnchor =2
                     VerticalAnchor =2
 

@@ -260,6 +260,7 @@ Public Sub ExportSource(blnFullExport As Boolean, Optional intFilter As eContain
         Dim blnFullForCategory As Boolean
         blnFullForCategory = blnFullExport Or dStaleCategories.Exists(cCategory.Category)
         Set dObjects = cCategory.GetAllFromDB(Not blnFullForCategory)
+        If Not blnFullForCategory Then AddObjectsMissingSource cCategory, dObjects
         If dObjects.Count = 0 Then
             Log.Add IIf(blnFullForCategory, _
                 T("No {0} found in this database.", var0:=T(LCase(cCategory.Category))), _
@@ -579,6 +580,7 @@ Public Sub ExportScoped(colContainers As Collection, blnFullExport As Boolean)
         dCategory.Add "Class", cCategory
         blnFullForCategory = blnFullExport Or dStaleCategories.Exists(cCategory.Category)
         Set dObjects = cCategory.GetAllFromDB(Not blnFullForCategory)
+        If Not blnFullForCategory Then AddObjectsMissingSource cCategory, dObjects
         If dObjects.Count = 0 Then
             Log.Add IIf(blnFullForCategory, _
                 T("No {0} found in this database.", var0:=T(LCase(cCategory.Category))), _

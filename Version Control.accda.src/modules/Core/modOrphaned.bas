@@ -89,6 +89,78 @@ End Sub
 
 
 '---------------------------------------------------------------------------------------
+' Procedure : AddObjectsMissingSource
+' Author    : Adam Waller
+' Date      : 11/30/2026
+' Purpose   : Adds to dModified (the modified-only list from GetAllFromDB) every
+'           : database object of this type whose source file is not on disk, so a
+'           : Fast Save export writes it whatever the index says. The index can match
+'           : an object whose files were removed, such as one deleted and re-added
+'           : unchanged. Uses the component's cached file list, so the check costs
+'           : one folder scan per type rather than one file lookup per object.
+'---------------------------------------------------------------------------------------
+'
+Public Sub AddObjectsMissingSource(cType As IDbComponent, dModified As Dictionary)
+
+    Dim dItems As Dictionary
+    Dim dOnDisk As Dictionary
+    Dim cItem As IDbComponent
+    Dim varKey As Variant
+
+    Set dItems = cType.GetAllFromDB(False)
+    If dItems.Count = 0 Then Exit Sub
+    Perf.OperationStart "Check Missing Source"
+
+    If cType.SingleFile Then
+        ' Every item shares one file, and the export loop writes it once for all.
+        If Not FSO.FileExists(cType.SourceFile) Then
+            Log.Add T("  Source file missing: {0}", var0:=cType.SourceFile), Options.ShowDebug
+            For Each varKey In dItems.Keys
+                If Not dModified.Exists(varKey) Then dModified.Add varKey, dItems(varKey)
+            Next varKey
+        End If
+    Else
+        ' Case-insensitive, to match how Windows resolves the paths.
+        Set dOnDisk = New Dictionary
+        dOnDisk.CompareMode = TextCompare
+        For Each varKey In cType.GetFileList.Keys
+            dOnDisk(varKey) = vbNullString
+        Next varKey
+        For Each varKey In dItems.Keys
+            If Not dModified.Exists(varKey) Then
+                Set cItem = dItems(varKey)
+                If Not SourceOnDisk(cItem.SourceFile, dOnDisk) Then
+                    Log.Add T("  Source file missing: {0}", var0:=cItem.SourceFile), Options.ShowDebug
+                    dModified.Add varKey, cItem
+                End If
+            End If
+        Next varKey
+    End If
+
+    Perf.OperationEnd
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : SourceOnDisk
+' Author    : Adam Waller
+' Date      : 11/30/2026
+' Purpose   : True when strFile, or a folder at its path without the extension, is in
+'           : the component's file list. Extracted themes replace their file with that
+'           : folder, and their file list holds the folders.
+'---------------------------------------------------------------------------------------
+'
+Public Function SourceOnDisk(strFile As String, dOnDisk As Dictionary) As Boolean
+    If dOnDisk.Exists(strFile) Then
+        SourceOnDisk = True
+    Else
+        SourceOnDisk = dOnDisk.Exists(FSO.BuildPath(FSO.GetParentFolderName(strFile), FSO.GetBaseName(strFile)))
+    End If
+End Function
+
+
+'---------------------------------------------------------------------------------------
 ' Procedure : ScanFolderForOrphans
 ' Author    : Adam Waller
 ' Date      : 3/10/2026

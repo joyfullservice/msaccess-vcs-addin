@@ -55,12 +55,19 @@ running, no matching keys, or `Operation.Begin` failed.
 
 ## Form lifecycle
 
-The form opens as a **pop-up** window (`PopUp=1`). Closing via the X button or
-Escape **hides** it: the timer is disabled and WebView2 stays warm. Re-opening
-**reuses** the hidden instance without reloading the page when it is healthy (see
-`open.reuse.warm` in the diagnostic log); a forced reload replays completed
-results. Programmatic `CloseWebTestRunner` sets `AllowClose` and issues
-`DoCmd.Close` for a real unload.
+The form opens as a **pop-up** window (`PopUp=1`). Escape or the toolbar's
+**Hide** button (bridge call `HideRunner`) **hides** it: the timer is disabled and
+WebView2 stays warm. Re-opening **reuses** the hidden instance without reloading
+the page when it is healthy (see `open.reuse.warm` in the diagnostic log); a forced
+reload replays completed results. The X button unloads the form, and so does every
+other close: `Form_Unload` never cancels, because a database close or Access quit
+unloads the form the same way (Access activates it first), and a cancelled unload
+cancels the quit.
+
+While the form is visible, its timer polls only when the runner is the foreground
+window. It stops a few seconds after another window comes to the front, and a mouse
+move over the page or a key press restarts it, because any timer tick disturbs
+typing in the VBE (#835).
 
 ## Tree refresh and hydration
 
