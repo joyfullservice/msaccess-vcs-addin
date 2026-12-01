@@ -35,13 +35,13 @@ Public Sub TestMergeIgnoresTimestampOnlyWhenAllFilesHashMatches()
 
     Set cForm = GetTestFormComponent
     If cForm Is Nothing Then
-        TestAssert True, "SKIP: frmVCSMain not available"
+        TestSkip "frmVCSMain not available"
         Exit Sub
     End If
 
     strFile = ResolveSourceFilePath(cForm, "frmVCSMain")
     If Len(strFile) = 0 Then
-        TestAssert True, "SKIP: frmVCSMain.form fixture missing"
+        TestSkip "frmVCSMain.form fixture missing"
         Exit Sub
     End If
 
@@ -78,13 +78,13 @@ Public Sub TestMergeSkipsContentHashWhenPropertyHashMatches()
 
     Set cForm = GetTestFormComponent
     If cForm Is Nothing Then
-        TestAssert True, "SKIP: frmVCSMain not available"
+        TestSkip "frmVCSMain not available"
         Exit Sub
     End If
 
     strFile = ResolveSourceFilePath(cForm, "frmVCSMain")
     If Len(strFile) = 0 Then
-        TestAssert True, "SKIP: frmVCSMain.form fixture missing"
+        TestSkip "frmVCSMain.form fixture missing"
         Exit Sub
     End If
 
@@ -156,14 +156,14 @@ Public Sub TestMergeSkipsTableDataAfterExport()
     On Error GoTo ErrHandler
 
     If cTable.Parent.DbObject Is Nothing Then
-        TestAssert True, "SKIP: could not bind test table"
+        TestSkip "could not bind test table"
         GoTo CleanUp
     End If
 
     cTable.Parent.Export
     strFile = Options.GetExportFolder & "tables\" & strTable & ".txt"
     If Not FSO.FileExists(strFile) Then
-        TestAssert True, "SKIP: table data export file missing"
+        TestSkip "table data export file missing"
         GoTo CleanUp
     End If
 
@@ -212,13 +212,13 @@ Public Sub TestMergeUsesSharedScanMetadata()
 
     Set cForm = GetTestFormComponent
     If cForm Is Nothing Then
-        TestAssert True, "SKIP: frmVCSMain not available"
+        TestSkip "frmVCSMain not available"
         Exit Sub
     End If
 
     strFile = ResolveSourceFilePath(cForm, "frmVCSMain")
     If Len(strFile) = 0 Then
-        TestAssert True, "SKIP: frmVCSMain.form fixture missing"
+        TestSkip "frmVCSMain.form fixture missing"
         Exit Sub
     End If
 
@@ -250,13 +250,13 @@ Public Sub TestGetSourceFilesContentHashIncludesJson()
 
     Set cForm = GetTestFormComponent
     If cForm Is Nothing Then
-        TestAssert True, "SKIP: frmVCSMain not available"
+        TestSkip "frmVCSMain not available"
         Exit Sub
     End If
 
     strFile = ResolveSourceFilePath(cForm, "frmVCSMain")
     If Len(strFile) = 0 Then
-        TestAssert True, "SKIP: frmVCSMain.form fixture missing"
+        TestSkip "frmVCSMain.form fixture missing"
         Exit Sub
     End If
 
@@ -292,19 +292,19 @@ Public Sub TestMergeDetectsClsOnlyChangeWithLegacyIndexEntry()
 
     Set cForm = GetTestFormComponent
     If cForm Is Nothing Then
-        TestAssert True, "SKIP: frmVCSMain not available"
+        TestSkip "frmVCSMain not available"
         Exit Sub
     End If
 
     strFile = ResolveSourceFilePath(cForm, "frmVCSMain")
     If Len(strFile) = 0 Then
-        TestAssert True, "SKIP: frmVCSMain.form fixture missing"
+        TestSkip "frmVCSMain.form fixture missing"
         Exit Sub
     End If
 
     strCls = SwapExtension(strFile, "cls")
     If Not FSO.FileExists(strCls) Then
-        TestAssert True, "SKIP: frmVCSMain.cls fixture missing"
+        TestSkip "frmVCSMain.cls fixture missing"
         Exit Sub
     End If
 
@@ -343,19 +343,19 @@ Public Sub TestMergeDoesNotMarkLegacyEntrySyncedAfterMissedEdit()
 
     Set cForm = GetTestFormComponent
     If cForm Is Nothing Then
-        TestAssert True, "SKIP: frmVCSMain not available"
+        TestSkip "frmVCSMain not available"
         Exit Sub
     End If
 
     strFile = ResolveSourceFilePath(cForm, "frmVCSMain")
     If Len(strFile) = 0 Then
-        TestAssert True, "SKIP: frmVCSMain.form fixture missing"
+        TestSkip "frmVCSMain.form fixture missing"
         Exit Sub
     End If
 
     strCls = SwapExtension(strFile, "cls")
     If Not FSO.FileExists(strCls) Then
-        TestAssert True, "SKIP: frmVCSMain.cls fixture missing"
+        TestSkip "frmVCSMain.cls fixture missing"
         Exit Sub
     End If
 
@@ -396,13 +396,13 @@ Public Sub TestMergeBackfillsAllFilesHashForLegacyEntry()
 
     Set cForm = GetTestFormComponent
     If cForm Is Nothing Then
-        TestAssert True, "SKIP: frmVCSMain not available"
+        TestSkip "frmVCSMain not available"
         Exit Sub
     End If
 
     strFile = ResolveSourceFilePath(cForm, "frmVCSMain")
     If Len(strFile) = 0 Then
-        TestAssert True, "SKIP: frmVCSMain.form fixture missing"
+        TestSkip "frmVCSMain.form fixture missing"
         Exit Sub
     End If
 
@@ -442,20 +442,20 @@ Public Sub TestMergeLegacySingleFileUsesPrimaryHash()
 
     Set cModule = GetTestModuleComponent
     If cModule Is Nothing Then
-        TestAssert True, "SKIP: modTestIndex not available"
+        TestSkip "modTestIndex not available"
         Exit Sub
     End If
 
     strFile = ResolveSourceFilePath(cModule, "modTestIndex")
     If Len(strFile) = 0 Then
-        TestAssert True, "SKIP: modTestIndex.bas fixture missing"
+        TestSkip "modTestIndex.bas fixture missing"
         Exit Sub
     End If
 
     ' Guard: a companion .json would make this multi-file
     strJson = SwapExtension(strFile, "json")
     If FSO.FileExists(strJson) Then
-        TestAssert True, "SKIP: modTestIndex has a companion .json"
+        TestSkip "modTestIndex has a companion .json"
         Exit Sub
     End If
 
@@ -494,13 +494,13 @@ Public Sub TestAltExportPromotionRecordsSourceFileState()
 
     Set cForm = GetTestFormComponent
     If cForm Is Nothing Then
-        TestAssert True, "SKIP: frmVCSMain not available"
+        TestSkip "frmVCSMain not available"
         Exit Sub
     End If
 
     strFile = ResolveSourceFilePath(cForm, "frmVCSMain")
     If Len(strFile) = 0 Then
-        TestAssert True, "SKIP: frmVCSMain.form fixture missing"
+        TestSkip "frmVCSMain.form fixture missing"
         Exit Sub
     End If
 
@@ -546,7 +546,7 @@ Public Sub TestMergeReportsObjectMissingFromDatabase()
 
     Set cModule = GetTestModuleComponent
     If cModule Is Nothing Then
-        TestAssert True, "SKIP: modTestIndex not available"
+        TestSkip "modTestIndex not available"
         Exit Sub
     End If
 
@@ -591,13 +591,13 @@ Public Sub TestMergeIgnoresFolderDriftForExistingObject()
 
     Set cModule = GetTestModuleComponent
     If cModule Is Nothing Then
-        TestAssert True, "SKIP: modTestIndex not available"
+        TestSkip "modTestIndex not available"
         Exit Sub
     End If
 
     strOriginal = ResolveSourceFilePath(cModule, "modTestIndex")
     If Len(strOriginal) = 0 Then
-        TestAssert True, "SKIP: modTestIndex.bas fixture missing"
+        TestSkip "modTestIndex.bas fixture missing"
         Exit Sub
     End If
 
@@ -645,13 +645,13 @@ Public Sub TestMergeKeepsObjectWithFolderDriftedSource()
 
     Set cModule = GetTestModuleComponent
     If cModule Is Nothing Then
-        TestAssert True, "SKIP: modTestIndex not available"
+        TestSkip "modTestIndex not available"
         Exit Sub
     End If
 
     strExpected = cModule.SourceFile
     If Not FSO.FileExists(strExpected) Then
-        TestAssert True, "SKIP: modTestIndex.bas fixture missing"
+        TestSkip "modTestIndex.bas fixture missing"
         Exit Sub
     End If
 
@@ -694,13 +694,13 @@ Public Sub TestMergeKeepsObjectWithRecasedSource()
 
     Set cModule = GetTestModuleComponent
     If cModule Is Nothing Then
-        TestAssert True, "SKIP: modTestIndex not available"
+        TestSkip "modTestIndex not available"
         Exit Sub
     End If
 
     strExpected = cModule.SourceFile
     If Not FSO.FileExists(strExpected) Then
-        TestAssert True, "SKIP: modTestIndex.bas fixture missing"
+        TestSkip "modTestIndex.bas fixture missing"
         Exit Sub
     End If
 
@@ -742,13 +742,13 @@ Public Sub TestMergeReportsOrphanWithoutSourceFile()
 
     Set cModule = GetTestModuleComponent
     If cModule Is Nothing Then
-        TestAssert True, "SKIP: modTestIndex not available"
+        TestSkip "modTestIndex not available"
         Exit Sub
     End If
 
     strExpected = cModule.SourceFile
     If Not FSO.FileExists(strExpected) Then
-        TestAssert True, "SKIP: modTestIndex.bas fixture missing"
+        TestSkip "modTestIndex.bas fixture missing"
         Exit Sub
     End If
 
@@ -792,7 +792,7 @@ Public Sub TestMergeReportsDataOfMissingConfiguredTable()
     strTable = "vcs_test_missing_data"
     strFile = Options.GetExportFolder & "tables\" & strTable & ".txt"
     If Options.TablesToExportData.Exists(strTable) Then
-        TestAssert True, "SKIP: test table already configured for data export"
+        TestSkip "test table already configured for data export"
         Exit Sub
     End If
 
@@ -860,7 +860,7 @@ Public Sub TestMergeIgnoresDataFileOfUnconfiguredTable()
     strTable = "vcs_test_unconfigured_data"
     strFile = Options.GetExportFolder & "tables\" & strTable & ".txt"
     If Options.TablesToExportData.Exists(strTable) Then
-        TestAssert True, "SKIP: test table already configured for data export"
+        TestSkip "test table already configured for data export"
         Exit Sub
     End If
     Set dbs = CurrentDb
@@ -1116,7 +1116,7 @@ Public Sub TestExportSkipsRelationsOnSystemTables()
     If blnCreated Then
         TestAssert lngChecked > 0, "the relation created on system tables was checked"
     ElseIf lngChecked = 0 Then
-        TestAssert True, "SKIP: no relation on system tables here, and none could be created"
+        TestSkip "no relation on system tables here, and none could be created"
     End If
 
 CleanUp:
@@ -1165,13 +1165,13 @@ Private Sub RunMetadataOnlyMergeTest(cCategory As IDbComponent, strBaseName As S
     Dim blnCreatedJson As Boolean
 
     If cCategory Is Nothing Then
-        TestAssert True, "SKIP: component not available for " & strBaseName
+        TestSkip "component not available for " & strBaseName
         Exit Sub
     End If
 
     strFile = ResolveSourceFilePath(cCategory, strBaseName)
     If Len(strFile) = 0 Then
-        TestAssert True, "SKIP: fixture missing: " & strBaseName
+        TestSkip "fixture missing: " & strBaseName
         Exit Sub
     End If
 
@@ -1179,7 +1179,7 @@ Private Sub RunMetadataOnlyMergeTest(cCategory As IDbComponent, strBaseName As S
     blnCreatedJson = EnsureCompanionJson(strFile)
     If Not FSO.FileExists(strJson) Then
         CleanupCreatedCompanionJson strFile, blnCreatedJson
-        TestAssert True, "SKIP: companion json missing for " & strBaseName
+        TestSkip "companion json missing for " & strBaseName
         Exit Sub
     End If
 

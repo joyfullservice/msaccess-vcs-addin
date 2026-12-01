@@ -61,7 +61,7 @@ Public Sub TestKnownSha256Digest()
     Dim strHash As String
 
     If StrComp(Nz2(Options.HashAlgorithm, DefaultHashAlgorithm), "SHA256", vbTextCompare) <> 0 Then
-        TestAssert True, "SKIP: project is not configured for SHA256"
+        TestSkip "project is not configured for SHA256"
         Exit Sub
     End If
 
@@ -168,7 +168,7 @@ Public Sub TestUtf8EncodingKnownDigests()
 
     ' Skip unless the project is hashing with SHA256, since the expected values are fixed
     If StrComp(Nz2(Options.HashAlgorithm, DefaultHashAlgorithm), "SHA256", vbTextCompare) <> 0 Then
-        TestAssert True, "SKIP: project is not configured for SHA256"
+        TestSkip "project is not configured for SHA256"
         Exit Sub
     End If
 

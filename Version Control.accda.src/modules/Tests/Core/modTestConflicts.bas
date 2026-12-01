@@ -267,6 +267,8 @@ Public Sub TestExportConflict_LegacyTableDefXmlIndexKey()
 NextTable:
     Next varKey
 
+    TestSkip "the database has no table with a .json source file"
+
 End Sub
 
 

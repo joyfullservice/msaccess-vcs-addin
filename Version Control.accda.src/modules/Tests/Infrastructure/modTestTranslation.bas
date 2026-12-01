@@ -229,7 +229,7 @@ Public Sub TestTranslationEntriesValid()
 
     strFolder = CodeProject.Path & PathSep & "Translation"
     If Not FSO.FolderExists(strFolder) Then
-        TestAssert True, "skipped: no Translation folder at " & strFolder
+        TestSkip "no Translation folder at " & strFolder
         Exit Sub
     End If
 

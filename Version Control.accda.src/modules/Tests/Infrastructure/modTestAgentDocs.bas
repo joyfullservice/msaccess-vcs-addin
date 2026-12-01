@@ -229,15 +229,14 @@ End Sub
 ' Author    : Adam Waller
 ' Date      : 8/6/2026
 ' Purpose   : These tests read the add-in's own source tree, which is only present when
-'           : running from a repository checkout. Report a passing note rather than a
-'           : failure when the add-in is running from its installed location, matching
-'           : how VerifyResource treats the same condition.
+'           : running from a repository checkout. Skip rather than fail when the add-in
+'           : is running from its installed location.
 '---------------------------------------------------------------------------------------
 '
 Private Function SourceIsAvailable() As Boolean
     SourceIsAvailable = FSO.FileExists(EntryFilePath)
     If Not SourceIsAvailable Then
-        TestAssert True, "skipped: add-in source not available at " & EntryFilePath
+        TestSkip "add-in source not available at " & EntryFilePath
     End If
 End Function
 

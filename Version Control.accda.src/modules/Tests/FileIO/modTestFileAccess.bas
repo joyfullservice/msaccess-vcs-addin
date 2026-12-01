@@ -82,7 +82,10 @@ End Sub
 
 Public Sub TestLongPaths()
     ' Long paths require OS support and Access 2016+
-    If Application.Version < 16 Or Not LongPathsEnabled() Then Exit Sub
+    If Application.Version < 16 Or Not LongPathsEnabled() Then
+        TestSkip "long paths are not enabled (Windows setting, Access 2016+)"
+        Exit Sub
+    End If
 
     Dim strBase As String
     Dim strTempPath As String

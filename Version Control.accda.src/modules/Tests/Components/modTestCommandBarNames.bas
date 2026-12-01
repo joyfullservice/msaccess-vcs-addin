@@ -71,7 +71,7 @@ Public Sub TestTemplateControlOpenTable()
     On Error Resume Next
     Set cbTemplate = Application.CommandBars(strTemplateCommandBarName)
     If CatchAny(eelNoError, vbNullString) Or cbTemplate Is Nothing Then
-        TestAssert True, "SKIP: template command bar not loaded"
+        TestSkip "template command bar not loaded"
         Exit Sub
     End If
 
