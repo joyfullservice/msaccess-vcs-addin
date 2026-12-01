@@ -2225,15 +2225,23 @@ End Function
 ' Purpose   : Drop a temp table if it exists. Deliberately avoids `On Error Resume Next`
 '           : around an expected "not found" error: the swallowed error stays in Err and
 '           : the next LogUnhandledErrors reports it against an unrelated caller.
+'           : Looks the name up in TableDefs, since TableExists is False for a link whose
+'           : source is gone, and such a link must still be dropped.
 '---------------------------------------------------------------------------------------
 '
 Private Sub DropTestTable(strTable As String, Optional dbs As DAO.Database)
 
-    If dbs Is Nothing Then Set dbs = CurrentDb
-    If Not TableExists(strTable, dbs) Then Exit Sub
+    Dim tdf As DAO.TableDef
 
-    dbs.Execute "DROP TABLE [" & strTable & "]", dbFailOnError
-    RefreshTableCollections dbs
+    If dbs Is Nothing Then Set dbs = CurrentDb
+    For Each tdf In dbs.TableDefs
+        If StrComp(tdf.Name, strTable, vbTextCompare) = 0 Then
+            Set tdf = Nothing
+            dbs.TableDefs.Delete strTable
+            RefreshTableCollections dbs
+            Exit Sub
+        End If
+    Next tdf
 
 End Sub
 
