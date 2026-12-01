@@ -23,7 +23,7 @@ msaccess-vcs run-tests "C:\path\to\msaccess-vcs-addin\Version Control.accda" --f
 ```
 
 The stream is pytest-style: dots for fast passes, a named line after a test
-that took ≥ 1s, and full FAIL/ERROR/EMPTY lines. Assertion detail stays
+that took ≥ 1s, and full FAIL/ERROR/EMPTY/SKIP lines. Assertion detail stays
 in the TestRun log and in the `vcs_run_tests` MCP result. The CLI prints a
 compact JSON summary (no `tests` map) and a last line such as
 `Tests passed. 12 subs, 40 assertions in 1.48s`.
@@ -97,12 +97,17 @@ proving nothing.
 
 **Treat an all-`EMPTY` result as a broken harness, not a pass.**
 
+`SKIPPED` is different: the test called `TestSkip` and its reason, in the log and
+in `errorMessage`, says what this environment lacks (long paths disabled, a fixture
+missing). Skips are counted on their own and do not fail the run. A handful from
+environment checks is normal; read the reason before investigating.
+
 ## Guards that skip instead of failing
 
 `modTestRepoDocs` and `modTestAgentDocs` read the repository working tree, which
 they locate from `CodeProject.Path`. Where there is no `AGENTS.md` beside that path,
-`RepoIsAvailable` returns False and every check in both modules reports a passing
-note instead. That guard is there for the end user whose install has no checkout,
+`RepoIsAvailable` returns False and every check in both modules reports SKIPPED
+instead. That guard is there for the end user whose install has no checkout,
 not as a configuration to run in: hosted on the development copy the checks are
 live, and if they ever report skips you are running somewhere you should not be.
 Line budgets from [agent-docs-maintenance.md](agent-docs-maintenance.md) are worth
