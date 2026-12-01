@@ -25,6 +25,7 @@ Private Const NS_XSD_URI As String = "http://www.w3.org/2001/XMLSchema"
 Private Const NS_OD_URI As String = "urn:schemas-microsoft-com:officedata"
 
 Private Const MODERN_CHART_BLOCK As String = "Begin ModernChart"
+Private Const CF_UNNAMED_BLOCK As String = "<unnamed>"
 
 Public Enum eContentType
     ectObjectDefinition
@@ -400,6 +401,27 @@ End Sub
 
 
 '---------------------------------------------------------------------------------------
+' Procedure : FixUnnamedCFBlock
+' Author    : Hans Schupp
+' Date      : 11/2/2026
+' Purpose   : Rename an "unnamed" CF block after the Name property is available
+'---------------------------------------------------------------------------------------
+'
+Private Sub FixUnnamedCFBlock()
+
+    Dim dControl As Dictionary
+
+    If this.dConditionalFormat Is Nothing Then Exit Sub
+    If this.strCFControl = CF_UNNAMED_BLOCK Or Len(this.strCFControl) = 0 Then Exit Sub ' paranoia
+    If Not this.dConditionalFormat.Exists(CF_UNNAMED_BLOCK) Then Exit Sub
+    Set dControl = this.dConditionalFormat(CF_UNNAMED_BLOCK)
+    this.dConditionalFormat.Remove CF_UNNAMED_BLOCK
+    this.dConditionalFormat.Add this.strCFControl, dControl
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
 ' Procedure : RecordCFSkipLine
 ' Purpose   : Track source line numbers stripped for a control's CF block so they can be
 '           : restored when decode fails.
@@ -753,6 +775,17 @@ Private Function SanitizeObject() As String 'strPath As String, blnReturnHash As
                         ' Check for theme color index
                         CloseBlock intSanitizeColors
                     End If
+                    ' handle name for CF blocks (should not happen under normal circumstances)
+                    If Not this.dConditionalFormat Is Nothing Then
+                        If this.dConditionalFormat.Exists(CF_UNNAMED_BLOCK) Then
+                            Log.Error eelWarning, MultiReplace( _
+                                "Found ConditionalFormat block without Name in ${File} (before line ${Line}).", _
+                                "${Line}", lngLine, _
+                                "${File}", this.strFilePath), _
+                                ModuleName(Me) & ".SanitizeObject"
+                            this.dConditionalFormat.Remove CF_UNNAMED_BLOCK
+                        End If
+                    End If
 
                 ' See if this file is from a report object
                 ' (Need more review and testing to apply this to forms. See #641)
@@ -861,6 +894,7 @@ Private Function SanitizeObject() As String 'strPath As String, blnReturnHash As
                                 (StrComp(strTLine, "Begin Tab", vbBinaryCompare) = 0)
                         End If
                         BeginBlock Mid$(strTLine, 7)
+                        this.strCFControl = CF_UNNAMED_BLOCK
                     ElseIf EndsWith(strTLine, " = Begin") Then
                         BeginBlock
                     Else
@@ -885,7 +919,12 @@ Private Function SanitizeObject() As String 'strPath As String, blnReturnHash As
                         ' Track the current control name so conditional formatting
                         ' blocks can be keyed correctly in the companion JSON.
                         If blnStripCF Then
-                            If StartsWith(strTLine, "Name =""") Then this.strCFControl = ExtractControlName(strTLine)
+                            If StartsWith(strTLine, "Name =""") Then
+                                this.strCFControl = ExtractControlName(strTLine)
+                                ' Link CF blocks then occurred up to this point
+                                ' to the now known control name.
+                                FixUnnamedCFBlock
+                            End If
                         End If
 
                         ' Check for color properties
