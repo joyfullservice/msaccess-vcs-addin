@@ -83,6 +83,27 @@ contradictory guidance.
 
 ---
 
+## 2026-12-01 — Query column lookups keep their creation order
+
+**Trigger**: The 2026-11-25 fix for #691 left query column lookups untested. A query's `.json` lists column properties by name, and `EmitColumnBlock` writes them to `LoadFromText` in that order, so `BoundColumn`, `ColumnCount` and `ColumnWidths` are created before `DisplayControl`, the order that resets them on a table.
+
+**Measurement** (Access 16.0.20625, 64-bit, scratch database): a query with that order, built directly through DAO and again through export and `vcs_import_object`, kept every lookup value after a Design view save, after a round trip through SQL view, and after hand edits on the column's Lookup tab. The update time in `MSysObjects` confirmed each save. A table with the same order, saved the same way in the same session, lost `ColumnCount` and `ColumnWidths`.
+
+On tables, each property in `IsLookupDependentProperty` except `AllowMultipleValues` was created before `DisplayControl` in one table and after it in another. Every one was reset or removed in the first and kept in the second. `LimitToList` shows it only when the first column is visible: with a zero-width first column, Access sets `LimitToList` to True whatever the order.
+
+**Options explored**:
+
+- *Apply `GetFieldPropertyApplyOrder` in `EmitColumnBlock`.* Harmless, but it guards against nothing that was observed.
+- *Leave the query path as it is.* Chosen.
+
+**Decision**: Query column properties stay in name order on import.
+
+**What this rules out**: Adding the reorder to the query path without a measurement that shows a query losing a value. Revisit if one does.
+
+**Relevant files**: `clsQueryComposer.cls` (`EmitColumnBlock`), `modDatabase.bas` (`IsLookupDependentProperty` header).
+
+---
+
 ## 2026-11-30 — Fast Save exports any object whose source file is missing (#826)
 
 **Trigger**: With Fast Save on, an object deleted from the database, exported
@@ -508,6 +529,8 @@ still raises error 450 in a dialog.
 **What this rules out**: Judging a lookup property by reading it back straight after writing it. Applying field properties in dictionary or file order on any new import path.
 
 **Not covered**: Tables already built stay as they are, and a merge skips a local table whose export matches its source, so they need a full build. A linked Access table inherits the back end's property order. Query column lookups use a different path and were not tested.
+
+> **⚠ Partially superseded** (2026-12-01): Query column lookups have since been measured and are not affected; every name in `IsLookupDependentProperty` except `AllowMultipleValues` has been measured on tables. See "Query column lookups keep their creation order" above.
 
 **Relevant files**: `modDatabase.bas`, `clsDbTableDef.cls`, `modTableDefBuilder.bas`, `clsSourceParser.cls` (comment), `modTestTableDef.bas`.
 

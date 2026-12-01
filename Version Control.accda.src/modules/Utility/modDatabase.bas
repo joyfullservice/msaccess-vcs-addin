@@ -218,10 +218,10 @@ End Sub
 '           : DisplayControl. When Access loads a field into the table designer, any of
 '           : these that was created before DisplayControl is reset to its default in
 '           : the loaded copy, and the next save stores the reset value (#691).
-'           : Measured for RowSourceType, RowSource, BoundColumn, ColumnCount,
-'           : ColumnHeads, ColumnWidths, ListRows, ListWidth and LimitToList. The last
-'           : four names are included because Access also writes them after
-'           : DisplayControl; they were not measured.
+'           : Measured for every name here except AllowMultipleValues, which needs a
+'           : multivalued field and is included because Access writes it after
+'           : DisplayControl. LimitToList shows the reset only when the first column is
+'           : visible; with it hidden, Access forces LimitToList to True either way.
 '---------------------------------------------------------------------------------------
 '
 Public Function IsLookupDependentProperty(strName As String) As Boolean
