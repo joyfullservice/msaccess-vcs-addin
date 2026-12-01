@@ -4612,7 +4612,9 @@ Private Sub EmitColumnBlock(cOut As clsConcat, dColumns As Dictionary)
         cOut.Add "    Begin", vbCrLf
         cOut.Add "        dbText ""Name"" =""" & CStr(varCol) & """", vbCrLf
 
-        ' Emit properties in stored order, holding AggregateType for last
+        ' Emit properties in stored order, holding AggregateType for last. Name order
+        ' is safe here, unlike table fields: the query designer does not reset lookup
+        ' properties created before DisplayControl (docs/access-query-storage.md).
         For Each varProp In dCol.Keys
             If varProp <> "AggregateType" Then
                 EmitColumnProperty cOut, CStr(varProp), dCol(varProp)

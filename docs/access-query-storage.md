@@ -1169,6 +1169,22 @@ version, because the old output did not parse. Pinned by
 [update/qryUpdateSpacedTargetSqlView.sql](../Testing/Fixtures/queries/update/qryUpdateSpacedTargetSqlView.sql)
 and [update/qryUpdateSpacedTargetDesign.sql](../Testing/Fixtures/queries/update/qryUpdateSpacedTargetDesign.sql).
 
+### Column lookup properties can stay in name order
+
+**Observation.** On a table field, Access's designer resets any lookup property
+(`ColumnCount`, `ColumnWidths`, `BoundColumn`, and so on) that was created before
+`DisplayControl` (#691). Query columns do not behave this way. A query column whose
+lookup properties were created in name order, which puts `BoundColumn`,
+`ColumnCount` and `ColumnWidths` ahead of `DisplayControl`, kept every value through
+a Design View save, a round trip through SQL View, and hand edits on the column's
+Lookup tab. Measured on Access 16.0.20625 (64-bit), through DAO and through export
+and import, with a table in the same order losing its values in the same session.
+
+**Implementation.** The `.json` `Columns` block lists each column's properties by
+name, and `EmitColumnBlock` writes them to `LoadFromText` in that order. Do not add
+`GetFieldPropertyApplyOrder` to this path without a measurement that shows a query
+losing a value. See DECISIONS.md 2026-12-01.
+
 ## 7. References
 
 **External:**

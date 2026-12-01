@@ -83,6 +83,27 @@ contradictory guidance.
 
 ---
 
+## 2026-12-01 — Table-level properties keep name order on import
+
+**Trigger**: After #691, the other ordering that name order reverses was the table-level one. Access always writes `SubdatasheetName` before `LinkChildFields` and `LinkMasterFields`, and `OrderByOn` before `OrderBy` (the corpus in the 2026-07-31 entry). Linked tables write `TableProperties` sorted by name, `ApplyTableProperties` applies them in dictionary order, and `ImportXML` follows the sorted file, so all three import paths create the dependent property first.
+
+**Measurement** (Access 16.0.20625, 64-bit, scratch database): two local tables and two tables linked to an Access back end carried the same `Filter`, `FilterOnLoad`, `LinkChildFields`, `LinkMasterFields`, `OrderBy`, `OrderByOn`, `OrderByOnLoad`, `SubdatasheetExpanded`, `SubdatasheetHeight` and `SubdatasheetName`. One of each pair was created in name order, the other with each controlling property first. Each table was saved from Design view, then opened and saved in Datasheet view. Every value survived in both orders, on local and linked tables alike.
+
+One run with `OrderByOnLoad` False lost `OrderByOn` on the Design view save and `OrderBy` on the Datasheet save, in both orders equally. Access does not apply a sort that is off on load, so it clears it; creation order plays no part.
+
+**Options explored**:
+
+- *Reorder table properties on import, as `GetFieldPropertyApplyOrder` does for fields.* Nothing was observed that it would fix.
+- *Leave table properties in name order.* Chosen.
+
+**Decision**: Table-level properties stay in name order on every import path.
+
+**What this rules out**: Adding a table-property reorder without a measurement that shows a value lost to creation order. Revisit if one does, or if a table-level property with its own designer behaviour comes up.
+
+**Relevant files**: `modTableDefBuilder.bas` (`ApplyTableProperties`), `clsDbTableDef.cls` (`ImportLinkedTable`).
+
+---
+
 ## 2026-12-01 — Query column lookups keep their creation order
 
 **Trigger**: The 2026-11-25 fix for #691 left query column lookups untested. A query's `.json` lists column properties by name, and `EmitColumnBlock` writes them to `LoadFromText` in that order, so `BoundColumn`, `ColumnCount` and `ColumnWidths` are created before `DisplayControl`, the order that resets them on a table.
