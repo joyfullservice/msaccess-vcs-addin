@@ -2188,12 +2188,13 @@ Public Sub OpenAddinFile(strAddInFileName As String, _
         .Add "IF EXIST """, lockFilePathInstaller, """ GOTO WAITCLOSEINSTALLER"
         .Add ":WAITCLOSEADDIN"
         .Add "ping 127.0.0.1 -n 1 -w 100 > nul"
+        .Add "SET /a counter+=1"
         .Add "IF !counter!==40 GOTO MOVEON"
         .Add "IF EXIST """, lockFilePathAddin, """ GOTO WAITCLOSEADDIN"
         .Add ":OPENADDIN"
         .Add "ECHO Opening Add-in to finish installation..."
-        .Add "ECHO (This window will automatically close when complete.)"
-        .Add """", strAddInFileName, """"
+        ' The console runs hidden; start gives Access its own normal window.
+        .Add "start """" """, strAddInFileName, """"
         .Add "GOTO DONE"
         .Add ":MOVEON"
         .Add "Del """, lockFilePathAddin, """"
@@ -2207,7 +2208,7 @@ Public Sub OpenAddinFile(strAddInFileName As String, _
     End With
 
     ' Execute script
-    Shell strScriptFile, vbNormalFocus
+    Shell strScriptFile, vbHide
 
 End Sub
 
