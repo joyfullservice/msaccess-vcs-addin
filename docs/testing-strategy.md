@@ -217,7 +217,8 @@ need `RunTestsHeadless` by name.
 Results from any run are:
 
 - Streamed live to the `frmVCSMain` console (color-coded: green PASS, red
-  FAIL/ERROR, gray EMPTY, orange SKIP) or to the web runner UI.
+  FAIL/ERROR, gray EMPTY, orange SKIP with the `TestSkip` reason) or to the web
+  runner UI. A skip counts separately and does not fail the run.
 - Saved as JSON to `<export-folder>/logs/TestResults_<timestamp>.json`
   (ephemeral per-run history).
 - Merged into `<export-folder>/test-results/test-state.json` (single durable

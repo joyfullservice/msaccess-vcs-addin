@@ -3069,6 +3069,21 @@ End Function
 
 
 '---------------------------------------------------------------------------------------
+' Procedure : HandleTestSkip
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : Skip dispatcher called from modTestAssert.TestSkip via Application.Run.
+'           : Returns False when no run is active.
+'---------------------------------------------------------------------------------------
+'
+Public Function HandleTestSkip(ByVal strReason As String) As Boolean
+    If TestRunner.State <> etrsRunning Then Exit Function
+    HandleTestSkip = True
+    TestRunner.RecordSkip strReason
+End Function
+
+
+'---------------------------------------------------------------------------------------
 ' Procedure : RunTests
 ' Author    : Adam Waller
 ' Date      : 5/7/2026
@@ -3636,6 +3651,22 @@ Public Sub InstallTestAssertModule()
         .Add "    If Err.Number <> 0 Or Not blnHandled Then"
         .Add "        Err.Clear"
         .Add "        Debug.Assert condition"
+        .Add "    End If"
+        .Add "End Sub"
+        .Add vbNullString
+        .Add "'---------------------------------------------------------------------------------------"
+        .Add "' Procedure : TestSkip"
+        .Add "' Purpose   : Declare that the current test cannot run here, and why. The runner"
+        .Add "'           : reports it as SKIPPED with the reason; a skip does not fail the run."
+        .Add "'           : Exit the test straight after calling it."
+        .Add "'---------------------------------------------------------------------------------------"
+        .Add "Public Sub TestSkip(ByVal reason As String)"
+        .Add "    On Error Resume Next"
+        .Add "    Dim blnHandled As Boolean"
+        .Add "    blnHandled = Application.Run(ResolveAddInPath() & "".HandleTestSkip"", reason)"
+        .Add "    If Err.Number <> 0 Or Not blnHandled Then"
+        .Add "        Err.Clear"
+        .Add "        Debug.Print ""TestSkip: "" & reason"
         .Add "    End If"
         .Add "End Sub"
         .Add vbNullString

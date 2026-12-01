@@ -6,16 +6,16 @@ alwaysApply: false
 ---
 # Writing VBA tests
 
-The canonical guide for *authoring* a test in the VCS add-in or any Access
-database using the VCS test runner. For the testing layers, the round-trip fixture
-harness, and where results land, see [docs/testing-strategy.md](../../docs/testing-strategy.md);
-for running and filtering, [docs/agent-test-runs.md](../../docs/agent-test-runs.md);
-for the web UI and bridge, [docs/web-test-runner.md](../../docs/web-test-runner.md).
+The canonical guide for *authoring* a test with the VCS test runner, in this add-in
+or any Access database. Layers, fixtures, and results: [docs/testing-strategy.md](../../docs/testing-strategy.md);
+running and filtering: [docs/agent-test-runs.md](../../docs/agent-test-runs.md); web UI: [docs/web-test-runner.md](../../docs/web-test-runner.md).
 
 Tests assert with `TestAssert condition, "optional context"`, a drop-in
 replacement for `Debug.Assert`. The context string identifies which assertion
 failed. Under the test runner `TestAssert` reports back to the add-in; run
 standalone (F5 or Immediate Window) it falls back to `Debug.Assert`.
+A test that cannot run here calls `TestSkip "reason"` and exits: it reports SKIPPED
+with the reason, which does not fail the run. Never fake a pass with `TestAssert True`.
 
 ## Standard module tests
 

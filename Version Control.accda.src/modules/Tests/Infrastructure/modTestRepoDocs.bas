@@ -266,14 +266,14 @@ End Function
 ' Author    : Adam Waller
 ' Date      : 8/6/2026
 ' Purpose   : These tests read the repository working tree, which is only present when the
-'           : add-in runs from a checkout. Report a passing note rather than a failure
-'           : otherwise, matching how modTestAgentDocs handles the same condition.
+'           : add-in runs from a checkout. Skip rather than fail otherwise, matching how
+'           : modTestAgentDocs handles the same condition.
 '---------------------------------------------------------------------------------------
 '
 Private Function RepoIsAvailable() As Boolean
     RepoIsAvailable = FSO.FileExists(RepoRootPath & ROOT_ENTRY_FILE)
     If Not RepoIsAvailable Then
-        TestAssert True, "skipped: repository not available at " & RepoRootPath
+        TestSkip "repository not available at " & RepoRootPath
     End If
 End Function
 

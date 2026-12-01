@@ -193,6 +193,8 @@ Private Sub AppendStateSummary(buf As clsConcat, dSummary As Dictionary)
     AppendLongField buf, "failed", CLng(dSummary("failed"))
     AppendLongField buf, "errored", CLng(dSummary("errored"))
     AppendLongField buf, "empty", CLng(dSummary("empty"))
+    ' A state file written before SKIPPED existed has no count, and round-trips without one.
+    If dSummary.Exists("skipped") Then AppendLongField buf, "skipped", CLng(dSummary("skipped"))
     buf.Add "}"
 
 End Sub
@@ -316,7 +318,8 @@ Public Function EmitTestResultsJson(dTests As Dictionary, _
     Optional strJUnitPath As String = vbNullString, _
     Optional strStatePath As String = vbNullString, _
     Optional strLogPath As String = vbNullString, _
-    Optional strResultsPath As String = vbNullString) As String
+    Optional strResultsPath As String = vbNullString, _
+    Optional ByVal lngSkippedCount As Long = 0) As String
 
     Dim buf As clsConcat
     Dim varKey As Variant
@@ -337,8 +340,9 @@ Public Function EmitTestResultsJson(dTests As Dictionary, _
     AppendOptionalStringField buf, "logPath", strLogPath
     AppendOptionalStringField buf, "resultsPath", strResultsPath
     buf.Add ",""summary"":"
-    AppendResultsSummary buf, lngPassedCount + lngFailedCount + lngErroredCount + lngEmptyCount, _
-        lngTotalAssertions, lngPassedAssertions, lngFailedAssertions, lngErroredCount, lngEmptyCount
+    AppendResultsSummary buf, lngPassedCount + lngFailedCount + lngErroredCount + lngEmptyCount + _
+        lngSkippedCount, lngTotalAssertions, lngPassedAssertions, lngFailedAssertions, _
+        lngErroredCount, lngEmptyCount, lngSkippedCount
     buf.Add ",""tests"":{"
 
     blnFirst = True
@@ -365,7 +369,7 @@ End Function
 
 Private Sub AppendResultsSummary(buf As clsConcat, ByVal lngSubs As Long, _
     ByVal lngAssertions As Long, ByVal lngPassed As Long, ByVal lngFailed As Long, _
-    ByVal lngErrored As Long, ByVal lngEmpty As Long)
+    ByVal lngErrored As Long, ByVal lngEmpty As Long, ByVal lngSkipped As Long)
 
     buf.Add "{""subs"":", CStr(lngSubs)
     AppendLongField buf, "assertions", lngAssertions
@@ -373,6 +377,7 @@ Private Sub AppendResultsSummary(buf As clsConcat, ByVal lngSubs As Long, _
     AppendLongField buf, "failed", lngFailed
     AppendLongField buf, "errored", lngErrored
     AppendLongField buf, "empty", lngEmpty
+    AppendLongField buf, "skipped", lngSkipped
     buf.Add "}"
 
 End Sub
@@ -423,15 +428,7 @@ End Sub
 
 
 Private Function StatusToResultsString(ByVal lngStatus As Long) As String
-
-    Select Case lngStatus
-        Case etsPassed:  StatusToResultsString = "PASSED"
-        Case etsFailed:  StatusToResultsString = "FAILED"
-        Case etsErrored: StatusToResultsString = "ERRORED"
-        Case etsEmpty:   StatusToResultsString = "EMPTY"
-        Case Else:       StatusToResultsString = "PENDING"
-    End Select
-
+    StatusToResultsString = modTestState.TestStatusName(lngStatus)
 End Function
 
 
@@ -688,7 +685,7 @@ Private Function WebStatusString(ByVal lngStatus As Long) As String
         Case etsPassed:  WebStatusString = "pass"
         Case etsFailed:  WebStatusString = "fail"
         Case etsErrored: WebStatusString = "error"
-        Case etsEmpty:   WebStatusString = "skip"
+        Case etsEmpty, etsSkipped: WebStatusString = "skip"
         Case Else:       WebStatusString = "pending"
     End Select
 

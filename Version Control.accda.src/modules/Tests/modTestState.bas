@@ -501,6 +501,7 @@ Private Function BuildSummaryFromState(ByVal dTests As Dictionary) As Dictionary
     Dim lngFailed As Long
     Dim lngErrored As Long
     Dim lngEmpty As Long
+    Dim lngSkipped As Long
     Dim lngAssertions As Long
     Dim lngPassedAssertions As Long
     Dim lngFailedAssertions As Long
@@ -522,6 +523,7 @@ Private Function BuildSummaryFromState(ByVal dTests As Dictionary) As Dictionary
             Case "FAILED": lngFailed = lngFailed + 1
             Case "ERRORED": lngErrored = lngErrored + 1
             Case "EMPTY": lngEmpty = lngEmpty + 1
+            Case "SKIPPED": lngSkipped = lngSkipped + 1
         End Select
 
         If dTest.Exists("assertions") Then
@@ -547,6 +549,7 @@ NextSummaryTest:
     dSummary.Add "failed", lngFailedAssertions
     dSummary.Add "errored", lngErrored
     dSummary.Add "empty", lngEmpty
+    dSummary.Add "skipped", lngSkipped
 
     Set BuildSummaryFromState = dSummary
 
@@ -554,13 +557,37 @@ End Function
 
 
 Private Function StatusToString(lngStatus As Long) As String
+    StatusToString = TestStatusName(lngStatus)
+End Function
 
+
+'---------------------------------------------------------------------------------------
+' Procedure : TestStatusName / TestStatusFromName
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : The one mapping between a test status and the name every durable file
+'           : writes for it. Separate copies each ended in "Case Else: PENDING", so a
+'           : status one copy missed was silently saved as PENDING.
+'---------------------------------------------------------------------------------------
+'
+Public Function TestStatusName(ByVal lngStatus As Long) As String
     Select Case lngStatus
-        Case etsPassed:  StatusToString = "PASSED"
-        Case etsFailed:  StatusToString = "FAILED"
-        Case etsErrored: StatusToString = "ERRORED"
-        Case etsEmpty:   StatusToString = "EMPTY"
-        Case Else:       StatusToString = "PENDING"
+        Case etsPassed:  TestStatusName = "PASSED"
+        Case etsFailed:  TestStatusName = "FAILED"
+        Case etsErrored: TestStatusName = "ERRORED"
+        Case etsEmpty:   TestStatusName = "EMPTY"
+        Case etsSkipped: TestStatusName = "SKIPPED"
+        Case Else:       TestStatusName = "PENDING"
     End Select
+End Function
 
+Public Function TestStatusFromName(ByVal strStatus As String) As eTestStatus
+    Select Case UCase$(Trim$(strStatus))
+        Case "PASSED":  TestStatusFromName = etsPassed
+        Case "FAILED":  TestStatusFromName = etsFailed
+        Case "ERRORED": TestStatusFromName = etsErrored
+        Case "EMPTY":   TestStatusFromName = etsEmpty
+        Case "SKIPPED": TestStatusFromName = etsSkipped
+        Case Else:      TestStatusFromName = etsPending
+    End Select
 End Function

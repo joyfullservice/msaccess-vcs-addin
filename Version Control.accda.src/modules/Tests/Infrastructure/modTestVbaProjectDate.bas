@@ -50,7 +50,7 @@ End Sub
 ' Author    : Ricardo Hernandez (Notarnet)
 ' Date      : 10/6/2026
 ' Purpose   : An operation that checked the whole project certifies the project date.
-'           : Only meaningful while the project is saved, so it stays empty otherwise.
+'           : Only meaningful while the project is saved, so it skips otherwise.
 '---------------------------------------------------------------------------------------
 '
 Public Sub TestCertifyRecordsDateOfSavedProject()
@@ -59,9 +59,15 @@ Public Sub TestCertifyRecordsDateOfSavedProject()
     Dim dteProject As Date
     Dim blnRecorded As Boolean
 
-    If Not CurrentVBProject.Saved Then Exit Sub
+    If Not CurrentVBProject.Saved Then
+        TestSkip "the VBA project has unsaved changes"
+        Exit Sub
+    End If
     dteProject = GetVbaProjectDate
-    If dteProject = 0 Then Exit Sub
+    If dteProject = 0 Then
+        TestSkip "the VBA project date could not be read"
+        Exit Sub
+    End If
 
     Set cIndex = New clsVCSIndex
     cIndex.VBAProjectDate = cdteStale

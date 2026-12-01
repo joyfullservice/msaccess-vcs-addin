@@ -8,7 +8,8 @@ database is open. Tests assert with `TestAssert`, a drop-in replacement for
 
 Run `VCS.InstallTestAssertModule` from the Immediate Window to inject the
 `modTestAssert` module. `VCS.MigrateDebugAssert` converts existing `Debug.Assert`
-calls in bulk.
+calls in bulk. A copy installed by an older add-in may lack `TestSkip` and
+`TestRunActive`; copy them from one installed into a blank database.
 
 ## Writing tests
 
@@ -27,18 +28,19 @@ End Sub
 ```
 
 The second `TestAssert` argument is optional context that identifies which
-assertion failed, which matters inside loops and shared helpers.
+assertion failed, which matters inside loops and shared helpers. A test that cannot
+run in this database calls `TestSkip "reason"` and exits: it reports SKIPPED with
+the reason and does not fail the run, where `TestAssert True` would fake a pass.
 
 A module counts as a test module if it carries `'@Folder("...Tests...")` (in
 projects using `@Folder` at all) or its name contains `Test`. Within it, only
 parameterless `Public Sub` procedures are registered, and only if the module has a
 `TestAssert` call. To exclude a helper, make it `Private` or give it a parameter.
 
-**Class modules** work the same way and add per-test setup and teardown: every test
-method gets a fresh instance, so `Class_Initialize` runs before it and
-`Class_Terminate` after. Use parameterless `Public Sub` or `Public Function`. Name
-test modules `modTest*` or `clsTest*`, and mark standard ones
-`Option Private Module`.
+**Class modules** work the same way and add per-test setup and teardown: each test
+method gets a fresh instance, so `Class_Initialize` runs before it and `Class_Terminate`
+after. Use parameterless `Public Sub` or `Public Function`. Name test modules
+`modTest*` or `clsTest*`, and mark standard ones `Option Private Module`.
 
 ## Prompts during a run
 
@@ -51,8 +53,7 @@ If Not TestRunActive Then MsgBox "Import complete.", vbInformation
 ```
 
 Prefer guarding a prompt whose absence changes nothing; where a prompt decides
-something, branch to the answer an unattended run should get. A `modTestAssert`
-installed before this feature will not have the flag.
+something, branch to the answer an unattended run should get.
 
 ## Running tests
 
@@ -90,11 +91,10 @@ Public Sub GlobalTestSetup()    ' Before the first test, when at least one is se
 Public Sub GlobalTestTeardown() ' After all tests; the results JSON already exists
 ```
 
-`VCS.InstallTestAssertModule` writes empty stubs with inline guidance; if absent
-the runner skips them silently. They do not run when no tests are discovered or a
-filter matches nothing. An error inside a hook is non-fatal — it goes to the
-console, the run continues, and teardown still executes. Per-test
-`Class_Initialize` and `Class_Terminate` nest inside these hooks unchanged.
+`VCS.InstallTestAssertModule` writes empty stubs; absent hooks are skipped. They do
+not run when no tests are discovered or a filter matches nothing. An error in a hook
+goes to the console and the run continues, teardown included. Per-test
+`Class_Initialize` and `Class_Terminate` nest inside them.
 
 ## Where results land
 

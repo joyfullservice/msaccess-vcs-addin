@@ -63,6 +63,37 @@ End Sub
 
 
 '---------------------------------------------------------------------------------------
+' Procedure : TestSkip
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : Declare that the current test cannot run here, and why. The runner reports
+'           : it as SKIPPED with the reason; a skip does not fail the run. Exit the test
+'           : straight after calling it:
+'           :
+'           :   If Not FSO.FileExists(strFixture) Then
+'           :       TestSkip "fixture not found: " & strFixture
+'           :       Exit Sub
+'           :   End If
+'           :
+'           : Use it instead of TestAssert True, which records a pass for something that
+'           : was never checked. An assertion that failed before the skip still fails the
+'           : test.
+'---------------------------------------------------------------------------------------
+'
+Public Sub TestSkip(ByVal reason As String)
+
+    On Error Resume Next
+    Dim blnHandled As Boolean
+    blnHandled = Application.Run(ResolveAddInPath() & ".HandleTestSkip", reason)
+    If Err.Number <> 0 Or Not blnHandled Then
+        Err.Clear
+        Debug.Print "TestSkip: " & reason
+    End If
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
 ' Procedure : SetTestRunActive
 ' Author    : Adam Waller
 ' Date      : 8/21/2026

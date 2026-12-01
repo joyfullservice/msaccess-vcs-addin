@@ -66,6 +66,7 @@ Public Sub TestMenuFixtureRoundtripCustomComboList()
     Dim colControls As Collection
     Dim dCtl As Dictionary
     Dim colList As Collection
+    Dim blnHadMenusFolder As Boolean
     Dim lngErr As Long
     Dim strErr As String
 
@@ -73,12 +74,13 @@ Public Sub TestMenuFixtureRoundtripCustomComboList()
 
     strFixture = GetMenuFixturePath(strFixtureFile)
     If Not FSO.FileExists(strFixture) Then
-        TestAssert True, "SKIP: fixture not found: " & strFixture
+        TestSkip "fixture not found: " & strFixture
         Exit Sub
     End If
 
     strBarName = FSO.GetBaseName(strFixture)
     DeleteCommandBarIfExists strBarName
+    blnHadMenusFolder = FSO.FolderExists(MenusExportFolder)
 
     lngErrBefore = Log.ErrorCount
     Set cBar = New clsDbCommandBar
@@ -133,6 +135,7 @@ CleanUp:
     DeleteCommandBarIfExists strBarName
     FSO.DeleteFile strPass1, True
     FSO.DeleteFile strPass2, True
+    RemoveExportedImages strBarName, blnHadMenusFolder
     Err.Clear
     If lngErr <> 0 Then TestAssert False, _
         "unexpected combo list round-trip error " & lngErr & ": " & strErr
@@ -217,15 +220,17 @@ Private Sub RunMenuFixtureRoundtrip(strFixtureFile As String, lngType As Long, l
     Dim lngErrBefore As Long
     Dim bar As CommandBar
     Dim ctl As CommandBarControl
+    Dim blnHadMenusFolder As Boolean
 
     strFixture = GetMenuFixturePath(strFixtureFile)
     If Not FSO.FileExists(strFixture) Then
-        TestAssert True, "SKIP: fixture not found: " & strFixture
+        TestSkip "fixture not found: " & strFixture
         Exit Sub
     End If
 
     strBarName = FSO.GetBaseName(strFixture)
     DeleteCommandBarIfExists strBarName
+    blnHadMenusFolder = FSO.FolderExists(MenusExportFolder)
 
     lngErrBefore = Log.ErrorCount
     Set cBar = New clsDbCommandBar
@@ -263,14 +268,39 @@ CleanUp:
     On Error Resume Next
     FSO.DeleteFile strPass1, True
     FSO.DeleteFile strPass2, True
+    RemoveExportedImages strBarName, blnHadMenusFolder
     Err.Clear
 
 End Sub
 
 
 Private Function GetMenuFixturePath(strFile As String) As String
-    GetMenuFixturePath = CodeProject.Path & PathSep & ".." & PathSep & FIXTURE_RELATIVE_PATH & strFile
+    GetMenuFixturePath = CodeProject.Path & PathSep & FIXTURE_RELATIVE_PATH & strFile
 End Function
+
+
+' Export writes image sidecars to the project's export folder even when the JSON
+' goes to an alternate path.
+Private Function MenusExportFolder() As String
+    MenusExportFolder = Options.GetExportFolder & "menus"
+End Function
+
+
+Private Sub RemoveExportedImages(strBarName As String, blnHadMenusFolder As Boolean)
+    Dim strImages As String
+    On Error Resume Next
+    strImages = MenusExportFolder & PathSep & GetSafeFileName(strBarName) & "_Images"
+    If FSO.FolderExists(strImages) Then FSO.DeleteFolder strImages, True
+    If Not blnHadMenusFolder Then
+        If FSO.FolderExists(MenusExportFolder) Then
+            If FSO.GetFolder(MenusExportFolder).Files.Count + _
+                FSO.GetFolder(MenusExportFolder).SubFolders.Count = 0 Then
+                FSO.DeleteFolder MenusExportFolder, True
+            End If
+        End If
+    End If
+    Err.Clear
+End Sub
 
 
 Private Sub DeleteCommandBarIfExists(strName As String)

@@ -1266,16 +1266,23 @@ End Sub
 ' Procedure : DropTestTable
 ' Author    : Adam Waller
 ' Date      : 7/27/2026
-' Purpose   : Drop a temp table if it exists.
+' Purpose   : Drop a temp table if it exists. Looks the name up in TableDefs, since
+'           : TableExists is False for a link whose source is gone.
 '---------------------------------------------------------------------------------------
 '
 Private Sub DropTestTable(strTable As String, Optional dbs As DAO.Database)
 
-    If dbs Is Nothing Then Set dbs = CurrentDb
+    Dim tdf As DAO.TableDef
 
-    If Not TableExists(strTable, dbs) Then Exit Sub
-    dbs.Execute "DROP TABLE [" & strTable & "]", dbFailOnError
-    RefreshTableCollections dbs
+    If dbs Is Nothing Then Set dbs = CurrentDb
+    For Each tdf In dbs.TableDefs
+        If StrComp(tdf.Name, strTable, vbTextCompare) = 0 Then
+            Set tdf = Nothing
+            dbs.TableDefs.Delete strTable
+            RefreshTableCollections dbs
+            Exit Sub
+        End If
+    Next tdf
 
 End Sub
 
