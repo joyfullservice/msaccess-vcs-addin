@@ -257,7 +257,7 @@ Public Sub WaitForQueue(dblTimeout As Double, Optional strAction As String = "Al
         For Each varJob In colRemove
             If Me.Queue.Exists(varJob) Then
                 Set cJob = Me.Queue(varJob)
-                Log.Error eelError, T("Job {0} ({1}) timed out after {2} seconds.", _
+                Log.Error TimeoutSeverity(cJob.Action), T("Job {0} ({1}) timed out after {2} seconds.", _
                     var0:=cJob.KeyHash, var1:=cJob.Action, _
                     var2:=Round(Perf.MicroTimer - cJob.Start, 0)), _
                     ModuleName(Me) & ".WaitForQueue"
@@ -271,7 +271,7 @@ Public Sub WaitForQueue(dblTimeout As Double, Optional strAction As String = "Al
 
         ' Check the overall timeout before we start another iteration
         If dblStart + dblTimeout < Perf.MicroTimer Then
-            Log.Error eelError, T("Timed out waiting for job queue"), ModuleName(Me) & ".WaitForQueue"
+            Log.Error TimeoutSeverity(strAction), T("Timed out waiting for job queue"), ModuleName(Me) & ".WaitForQueue"
             Log.Add " (" & Me.Queue.Count & " jobs still in the queue.)", False
             ExpireFileChannelJobs
             Exit Do
@@ -640,6 +640,27 @@ Friend Function QueueFileResultJob(strKey As String, strAction As String, _
     Me.Queue.Add strHash, cJob
     Set QueueFileResultJob = cJob
 
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : TimeoutSeverity
+' Author    : bclothier
+' Date      : 11/30/2026
+' Purpose   : The level at which a timed-out job of this action is logged. Only the
+'           : accessibility check has a safe answer for "no answer": its caller reopens
+'           : the database in shared mode and logs its own warning, so an error here
+'           : would mark a successful build as failed. Losing any other action's
+'           : result, an unknown action, or a wait on the whole queue is an error.
+'---------------------------------------------------------------------------------------
+'
+Friend Function TimeoutSeverity(strAction As String) As eErrorLevel
+    Select Case strAction
+        Case "CheckDatabaseAccessible"
+            TimeoutSeverity = eelWarning
+        Case Else
+            TimeoutSeverity = eelError
+    End Select
 End Function
 
 
