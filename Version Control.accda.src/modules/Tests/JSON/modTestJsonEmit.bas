@@ -61,6 +61,7 @@ Public Sub TestEmitTestResultsJson_RoundTrip()
     dSummary.Add "failed", 0&
     dSummary.Add "errored", 0&
     dSummary.Add "empty", 0&
+    dSummary.Add "skipped", 0&
     Set dExpectedSummary = dSummary
 
     Set dParsed = ParseJson(modJsonEmit.EmitTestResultsJson(dTests, 1234, False, True, _

@@ -303,7 +303,7 @@ function webStatus(status, stale) {
   if (s === 'PASSED') return 'pass';
   if (s === 'FAILED') return 'fail';
   if (s === 'ERRORED') return 'error';
-  if (s === 'EMPTY') return 'skip';
+  if (s === 'EMPTY' || s === 'SKIPPED') return 'skip';
   return 'pending';
 }
 
@@ -360,7 +360,7 @@ function buildIndex(state) {
       if (ws === 'pass' || (stale && status === 'PASSED')) counts.pass++;
       else if (ws === 'fail' || (stale && status === 'FAILED')) counts.fail++;
       else if (ws === 'error' || (stale && status === 'ERRORED')) counts.error++;
-      else if (ws === 'skip' || (stale && status === 'EMPTY')) counts.skip++;
+      else if (ws === 'skip' || (stale && (status === 'EMPTY' || status === 'SKIPPED'))) counts.skip++;
     }
     if (t.assertions) counts.assertions += t.assertions.length;
   }
@@ -468,7 +468,7 @@ function renderDetail(row) {
 function matchesFilter(row, filter) {
   if (filter === 'all') return true;
   if (filter === 'failed') return row.status === 'FAILED' || row.status === 'ERRORED';
-  if (filter === 'skipped') return row.status === 'EMPTY';
+  if (filter === 'skipped') return row.status === 'EMPTY' || row.status === 'SKIPPED';
   if (filter === 'pending') return row.status === 'PENDING';
   return true;
 }

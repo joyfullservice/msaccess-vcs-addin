@@ -166,6 +166,21 @@ End Function
 
 
 '---------------------------------------------------------------------------------------
+' Procedure : HandleTestSkip
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : Entry point for TestSkip calls from user projects. Returns False outside a
+'           : test run, so the caller prints the reason instead.
+'---------------------------------------------------------------------------------------
+'
+Public Function HandleTestSkip(ByVal strReason As String) As Boolean
+    If TestRunner.State <> etrsRunning Then Exit Function
+    HandleTestSkip = True
+    TestRunner.RecordSkip strReason
+End Function
+
+
+'---------------------------------------------------------------------------------------
 ' Procedure : VCS
 ' Author    : Adam Waller
 ' Date      : 3/28/2022

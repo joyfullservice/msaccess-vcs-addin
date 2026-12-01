@@ -44,6 +44,7 @@ Public Enum eTestStatus
     etsFailed = 2
     etsErrored = 3
     etsEmpty = 4
+    etsSkipped = 5      ' The test called TestSkip: it cannot run here. Neither a pass nor a failure.
 End Enum
 
 ' Private UDT for internal state
@@ -60,6 +61,8 @@ Private Type udtTestRunner
     FailedCount As Long
     ErroredCount As Long
     EmptyCount As Long
+    SkippedCount As Long
+    SkipReason As String            ' Set when the current test calls TestSkip
     TotalAssertions As Long
     PassedAssertions As Long
     FailedAssertions As Long
@@ -110,7 +113,7 @@ End Property
 
 
 '---------------------------------------------------------------------------------------
-' Procedure : PassedCount / FailedCount / ErroredCount / EmptyCount
+' Procedure : PassedCount / FailedCount / ErroredCount / EmptyCount / SkippedCount
 ' Author    : Adam Waller
 ' Date      : 5/7/2026
 ' Purpose   : Summary counts from the most recent run.
@@ -127,6 +130,9 @@ Public Property Get ErroredCount() As Long
 End Property
 Public Property Get EmptyCount() As Long
     EmptyCount = this.EmptyCount
+End Property
+Public Property Get SkippedCount() As Long
+    SkippedCount = this.SkippedCount
 End Property
 Public Property Get ScannedAssertionCount() As Long
     ScannedAssertionCount = this.ScannedAssertionCount
@@ -354,6 +360,7 @@ Public Sub RunSelected(colTestKeys As Collection)
             Set dTest = this.Tests(CStr(varKey))
             dTest("status") = etsPending
             Set dTest("assertionResults") = New Collection
+            If dTest.Exists("errorMessage") Then dTest.Remove "errorMessage"
         End If
     Next varKey
 
@@ -384,6 +391,7 @@ Public Sub RunSelected(colTestKeys As Collection)
         this.CurrentTestKey = strTestKey
         this.AssertionCounter = 0
         Set this.AssertionResults = New Collection
+        this.SkipReason = vbNullString
         lngErrAtStart = Log.ErrorCount
         lngErrJournalAtStart = Log.ErrorJournalCount
         eelAtStart = Operation.ErrorLevel
@@ -439,7 +447,7 @@ Public Sub RunSelected(colTestKeys As Collection)
                 dTest("status") = etsErrored
                 dTest("errorMessage") = "Not callable (Option Private Module or not found): " & strProcName
                 this.ErroredCount = this.ErroredCount + 1
-                LogTestResult strProcName, "SKIP", "orange"
+                LogTestResult strProcName, "NOT CALLABLE", "red"
                 Log.Add "    " & dTest("errorMessage"), False
                 GoTo NextTest
             End If
@@ -474,15 +482,22 @@ Public Sub RunSelected(colTestKeys As Collection)
             this.ErroredCount = this.ErroredCount + 1
             LogTestResult strProcName, "ERROR", "red", dTest("durationMs")
             Log.Add "    " & dTest("errorMessage"), False
-        ElseIf this.AssertionCounter = 0 Then
-            dTest("status") = etsEmpty
-            this.EmptyCount = this.EmptyCount + 1
-            LogTestResult strProcName, "EMPTY", "gray", dTest("durationMs")
         ElseIf AnyAssertionFailed(this.AssertionResults) Then
+            ' A failure before a TestSkip still happened.
             dTest("status") = etsFailed
             this.FailedCount = this.FailedCount + 1
             LogTestResult strProcName, "FAIL", "red", dTest("durationMs")
             LogAssertionDetails this.AssertionResults
+        ElseIf Len(this.SkipReason) > 0 Then
+            dTest("status") = etsSkipped
+            dTest("errorMessage") = this.SkipReason
+            this.SkippedCount = this.SkippedCount + 1
+            LogTestResult strProcName, "SKIP", "orange", dTest("durationMs")
+            Log.Add "    " & this.SkipReason, False
+        ElseIf this.AssertionCounter = 0 Then
+            dTest("status") = etsEmpty
+            this.EmptyCount = this.EmptyCount + 1
+            LogTestResult strProcName, "EMPTY", "gray", dTest("durationMs")
         Else
             dTest("status") = etsPassed
             this.PassedCount = this.PassedCount + 1
@@ -884,6 +899,21 @@ End Sub
 
 
 '---------------------------------------------------------------------------------------
+' Procedure : RecordSkip
+' Author    : bclothier
+' Date      : 9/30/2026
+' Purpose   : Called by HandleTestSkip when the current test declares, through TestSkip,
+'           : that it cannot run here. The first reason given is kept.
+'---------------------------------------------------------------------------------------
+'
+Public Sub RecordSkip(ByVal strReason As String)
+    If Len(this.SkipReason) > 0 Then Exit Sub
+    If Len(strReason) = 0 Then strReason = T("Skipped (no reason given)")
+    this.SkipReason = strReason
+End Sub
+
+
+'---------------------------------------------------------------------------------------
 ' Procedure : GetResultsAsJson
 ' Author    : Adam Waller
 ' Date      : 5/7/2026
@@ -905,7 +935,7 @@ Public Function GetResultsAsJson(Optional ByVal strJUnitPath As String = vbNullS
             (this.FailedCount = 0 And this.ErroredCount = 0 And this.PassedCount > 0), _
         this.PassedCount, this.FailedCount, this.ErroredCount, this.EmptyCount, _
         this.TotalAssertions, this.PassedAssertions, this.FailedAssertions, _
-        strJUnitPath, strStatePath, strLogPath, strResultsPath)
+        strJUnitPath, strStatePath, strLogPath, strResultsPath, this.SkippedCount)
     modTestRunnerDiag.DiagEnd "results.json", "chars=" & Len(GetResultsAsJson)
     modTestRunnerDiag.DiagSize "results.json", Len(GetResultsAsJson)
 
@@ -1814,26 +1844,12 @@ End Function
 '---------------------------------------------------------------------------------------
 '
 Private Function StatusToString(lngStatus As Long) As String
-    Select Case lngStatus
-        Case etsPassed:  StatusToString = "PASSED"
-        Case etsFailed:  StatusToString = "FAILED"
-        Case etsErrored: StatusToString = "ERRORED"
-        Case etsEmpty:   StatusToString = "EMPTY"
-        Case Else:       StatusToString = "PENDING"
-    End Select
+    StatusToString = modTestState.TestStatusName(lngStatus)
 End Function
 
 
 Private Function StringToStatus(ByVal strStatus As String) As eTestStatus
-
-    Select Case UCase$(Trim$(strStatus))
-        Case "PASSED":  StringToStatus = etsPassed
-        Case "FAILED":  StringToStatus = etsFailed
-        Case "ERRORED": StringToStatus = etsErrored
-        Case "EMPTY":   StringToStatus = etsEmpty
-        Case Else:      StringToStatus = etsPending
-    End Select
-
+    StringToStatus = modTestState.TestStatusFromName(strStatus)
 End Function
 
 
@@ -1999,6 +2015,8 @@ Private Sub AccumulateCountsFromTest(ByVal dTest As Dictionary)
             this.ErroredCount = this.ErroredCount + 1
         Case etsEmpty
             this.EmptyCount = this.EmptyCount + 1
+        Case etsSkipped
+            this.SkippedCount = this.SkippedCount + 1
         Case Else
             Exit Sub
     End Select
@@ -2025,7 +2043,7 @@ End Sub
 ' Date      : 8/28/2026
 ' Purpose   : Compact MCP/CLI stream. Fast passes accumulate as dots and POST
 '           : on a 200ms timer so a burst of cheap tests is one callback.
-'           : A named line (pass >= 1s, FAIL/ERROR/EMPTY) takes any pending
+'           : A named line (pass >= 1s, FAIL/ERROR/EMPTY/SKIP) takes any pending
 '           : dots in the same POST.
 '---------------------------------------------------------------------------------------
 '
@@ -2053,7 +2071,7 @@ Private Sub McpNoteTest(ByVal strTestKey As String, ByVal dTest As Dictionary)
     If lngMs > 0 Then strLine = strLine & "  " & FormatDuration(lngMs)
     McpLogLine strLine
 
-    If lngStatus = etsErrored Then
+    If lngStatus = etsErrored Or lngStatus = etsSkipped Then
         If dTest.Exists("errorMessage") Then
             If Len(CStr(dTest("errorMessage"))) > 0 Then
                 McpLogLine "    " & CStr(dTest("errorMessage"))
@@ -2129,6 +2147,7 @@ Private Function McpStatusTag(ByVal lngStatus As Long) As String
         Case etsFailed:  McpStatusTag = "FAIL"
         Case etsErrored: McpStatusTag = "ERROR"
         Case etsEmpty:   McpStatusTag = "EMPTY"
+        Case etsSkipped: McpStatusTag = "SKIP"
         Case Else:       McpStatusTag = "PEND"
     End Select
 End Function
@@ -2175,7 +2194,8 @@ Private Sub LogRunSummary()
     Dim lngTotal As Long
     Dim dblElapsed As Double
 
-    lngTotal = this.PassedCount + this.FailedCount + this.ErroredCount + this.EmptyCount
+    lngTotal = this.PassedCount + this.FailedCount + this.ErroredCount + this.EmptyCount + _
+        this.SkippedCount
     dblElapsed = Round((Perf.MicroTimer - this.RunStartTime), 3)
 
     With Log
@@ -2191,6 +2211,8 @@ Private Sub LogRunSummary()
             IIf(this.ErroredCount > 0, "red", vbNullString)
         LogSummaryLine "  Empty:        ", CStr(this.EmptyCount), _
             IIf(this.EmptyCount > 0, "gray", vbNullString)
+        LogSummaryLine "  Skipped:      ", CStr(this.SkippedCount), _
+            IIf(this.SkippedCount > 0, "orange", vbNullString)
         .Add "  Elapsed:      " & FormatDuration(CLng(dblElapsed * 1000))
         .Spacer True, SPACER_LEN
     End With
@@ -2358,6 +2380,7 @@ Private Sub ResetCounts()
     this.FailedCount = 0
     this.ErroredCount = 0
     this.EmptyCount = 0
+    this.SkippedCount = 0
     this.TotalAssertions = 0
     this.PassedAssertions = 0
     this.FailedAssertions = 0
