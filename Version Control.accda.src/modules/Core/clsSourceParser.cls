@@ -1203,11 +1203,14 @@ Private Sub CloseBlock(intSanitizeColors As eSanitizeLevel)
     Dim strKey As String
     Dim varBase As Variant
 
-    ' Skip if we are not using aggressive color sanitize
-    If intSanitizeColors <= eslNone Then Exit Sub
-
     ' Bail out if we don't have a block to review
     If this.colBlocks.Count = 0 Then Exit Sub
+
+    ' Without color sanitizing there is nothing to review, but the block still closes.
+    If intSanitizeColors <= eslNone Then
+        this.colBlocks.Remove this.colBlocks.Count
+        Exit Sub
+    End If
     Set dBlock = this.colBlocks(this.colBlocks.Count)
 
     ' Skip if we are not using themes for this control (UseTheme=0)

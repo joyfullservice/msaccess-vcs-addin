@@ -375,6 +375,19 @@ Public Sub TestSanitizeReport_KeepsRemainingProperties()
 End Sub
 
 
+' With color sanitizing off there is nothing to review when a block closes, but the
+' block must still come off the stack. Leaving it there logged an "unclosed blocks"
+' warning for every form and report exported with that setting.
+Public Sub TestSanitizeReport_ColorsOffClosesEveryBlock()
+    Dim lngStart As Long
+    Dim strOut As String
+    lngStart = Log.ErrorJournalCount
+    strOut = SanitizeReport(EdgeAndColorReport, intColors:=eslNone)
+    TestAssert Log.GetErrorJournalSince(lngStart).Count = 0, "no unclosed-block warning"
+    TestAssert InStr(strOut, "DatasheetGridlinesColor =") > 0, "themed color kept with color sanitizing off"
+End Sub
+
+
 Private Function SanitizeForm(strContent As String, _
     Optional lngFormat As Long = EFV_5_1_0, _
     Optional intSanitize As eSanitizeLevel = eslStandard, _
