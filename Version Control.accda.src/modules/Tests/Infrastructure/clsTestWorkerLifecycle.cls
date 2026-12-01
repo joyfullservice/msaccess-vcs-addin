@@ -199,3 +199,70 @@ Private Function WriteTokenFile(strToken As String) As String
         WriteFile strToken, WriteTokenFile
     End If
 End Function
+
+
+Public Sub TestTimeoutSeverityWarnsOnlyForTheAccessibilityCheck()
+
+    Dim cWorker As clsWorker
+    Dim varAction As Variant
+
+    Set cWorker = New clsWorker
+    TestAssert cWorker.TimeoutSeverity("CheckDatabaseAccessible") = eelWarning, _
+        "a timed-out accessibility check is a warning"
+
+    For Each varAction In Array("SaveVbaProject", "Uninstall", "BuildAndInstall", _
+        "All", "NoSuchAction", vbNullString)
+        TestAssert cWorker.TimeoutSeverity(CStr(varAction)) = eelError, _
+            "a timed-out '" & varAction & "' job is an error"
+    Next varAction
+
+End Sub
+
+
+Public Sub TestExpiredAccessibilityCheckLogsWarningNotError()
+
+    Dim cWorker As clsWorker
+    Dim cJob As clsJob
+    Dim lngErrors As Long
+    Dim lngWarnings As Long
+
+    ' Already past its own deadline, so the per-job timeout expires it.
+    Set cWorker = New clsWorker
+    Set cJob = cWorker.QueueFileResultJob("lifecycle-expired", "CheckDatabaseAccessible", _
+        WriteTokenFile(vbNullString), 0)
+    TestAssert Not cJob Is Nothing, "job was queued"
+
+    lngErrors = Log.ErrorCount
+    lngWarnings = Log.WarningCount
+    cWorker.WaitForQueue 5, "CheckDatabaseAccessible", 0.05
+
+    TestAssert Not cWorker.Queue.Exists(cJob.KeyHash), "the expired job left the queue"
+    TestAssert IsEmpty(cJob.Result), "its result is left unknown for the caller"
+    TestAssert Log.ErrorCount = lngErrors, "no error was logged"
+    TestAssert Log.WarningCount = lngWarnings + 1, "one warning was logged"
+
+End Sub
+
+
+Public Sub TestQueueTimeoutOnAccessibilityCheckLogsWarning()
+
+    Dim cWorker As clsWorker
+    Dim cJob As clsJob
+    Dim lngErrors As Long
+    Dim lngWarnings As Long
+
+    ' A distant job deadline, so the overall wait gives up first.
+    Set cWorker = New clsWorker
+    Set cJob = cWorker.QueueFileResultJob("lifecycle-wait", "CheckDatabaseAccessible", _
+        WriteTokenFile(vbNullString), 60)
+    TestAssert Not cJob Is Nothing, "job was queued"
+
+    lngErrors = Log.ErrorCount
+    lngWarnings = Log.WarningCount
+    cWorker.WaitForQueue 0.2, "CheckDatabaseAccessible", 0.05
+
+    TestAssert Not cWorker.Queue.Exists(cJob.KeyHash), "the abandoned job was expired"
+    TestAssert Log.ErrorCount = lngErrors, "no error was logged"
+    TestAssert Log.WarningCount = lngWarnings + 1, "one warning was logged"
+
+End Sub

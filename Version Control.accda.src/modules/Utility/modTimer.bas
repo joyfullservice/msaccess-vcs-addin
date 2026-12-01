@@ -142,10 +142,11 @@ Public Sub SetTimer(strOperation As String, _
     SaveSetting PROJECT_NAME, TimerSection, "Param2", strParam2
     SaveSetting PROJECT_NAME, TimerSection, REG_TIMER_OP_TOKEN, strOpToken
 
-    ' Save ID to registry before setting the timer
     SaveSetting PROJECT_NAME, TimerSection, "Operation", strOperation
-    SaveSetting PROJECT_NAME, TimerSection, "TimerID", m_lngTimerID
     m_lngTimerID = ApiSetTimer(0, 0, 1000 * sngSeconds, AddressOf WinAPITimerCallback)
+
+    ' KillTimer falls back to this copy once a reset has cleared m_lngTimerID.
+    SaveSetting PROJECT_NAME, TimerSection, "TimerID", m_lngTimerID
 
 End Sub
 

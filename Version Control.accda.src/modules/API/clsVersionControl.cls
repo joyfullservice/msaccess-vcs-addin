@@ -1986,7 +1986,8 @@ Public Function RunVBA(ByVal strCode As String) As String
     On Error GoTo ErrHandler
 
     Set dResult = New Dictionary
-    strModuleName = MCP_TEMP_MODULE_PREFIX & Format$(Timer * 100, "0")
+    ' Unique per call: a clock-based name collides when two calls land in one tick.
+    strModuleName = MCP_TEMP_MODULE_PREFIX & UniqueHashSuffix(MCP_TEMP_MODULE_PREFIX)
 
     ' Check permission
     If Not Options.McpAllowRunVBA Then
