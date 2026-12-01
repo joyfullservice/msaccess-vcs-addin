@@ -83,6 +83,18 @@ Private Const ALERTTEXT_LEGACY As String = _
     "53007400720028005b0041006c0065007200740050006100720061006d007300" & _
     "5d002c0027005b0062005d003b00270029003e00300000000000"
 
+' --- Combo box: one expression rule "[id]=2", green BackColor (issue #828) ---
+' Captured from Access SaveAsText of a VBA-formatted combo box. Access writes a combo
+' box's legacy block and GUID block before its Name line, and its CF14 block after it.
+Private Const COMBO_LEGACY As String = _
+    "0100000072000000010000000100000000000000000000000700000001000000" & _
+    "0000000000ff0000000000000000000000000000000000000000000000000000" & _
+    "0000000000000000000000000000000000000000000000000000000000000000" & _
+    "5b00690064005d003d003200000000000000"
+Private Const COMBO_CF14 As String = _
+    "0100010000000100000000000000010000000000000000ff0000060000005b00" & _
+    "690064005d003d00320000000000000000000000ff00000000000000000000"
+
 ' --- Field-value operator fixtures (issue #725) ---
 ' Captured from Access SaveAsText for a single field-value rule on one text box, one
 ' capture per AcFormatConditionOperator. BackColor = red RGB(255,0,0), Expression1 = "1"
@@ -745,6 +757,72 @@ End Sub
 
 
 '---------------------------------------------------------------------------------------
+' Procedure : TestSanitizeComboLegacyBeforeName
+' Purpose   : A combo box's legacy block comes before its Name line, with a GUID block
+'           : in between. Both CF blocks are stripped and keyed to the combo box, not to
+'           : the control before it (issue #828: the legacy block was left inline).
+'---------------------------------------------------------------------------------------
+'
+Public Sub TestSanitizeComboLegacyBeforeName()
+
+    Dim cParser As clsSourceParser
+    Dim dFormats As Dictionary
+    Dim strOut As String
+
+    Set cParser = SanitizeWithCF(BuildControl("txtPlain", vbNullString) & vbCrLf & _
+        BuildComboControl("cboPick", COMBO_LEGACY, COMBO_CF14), strOut)
+    Set dFormats = cParser.GetConditionalFormats
+
+    TestAssert InStr(strOut, "ConditionalFormat") = 0, "no inline CF block left"
+    TestAssert dFormats.Count = 1, "one JSON entry"
+    TestAssert dFormats.Exists("cboPick"), "entry keyed to the combo box"
+    If dFormats.Exists("cboPick") Then
+        TestAssert dFormats("cboPick")("Rules")(1)("Expression1") = "[id]=2", "combo rule decoded"
+    End If
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : TestSanitizeComboLegacyOnlyStaysInline
+' Purpose   : A combo box with only a legacy block before its Name (Access 2000 format)
+'           : keeps the block inline, like any legacy-only control.
+'---------------------------------------------------------------------------------------
+'
+Public Sub TestSanitizeComboLegacyOnlyStaysInline()
+
+    Dim cParser As clsSourceParser
+    Dim strOut As String
+
+    Set cParser = SanitizeWithCF(BuildComboControl("cboPick", COMBO_LEGACY, vbNullString), strOut)
+
+    TestAssert InStr(strOut, "ConditionalFormat = Begin") > 0, "legacy-only block remains inline"
+    TestAssert cParser.GetConditionalFormats.Count = 0, "legacy-only block omits JSON entry"
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : TestSanitizeUnnamedControlKeepsInline
+' Purpose   : A control block with no Name line, such as a form's default-control block,
+'           : has no key for a JSON entry, so its CF blocks stay inline.
+'---------------------------------------------------------------------------------------
+'
+Public Sub TestSanitizeUnnamedControlKeepsInline()
+
+    Dim cParser As clsSourceParser
+    Dim strOut As String
+
+    Set cParser = SanitizeWithCF(BuildComboControl(vbNullString, COMBO_LEGACY, COMBO_CF14), strOut)
+
+    TestAssert InStr(strOut, "ConditionalFormat = Begin") > 0, "unnamed legacy block remains inline"
+    TestAssert InStr(strOut, "ConditionalFormat14 = Begin") > 0, "unnamed CF14 block remains inline"
+    TestAssert cParser.GetConditionalFormats.Count = 0, "unnamed control omits JSON entry"
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
 ' Procedure : TestDecodeMultiRule
 ' Purpose   : A three-rule block decodes to the expected rule types in order.
 '---------------------------------------------------------------------------------------
@@ -891,6 +969,57 @@ Public Sub TestMergeLeavesInlineWhenNoJson()
 End Sub
 
 
+'---------------------------------------------------------------------------------------
+' Procedure : TestMergeStripsComboBlockBeforeName
+' Purpose   : A combo box's stale inline block before its Name line is replaced by the
+'           : JSON rebuild. Source exported by 5.1.0 can carry one (issue #828), and
+'           : keeping it beside the rebuilt block left two legacy blocks.
+'---------------------------------------------------------------------------------------
+'
+Public Sub TestMergeStripsComboBlockBeforeName()
+
+    Dim cParser As clsSourceParser
+    Dim strForm As String
+    Dim strOut As String
+
+    strForm = BuildControl("txtPlain", vbNullString) & vbCrLf & _
+        BuildComboControl("cboPick", "cccc0000", vbNullString)
+
+    Set cParser = New clsSourceParser
+    cParser.LoadString strForm, edbForm
+    cParser.MergeConditionalFormat BuildCFJson("cboPick", COMBO_CF14)
+    strOut = cParser.GetOutput
+
+    TestAssert InStr(strOut, "cccc0000") = 0, "stale block before Name removed"
+    TestAssert CountOccurrences(strOut, "ConditionalFormat = Begin") = 1, "single legacy block"
+    TestAssert CountOccurrences(strOut, "ConditionalFormat14 = Begin") = 1, "single CF14 block"
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : TestMergeKeepsComboBlockWithoutJson
+' Purpose   : A combo box's inline block before its Name belongs to the combo box, so it
+'           : survives when only the control before it has a JSON entry.
+'---------------------------------------------------------------------------------------
+'
+Public Sub TestMergeKeepsComboBlockWithoutJson()
+
+    Dim cParser As clsSourceParser
+    Dim strForm As String
+
+    strForm = BuildControl("Text9", vbNullString) & vbCrLf & _
+        BuildComboControl("cboPick", "dddd0000", vbNullString)
+
+    Set cParser = New clsSourceParser
+    cParser.LoadString strForm, edbForm
+    cParser.MergeConditionalFormat BuildCFJson("Text9", TEXT9_CF14)
+
+    TestAssert InStr(cParser.GetOutput, "dddd0000") > 0, "combo block without JSON kept"
+
+End Sub
+
+
 ' ===================================================================================
 ' Helpers (parameterized, so not discovered as tests)
 ' ===================================================================================
@@ -1020,6 +1149,82 @@ End Function
 '
 Private Function BuildControlWithLegacy(strName As String, strLegacyHex As String) As String
     BuildControlWithLegacy = BuildControl(strName, strLegacyHex, "ConditionalFormat")
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : BuildComboControl
+' Purpose   : Build a combo box block in the order Access writes one: legacy block, GUID
+'           : block, Name, then CF14 block. Empty arguments omit that part.
+'---------------------------------------------------------------------------------------
+'
+Private Function BuildComboControl(strName As String, strLegacyHex As String, _
+                                   strCF14Hex As String) As String
+
+    Dim cData As clsConcat
+
+    Set cData = New clsConcat
+    cData.AppendOnAdd = vbCrLf
+    cData.Add "    Begin ComboBox"
+    If Len(strLegacyHex) > 0 Then
+        cData.Add "        ConditionalFormat = Begin"
+        cData.Add "            0x" & strLegacyHex
+        cData.Add "        End"
+    End If
+    cData.Add "        GUID = Begin"
+    cData.Add "            0x8b3d457249f9814cae6fcfb16e06d15b"
+    cData.Add "        End"
+    If Len(strName) > 0 Then cData.Add "        Name =""" & strName & """"
+    If Len(strCF14Hex) > 0 Then
+        cData.Add "        ConditionalFormat14 = Begin"
+        cData.Add "            0x" & strCF14Hex
+        cData.Add "        End"
+    End If
+    cData.Add "    End"
+    cData.Remove Len(vbCrLf)
+    BuildComboControl = cData.GetStr
+
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : SanitizeWithCF
+' Purpose   : Sanitize form content with conditional formatting decode enabled, and
+'           : return the parser so the caller can read the captured formats.
+'---------------------------------------------------------------------------------------
+'
+Private Function SanitizeWithCF(strForm As String, ByRef strOut As String) As clsSourceParser
+
+    Dim lngOldFormat As Long
+    Dim intOldSanitize As eSanitizeLevel
+    Dim intOldColors As eSanitizeLevel
+    Dim blnOldDecode As Boolean
+
+    lngOldFormat = Options.ExportFormatVersion
+    intOldSanitize = Options.SanitizeLevel
+    intOldColors = Options.SanitizeColors
+    blnOldDecode = Options.DecodeConditionalFormatting
+
+    On Error GoTo ErrHandler
+    Options.ExportFormatVersion = EFV_5_0_0
+    Options.SanitizeLevel = eslStandard
+    Options.SanitizeColors = eslMinimal
+    Options.DecodeConditionalFormatting = True
+    Set SanitizeWithCF = New clsSourceParser
+    SanitizeWithCF.LoadString strForm, edbForm
+    SanitizeWithCF.ObjectName = "frmTest"
+    strOut = SanitizeWithCF.Sanitize(ectObjectDefinition)
+
+CleanUp:
+    ' Options is shared by every later test, so it is restored even when sanitizing fails.
+    Options.ExportFormatVersion = lngOldFormat
+    Options.SanitizeLevel = intOldSanitize
+    Options.SanitizeColors = intOldColors
+    Options.DecodeConditionalFormatting = blnOldDecode
+    Exit Function
+
+ErrHandler:
+    Resume CleanUp
 End Function
 
 

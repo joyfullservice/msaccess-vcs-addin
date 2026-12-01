@@ -29,6 +29,12 @@ Behavior:
   `ConditionalFormat` block is left inline because the JSON decoder requires CF14.
 - On **import**, both binary blocks are rebuilt from the JSON model and reinserted into
   each matching control, anchored immediately after the control's `Name` property line.
+- **A block can come before `Name`.** Access writes a combo box's legacy block, then a
+  `GUID` block, *before* its `Name` line, and the CF14 block after it (issue #828). Export
+  holds blocks captured before `Name` under a placeholder key unique to that control and
+  renames it when `Name` arrives; a control that never names itself keeps its blocks
+  inline. Import reads each control's name ahead from its `Begin` line, so a stale block
+  before `Name` is matched to the right control.
 - **The JSON is authoritative.** If a control has a JSON entry, any inline
   `ConditionalFormat` / `ConditionalFormat14` block still present in the source for that
   control is stripped before the rebuilt block is injected. This prevents duplicate blocks

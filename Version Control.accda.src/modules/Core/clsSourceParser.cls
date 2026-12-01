@@ -291,8 +291,8 @@ Public Sub MergeConditionalFormat(strJson As String)
     ' The JSON is authoritative: for any control that has a JSON entry, drop any inline
     ' binary block already in the source so the two representations can't both survive
     ' (avoids duplicate blocks and makes the merge idempotent). Controls that have no
-    ' JSON entry keep their inline block untouched. This relies on the control's Name
-    ' property preceding its CF blocks, the same ordering the export capture assumes.
+    ' JSON entry keep their inline block untouched. Combo boxes write their legacy
+    ' block before Name, so each control's name is read ahead from its Begin line.
     Perf.OperationStart "Merge Conditional Formatting"
     Set cData = New clsConcat
     cData.AppendOnAdd = vbCrLf
@@ -312,7 +312,9 @@ Public Sub MergeConditionalFormat(strJson As String)
             this.blnOutputModified = True
         Else
             cData.Add CStr(strLine)
-            If StartsWith(strTLine, "Name =""") Then
+            If StartsWith(strTLine, "Begin ") Then
+                strName = PeekControlName(varLines, lngLine)
+            ElseIf StartsWith(strTLine, "Name =""") Then
                 strName = ExtractControlName(strTLine)
                 If dControls.Exists(strName) Then
                     intIndent = GetIndent(strLine)
@@ -401,22 +403,28 @@ End Sub
 
 
 '---------------------------------------------------------------------------------------
-' Procedure : FixUnnamedCFBlock
+' Procedure : NameCFControl
 ' Author    : Hans Schupp
 ' Date      : 11/2/2026
-' Purpose   : Rename an "unnamed" CF block after the Name property is available
+' Purpose   : Set the current control's name, moving any CF blocks captured before the
+'           : Name line from the control's placeholder key to its real name.
 '---------------------------------------------------------------------------------------
 '
-Private Sub FixUnnamedCFBlock()
+Private Sub NameCFControl(strName As String)
 
     Dim dControl As Dictionary
+    Dim strPending As String
 
+    strPending = this.strCFControl
+    this.strCFControl = strName
     If this.dConditionalFormat Is Nothing Then Exit Sub
-    If this.strCFControl = CF_UNNAMED_BLOCK Or Len(this.strCFControl) = 0 Then Exit Sub ' paranoia
-    If Not this.dConditionalFormat.Exists(CF_UNNAMED_BLOCK) Then Exit Sub
-    Set dControl = this.dConditionalFormat(CF_UNNAMED_BLOCK)
-    this.dConditionalFormat.Remove CF_UNNAMED_BLOCK
-    this.dConditionalFormat.Add this.strCFControl, dControl
+    If Not StartsWith(strPending, CF_UNNAMED_BLOCK) Then Exit Sub
+    If Not this.dConditionalFormat.Exists(strPending) Then Exit Sub
+    ' Left under the placeholder, the blocks stay inline instead of merging into another entry.
+    If this.dConditionalFormat.Exists(strName) Then Exit Sub
+    Set dControl = this.dConditionalFormat(strPending)
+    this.dConditionalFormat.Remove strPending
+    this.dConditionalFormat.Add strName, dControl
 
 End Sub
 
@@ -455,8 +463,6 @@ Private Sub ResolveCapturedConditionalFormats()
     Dim varKey As Variant
     Dim dControl As Dictionary
     Dim cCF As clsConditionalFormat
-    Dim colSkip As Collection
-    Dim varLine As Variant
     Dim blnDecoded As Boolean
     Dim blnCF14 As Boolean
 
@@ -464,30 +470,49 @@ Private Sub ResolveCapturedConditionalFormats()
 
     For Each varKey In this.dConditionalFormat.Keys
         Set dControl = this.dConditionalFormat(varKey)
-        blnCF14 = dControl.Exists("CF14")
-        blnDecoded = False
-        If blnCF14 Then
-            Set cCF = New clsConditionalFormat
-            If cCF.LoadFromCF14Hex(CStr(dControl("CF14"))) And cCF.HasRules Then
-                Set dControl("Decoded") = cCF.GetDictionary
-                blnDecoded = True
-            End If
-        End If
-        If Not blnDecoded Then
-            If dControl.Exists("SkipLines") Then
-                Set colSkip = dControl("SkipLines")
-                For Each varLine In colSkip
-                    m_blnSkipLine(CLng(varLine)) = False
-                Next varLine
-            End If
+        If StartsWith(CStr(varKey), CF_UNNAMED_BLOCK) Then
+            ' The control never named itself, so there is no key for a JSON entry.
+            RestoreCFLines dControl
+            this.dConditionalFormat.Remove varKey
+        Else
+            blnCF14 = dControl.Exists("CF14")
+            blnDecoded = False
             If blnCF14 Then
-                Log.Add T("Conditional formatting on control {0} in {1} could not be decoded; keeping inline binary blocks.", _
-                    var0:=CStr(varKey), var1:=Nz2(Me.ObjectName, FSO.GetFileName(this.strFilePath)))
-                dControl.Remove "CF14"
+                Set cCF = New clsConditionalFormat
+                If cCF.LoadFromCF14Hex(CStr(dControl("CF14"))) And cCF.HasRules Then
+                    Set dControl("Decoded") = cCF.GetDictionary
+                    blnDecoded = True
+                End If
             End If
-            If dControl.Exists("Legacy") Then dControl.Remove "Legacy"
+            If Not blnDecoded Then
+                RestoreCFLines dControl
+                If blnCF14 Then
+                    Log.Add T("Conditional formatting on control {0} in {1} could not be decoded; keeping inline binary blocks.", _
+                        var0:=CStr(varKey), var1:=Nz2(Me.ObjectName, FSO.GetFileName(this.strFilePath)))
+                    dControl.Remove "CF14"
+                End If
+                If dControl.Exists("Legacy") Then dControl.Remove "Legacy"
+            End If
         End If
     Next varKey
+
+End Sub
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : RestoreCFLines
+' Purpose   : Keep a control's captured CF blocks inline by clearing their skip-line
+'           : entries.
+'---------------------------------------------------------------------------------------
+'
+Private Sub RestoreCFLines(dControl As Dictionary)
+
+    Dim varLine As Variant
+
+    If Not dControl.Exists("SkipLines") Then Exit Sub
+    For Each varLine In dControl("SkipLines")
+        m_blnSkipLine(CLng(varLine)) = False
+    Next varLine
 
 End Sub
 
@@ -544,6 +569,36 @@ Private Function ExtractControlName(strTLine As String) As String
         lngEnd = InStrRev(strTLine, """")
         If lngEnd > lngStart Then ExtractControlName = Mid$(strTLine, lngStart + 1, lngEnd - lngStart - 1)
     End If
+End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : PeekControlName
+' Purpose   : Return the Name of the control whose block opens on lngBegin. Stops at
+'           : the control's End or its first nested block, whose names belong to
+'           : child controls such as an attached label.
+'---------------------------------------------------------------------------------------
+'
+Private Function PeekControlName(ByRef varLines As Variant, lngBegin As Long) As String
+
+    Dim lngLine As Long
+    Dim intIndent As Integer
+    Dim strTLine As String
+
+    intIndent = GetIndent(varLines(lngBegin))
+    For lngLine = lngBegin + 1 To UBound(varLines)
+        strTLine = Trim$(varLines(lngLine))
+        If StartsWith(strTLine, "Name =""") Then
+            PeekControlName = ExtractControlName(strTLine)
+            Exit For
+        ElseIf strTLine = "Begin" Or StartsWith(strTLine, "Begin ") Then
+            Exit For
+        ElseIf strTLine = "End" Then
+            ' Binary property blocks close with End too, at a deeper indent.
+            If GetIndent(varLines(lngLine)) <= intIndent Then Exit For
+        End If
+    Next lngLine
+
 End Function
 
 
@@ -731,7 +786,7 @@ Private Function SanitizeObject() As String 'strPath As String, blnReturnHash As
 
                 ' Per-control conditional formatting blocks. When enabled, capture the
                 ' hex content for serialization to the companion JSON and strip it from
-                ' the source file. Requires a known control name (see Name tracking below).
+                ' the source file. Requires a control block (see Name tracking below).
                 Case "ConditionalFormat = Begin", "ConditionalFormat14 = Begin"
                     If blnStripCF And Len(this.strCFControl) > 0 Then
                         blnInsideCFBlock = True
@@ -774,17 +829,6 @@ Private Function SanitizeObject() As String 'strPath As String, blnReturnHash As
                     Else
                         ' Check for theme color index
                         CloseBlock intSanitizeColors
-                    End If
-                    ' handle name for CF blocks (should not happen under normal circumstances)
-                    If Not this.dConditionalFormat Is Nothing Then
-                        If this.dConditionalFormat.Exists(CF_UNNAMED_BLOCK) Then
-                            Log.Error eelWarning, MultiReplace( _
-                                "Found ConditionalFormat block without Name in ${File} (before line ${Line}).", _
-                                "${Line}", lngLine, _
-                                "${File}", this.strFilePath), _
-                                ModuleName(Me) & ".SanitizeObject"
-                            this.dConditionalFormat.Remove CF_UNNAMED_BLOCK
-                        End If
                     End If
 
                 ' See if this file is from a report object
@@ -894,7 +938,9 @@ Private Function SanitizeObject() As String 'strPath As String, blnReturnHash As
                                 (StrComp(strTLine, "Begin Tab", vbBinaryCompare) = 0)
                         End If
                         BeginBlock Mid$(strTLine, 7)
-                        this.strCFControl = CF_UNNAMED_BLOCK
+                        ' Combo boxes write their legacy CF block before Name, so hold
+                        ' blocks under a key unique to this control until Name arrives.
+                        If blnStripCF Then this.strCFControl = CF_UNNAMED_BLOCK & lngLine
                     ElseIf EndsWith(strTLine, " = Begin") Then
                         BeginBlock
                     Else
@@ -919,12 +965,7 @@ Private Function SanitizeObject() As String 'strPath As String, blnReturnHash As
                         ' Track the current control name so conditional formatting
                         ' blocks can be keyed correctly in the companion JSON.
                         If blnStripCF Then
-                            If StartsWith(strTLine, "Name =""") Then
-                                this.strCFControl = ExtractControlName(strTLine)
-                                ' Link CF blocks then occurred up to this point
-                                ' to the now known control name.
-                                FixUnnamedCFBlock
-                            End If
+                            If StartsWith(strTLine, "Name =""") Then NameCFControl ExtractControlName(strTLine)
                         End If
 
                         ' Check for color properties
