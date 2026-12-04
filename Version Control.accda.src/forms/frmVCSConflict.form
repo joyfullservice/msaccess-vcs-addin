@@ -633,8 +633,8 @@ Begin Form
                     Height =960
                     FontSize =10
                     Name ="lblHeaderExplain"
-                    Caption ="WARNING: The following changes may be overwritten. Please select how you would \015"
-                        "\012like to proceed."
+                    Caption ="WARNING: The following changes may be overwritten. Please select how you would l"
+                        "ike to proceed."
                     HorizontalAnchor =1
                     ForeThemeColorIndex =1
                     ForeTint =100.0

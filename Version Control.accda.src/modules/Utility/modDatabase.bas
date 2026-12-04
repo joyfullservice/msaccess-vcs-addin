@@ -921,7 +921,7 @@ Public Function RunProcInCurrentProject(strSubName As String, _
     If InStr(strSub, "(") > 0 Then
         MsgBox2 T("Unable to Run Command"), _
             T("Parameters are not supported for this command."), _
-            T("If you need to use parameters, please create a wrapper sub or function with" & vbCrLf & _
+            T("If you need to use parameters, please create a wrapper sub or function with " & _
             "no parameters that you can call instead of {0}.", var0:=strSubName), vbExclamation
         Exit Function
     End If

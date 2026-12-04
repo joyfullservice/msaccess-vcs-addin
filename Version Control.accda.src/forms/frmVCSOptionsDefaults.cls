@@ -92,7 +92,7 @@ Private Sub cmdSaveAsDefault_Click()
     If strPath <> vbNullString Then
         If InStr(1, strPath, "%dbName%", vbTextCompare) < 1 Then
             MsgBox2 T("Invalid Export Path for Default"), _
-                T("If you specify an absolute or relative Export Path as a default option," & vbCrLf & _
+                T("If you specify an absolute or relative Export Path as a default option, " & _
                 "you must include the %dbName% placeholder to keep the paths unique."), _
                 T("Please update the Export Path and try again."), vbExclamation
             Exit Sub

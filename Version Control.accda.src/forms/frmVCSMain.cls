@@ -118,7 +118,7 @@ Public Sub cmdBuild_Click()
 
     ' Make sure we use the add-in to build the add-in.
     If CodeProject.FullName = CurrentProject.FullName Then
-        MsgBox2 T("Build must be run from Add-In"), T("Instead of opening this form to build the add-in," & vbCrLf & _
+        MsgBox2 T("Build must be run from Add-In"), T("Instead of opening this form to build the add-in, " & _
             "please install and use the Version Control add-in from the Add-in menu"), , vbExclamation
         DoCmd.Hourglass False
         Exit Sub

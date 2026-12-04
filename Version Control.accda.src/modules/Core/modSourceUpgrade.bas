@@ -33,7 +33,7 @@ Public Sub CheckForLegacyModules()
             MsgBox2 T("Legacy Files not Needed"), _
                 T("Other forks of the MSAccessVCS project used additional VBA modules to export code.") & vbNewLine & _
                 T("This is no longer needed when using the installed Version Control Add-in.") & vbNewLine & vbNewLine & _
-                T("Feel free to remove the legacy VCS_* modules from your database project and enjoy" & vbNewLine & _
+                T("Feel free to remove the legacy VCS_* modules from your database project and enjoy " & _
                 "a simpler, cleaner code base for ongoing development.  :-)"), _
                 T("NOTE: This message can be disabled in 'Options -> Show Legacy Prompt'."), _
                 vbInformation, T("Just a Suggestion...")

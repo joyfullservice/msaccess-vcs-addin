@@ -826,20 +826,6 @@ msgstr ""
 "IN SOME MORE SECURE ENVIRONMENTS, YOU MAY NEED TO ADJUST ADDITIONAL "
 "OPTIONS TO USE THIS ADDIN."
 
-#: frmVCSInstall.lblSubheading
-msgid ""
-"Click the Install button to install or update the add-in.\n"
-"\n"
-"In some more secure environments,\n"
-"you may need to adjust additional\n"
-"options to use this addin."
-msgstr ""
-"CLICK THE INSTALL BUTTON TO INSTALL OR UPDATE THE ADD-IN.\n"
-"\n"
-"IN SOME MORE SECURE ENVIRONMENTS,\n"
-"YOU MAY NEED TO ADJUST ADDITIONAL\n"
-"OPTIONS TO USE THIS ADDIN."
-
 #: Form_frmVCSOptionsDefaults
 msgid ""
 "Click 'Yes' to apply the default options, or 'No' to leave the current "
@@ -1453,12 +1439,10 @@ msgstr "FALLING BACK TO CLOSING AND REOPENING THE DATABASE."
 #: modSourceUpgrade
 msgid ""
 "Feel free to remove the legacy VCS_* modules from your database project "
-"and enjoy\n"
-"a simpler, cleaner code base for ongoing development.  :-)"
+"and enjoy a simpler, cleaner code base for ongoing development.  :-)"
 msgstr ""
 "FEEL FREE TO REMOVE THE LEGACY VCS_* MODULES FROM YOUR DATABASE PROJECT "
-"AND ENJOY\n"
-"A SIMPLER, CLEANER CODE BASE FOR ONGOING DEVELOPMENT.  :-)"
+"AND ENJOY A SIMPLER, CLEANER CODE BASE FOR ONGOING DEVELOPMENT.  :-)"
 
 #: frmVCSOptionsGeneral.Label239(cboDiffTool)
 msgid "File Diff Tool:"
@@ -1619,19 +1603,17 @@ msgstr "IDENTIFIER MISMATCH: '{0}' DOES NOT MATCH '{1}'."
 #: modDatabase
 msgid ""
 "If you need to use parameters, please create a wrapper sub or function "
-"with\n"
-"no parameters that you can call instead of {0}."
+"with no parameters that you can call instead of {0}."
 msgstr ""
 "IF YOU NEED TO USE PARAMETERS, PLEASE CREATE A WRAPPER SUB OR FUNCTION "
-"WITH\n"
-"NO PARAMETERS THAT YOU CAN CALL INSTEAD OF {0}."
+"WITH NO PARAMETERS THAT YOU CAN CALL INSTEAD OF {0}."
 
 #: Form_frmVCSOptionsDefaults
 msgid ""
-"If you specify an absolute or relative Export Path as a default option,\n"
+"If you specify an absolute or relative Export Path as a default option, "
 "you must include the %dbName% placeholder to keep the paths unique."
 msgstr ""
-"IF YOU SPECIFY AN ABSOLUTE OR RELATIVE EXPORT PATH AS A DEFAULT OPTION,\n"
+"IF YOU SPECIFY AN ABSOLUTE OR RELATIVE EXPORT PATH AS A DEFAULT OPTION, "
 "YOU MUST INCLUDE THE %DBNAME% PLACEHOLDER TO KEEP THE PATHS UNIQUE."
 
 #: frmVCSOptionsTranslation.Label8
@@ -1713,11 +1695,11 @@ msgid "Installation"
 msgstr "INSTALLATION"
 
 msgid ""
-"Instead of opening this form to build the add-in,\n"
-"please install and use the Version Control add-in from the Add-in menu"
+"Instead of opening this form to build the add-in, please install and use "
+"the Version Control add-in from the Add-in menu"
 msgstr ""
-"INSTEAD OF OPENING THIS FORM TO BUILD THE ADD-IN,\n"
-"PLEASE INSTALL AND USE THE VERSION CONTROL ADD-IN FROM THE ADD-IN MENU"
+"INSTEAD OF OPENING THIS FORM TO BUILD THE ADD-IN, PLEASE INSTALL AND USE "
+"THE VERSION CONTROL ADD-IN FROM THE ADD-IN MENU"
 
 #: Form_frmVCSOptionsGeneral
 msgid "Invalid Export Folder"
@@ -3928,12 +3910,10 @@ msgstr ""
 #: frmVCSConflict.lblHeaderExplain
 msgid ""
 "WARNING: The following changes may be overwritten. Please select how you "
-"would \n"
-"like to proceed."
+"would like to proceed."
 msgstr ""
 "WARNING: THE FOLLOWING CHANGES MAY BE OVERWRITTEN. PLEASE SELECT HOW YOU "
-"WOULD \n"
-"LIKE TO PROCEED."
+"WOULD LIKE TO PROCEED."
 
 #: clsVersionControl
 msgid "Web Test Runner Unavailable"

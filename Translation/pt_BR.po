@@ -768,15 +768,6 @@ msgid ""
 "options to use this addin."
 msgstr ""
 
-#: frmVCSInstall.lblSubheading
-msgid ""
-"Click the Install button to install or update the add-in.\n"
-"\n"
-"In some more secure environments,\n"
-"you may need to adjust additional\n"
-"options to use this addin."
-msgstr ""
-
 #: Form_frmVCSOptionsDefaults
 msgid ""
 "Click 'Yes' to apply the default options, or 'No' to leave the current "
@@ -1359,8 +1350,7 @@ msgstr ""
 #: modSourceUpgrade
 msgid ""
 "Feel free to remove the legacy VCS_* modules from your database project "
-"and enjoy\n"
-"a simpler, cleaner code base for ongoing development.  :-)"
+"and enjoy a simpler, cleaner code base for ongoing development.  :-)"
 msgstr ""
 
 #: frmVCSOptionsGeneral.Label239(cboDiffTool)
@@ -1518,13 +1508,12 @@ msgstr ""
 #: modDatabase
 msgid ""
 "If you need to use parameters, please create a wrapper sub or function "
-"with\n"
-"no parameters that you can call instead of {0}."
+"with no parameters that you can call instead of {0}."
 msgstr ""
 
 #: Form_frmVCSOptionsDefaults
 msgid ""
-"If you specify an absolute or relative Export Path as a default option,\n"
+"If you specify an absolute or relative Export Path as a default option, "
 "you must include the %dbName% placeholder to keep the paths unique."
 msgstr ""
 
@@ -1599,8 +1588,8 @@ msgid "Installation"
 msgstr ""
 
 msgid ""
-"Instead of opening this form to build the add-in,\n"
-"please install and use the Version Control add-in from the Add-in menu"
+"Instead of opening this form to build the add-in, please install and use "
+"the Version Control add-in from the Add-in menu"
 msgstr ""
 
 #: Form_frmVCSOptionsGeneral
@@ -3644,8 +3633,7 @@ msgstr ""
 #: frmVCSConflict.lblHeaderExplain
 msgid ""
 "WARNING: The following changes may be overwritten. Please select how you "
-"would \n"
-"like to proceed."
+"would like to proceed."
 msgstr ""
 
 #: clsVersionControl
