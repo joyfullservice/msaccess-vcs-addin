@@ -266,7 +266,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =1440
-                            Width =2280
+                            Width =3180
                             Height =315
                             Name ="Label241"
                             Caption ="List of files to split:"
@@ -781,7 +781,7 @@ Begin Form
                     Left =7560
                     Top =1800
                     Width =2640
-                    Height =1905
+                    Height =2130
                     ForeColor =5324600
                     Name ="Label227"
                     Caption ="Use this tool to duplicate files while preserving commit history in Git.\015\012"
@@ -795,7 +795,7 @@ Begin Form
                     Left =7560
                     Top =5040
                     Width =2640
-                    Height =1560
+                    Height =1770
                     FontSize =9
                     ForeColor =5324600
                     Name ="Label242"
@@ -824,7 +824,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =5940
-                            Width =4620
+                            Width =6075
                             Height =315
                             Name ="Label244"
                             Caption ="Final Commit Message:"

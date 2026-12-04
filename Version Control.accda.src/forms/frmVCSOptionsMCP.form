@@ -212,7 +212,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =1740
-                            Width =3600
+                            Width =5550
                             Height =315
                             ForeColor =5324600
                             Name ="Label5"
@@ -227,7 +227,7 @@ Begin Form
                     Left =720
                     Top =2160
                     Width =5580
-                    Height =360
+                    Height =480
                     FontSize =10
                     Name ="Label6"
                     Caption ="Allows agents to load source files into the database via MCP."
@@ -245,7 +245,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =2700
-                            Width =3600
+                            Width =5550
                             Height =315
                             ForeColor =5324600
                             Name ="Label8"
@@ -260,7 +260,7 @@ Begin Form
                     Left =720
                     Top =3120
                     Width =5580
-                    Height =360
+                    Height =480
                     FontSize =10
                     Name ="Label9"
                     Caption ="Allows agents to call existing public VBA functions by name."
@@ -278,7 +278,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =3660
-                            Width =3600
+                            Width =5550
                             Height =315
                             ForeColor =5324600
                             Name ="Label11"
@@ -293,7 +293,7 @@ Begin Form
                     Left =720
                     Top =4080
                     Width =5580
-                    Height =360
+                    Height =480
                     FontSize =10
                     Name ="Label12"
                     Caption ="Allows agents to run SELECT queries via the add-in's DAO connection."
@@ -311,7 +311,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =4620
-                            Width =3600
+                            Width =5550
                             Height =315
                             ForeColor =5324600
                             Name ="Label14"

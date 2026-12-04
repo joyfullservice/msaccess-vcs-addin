@@ -309,7 +309,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =2280
-                            Width =5040
+                            Width =5775
                             Height =315
                             ForeColor =5324600
                             Name ="Label53"
@@ -388,7 +388,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =3420
-                            Width =5040
+                            Width =5775
                             Height =315
                             ForeColor =5324600
                             Name ="Label57"
@@ -467,7 +467,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =4560
-                            Width =5040
+                            Width =5775
                             Height =315
                             ForeColor =5324600
                             Name ="Label59"
@@ -546,7 +546,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =6300
-                            Width =5040
+                            Width =5775
                             Height =315
                             ForeColor =5324600
                             Name ="Label241"
@@ -625,7 +625,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =7500
-                            Width =4500
+                            Width =5775
                             Height =315
                             ForeColor =5324600
                             Name ="Label108"
@@ -650,7 +650,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =10140
-                            Width =4980
+                            Width =5475
                             Height =315
                             ForeColor =5324600
                             Name ="Label34"
@@ -675,7 +675,7 @@ Begin Form
                             OverlapFlags =85
                             Left =705
                             Top =11220
-                            Width =5115
+                            Width =5475
                             Height =315
                             ForeColor =5324600
                             Name ="Label36"
@@ -700,7 +700,7 @@ Begin Form
                             OverlapFlags =85
                             Left =705
                             Top =10680
-                            Width =4395
+                            Width =5475
                             Height =300
                             ForeColor =5324600
                             Name ="Label40"
@@ -728,7 +728,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =9180
-                            Width =1485
+                            Width =5790
                             Height =300
                             ForeColor =5324600
                             Name ="Label63"
@@ -753,7 +753,7 @@ Begin Form
                             OverlapFlags =85
                             Left =705
                             Top =11760
-                            Width =4935
+                            Width =5475
                             Height =285
                             ForeColor =5324600
                             Name ="Label68"
@@ -767,7 +767,7 @@ Begin Form
                     OverlapFlags =85
                     Left =420
                     Top =8700
-                    Width =5310
+                    Width =5775
                     Height =360
                     ForeColor =5324600
                     Name ="Label6"

@@ -232,7 +232,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =4500
-                            Width =1740
+                            Width =1800
                             Height =315
                             ForeColor =5324600
                             Name ="Label297"
@@ -386,7 +386,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =1620
-                            Width =3540
+                            Width =5190
                             Height =315
                             ForeColor =5324600
                             Name ="Label251"
