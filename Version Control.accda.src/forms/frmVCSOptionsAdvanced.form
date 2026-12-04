@@ -208,8 +208,8 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =240
-                    Width =5520
-                    Height =420
+                    Width =5700
+                    Height =720
                     FontSize =14
                     ForeColor =5324600
                     Name ="Label3"
@@ -252,7 +252,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =12720
-                            Width =5580
+                            Width =5700
                             Height =360
                             ForeColor =5324600
                             Name ="Label256"
@@ -266,7 +266,7 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =13200
-                    Width =5580
+                    Width =5700
                     Height =480
                     FontSize =10
                     Name ="lblTranslationExplanation"
@@ -300,7 +300,7 @@ Begin Form
                 Begin TextBox
                     OverlapFlags =87
                     IMESentenceMode =3
-                    Left =1920
+                    Left =2700
                     Top =5880
                     Width =1260
                     Height =315
@@ -312,7 +312,7 @@ Begin Form
                             OverlapFlags =93
                             Left =420
                             Top =5880
-                            Width =1500
+                            Width =2220
                             Height =315
                             ForeColor =5324600
                             Name ="Label9"
@@ -326,7 +326,7 @@ Begin Form
                     OverlapFlags =85
                     Left =420
                     Top =6300
-                    Width =5385
+                    Width =6000
                     Height =300
                     FontSize =10
                     Name ="Label10"
@@ -345,7 +345,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =5280
-                            Width =5580
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label219"
@@ -367,7 +367,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =14580
-                            Width =5580
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label215"
@@ -412,7 +412,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =7500
-                            Width =5580
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label14"
@@ -434,7 +434,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =7980
-                            Width =5580
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label16"
@@ -456,7 +456,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =8460
-                            Width =5580
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label18"
@@ -478,7 +478,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =8940
-                            Width =5580
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label20"
@@ -500,7 +500,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =15060
-                            Width =5580
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label23"
@@ -522,7 +522,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =15540
-                            Width =5580
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label223"
@@ -560,7 +560,7 @@ Begin Form
                     OverlapFlags =85
                     IMESentenceMode =3
                     ListWidth =1440
-                    Left =2100
+                    Left =2700
                     Top =10380
                     Width =1560
                     Height =315
@@ -575,7 +575,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =10380
-                            Width =1560
+                            Width =2220
                             Height =315
                             ForeColor =5324600
                             Name ="Label221"
@@ -589,7 +589,7 @@ Begin Form
                     OverlapFlags =85
                     Left =420
                     Top =10800
-                    Width =5820
+                    Width =6000
                     Height =360
                     FontSize =10
                     Name ="Label24"
@@ -609,7 +609,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =11340
-                            Width =5580
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label163"
@@ -645,9 +645,9 @@ Begin Form
                 Begin TextBox
                     OverlapFlags =85
                     IMESentenceMode =3
-                    Left =2340
+                    Left =2700
                     Top =1680
-                    Width =3420
+                    Width =3720
                     Height =315
                     TabIndex =1
                     Name ="txtDefaultTestFilter"
@@ -657,7 +657,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =1680
-                            Width =1740
+                            Width =2220
                             Height =315
                             ForeColor =5324600
                             Name ="Label32"
@@ -671,7 +671,7 @@ Begin Form
                     OverlapFlags =85
                     Left =420
                     Top =2100
-                    Width =5385
+                    Width =6000
                     Height =780
                     FontSize =10
                     Name ="Label33"
@@ -692,7 +692,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =3060
-                            Width =5580
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="lblUseWebTestRunner"
@@ -714,7 +714,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =3480
-                            Width =5580
+                            Width =5700
                             Height =300
                             ForeColor =5324600
                             Name ="lblExportTestResultsJUnit"
@@ -736,7 +736,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =3900
-                            Width =5580
+                            Width =5700
                             Height =300
                             ForeColor =5324600
                             Name ="lblExportTestResultsHtml"

@@ -403,7 +403,7 @@ Begin Form
                     OverlapFlags =85
                     Left =3720
                     Top =8040
-                    Width =1560
+                    Width =1980
                     TabIndex =2
                     Name ="cmdSeeDocs"
                     Caption ="See Docs..."

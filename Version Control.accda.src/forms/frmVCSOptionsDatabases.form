@@ -215,8 +215,8 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =240
-                    Width =5565
-                    Height =390
+                    Width =5700
+                    Height =720
                     FontSize =14
                     ForeColor =5324600
                     Name ="Label3"
@@ -255,7 +255,7 @@ Begin Form
                     ColumnCount =2
                     Left =420
                     Top =1740
-                    Width =5520
+                    Width =6000
                     Height =2880
                     TabIndex =1
                     Name ="lstDatabases"
@@ -270,7 +270,7 @@ Begin Form
                     OverlapFlags =85
                     Left =420
                     Top =4740
-                    Width =1320
+                    Width =1800
                     TabIndex =2
                     Name ="cmdDeleteDatabase"
                     Caption =" Delete"
@@ -333,9 +333,9 @@ Begin Form
                 End
                 Begin CommandButton
                     OverlapFlags =85
-                    Left =4740
+                    Left =4620
                     Top =4740
-                    Width =1200
+                    Width =1800
                     TabIndex =4
                     Name ="cmdAddDatabase"
                     Caption =" Add"
@@ -399,9 +399,9 @@ Begin Form
                 End
                 Begin CommandButton
                     OverlapFlags =85
-                    Left =3480
+                    Left =2700
                     Top =4740
-                    Width =1140
+                    Width =1800
                     TabIndex =3
                     Name ="cmdEditDatabase"
                     Caption =" Edit..."
@@ -467,7 +467,7 @@ Begin Form
                     OverlapFlags =85
                     Left =420
                     Top =6120
-                    Width =5760
+                    Width =6000
                     Height =2580
                     ForeColor =5324600
                     Name ="Label244"

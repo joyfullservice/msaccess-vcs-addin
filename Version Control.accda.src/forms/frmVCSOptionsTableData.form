@@ -217,8 +217,8 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =240
-                    Width =5520
-                    Height =420
+                    Width =5700
+                    Height =720
                     FontSize =14
                     ForeColor =5324600
                     Name ="Label3"
@@ -267,7 +267,7 @@ Begin Form
                             Left =720
                             Top =5100
                             Width =1680
-                            Height =315
+                            Height =540
                             ForeColor =5324600
                             Name ="lblTableShowHidden"
                             Caption ="Show Hidden"
@@ -293,7 +293,7 @@ Begin Form
                             Left =2760
                             Top =5100
                             Width =1740
-                            Height =315
+                            Height =540
                             ForeColor =5324600
                             Name ="lblTableShowSystem"
                             Caption ="Show System"
@@ -318,8 +318,8 @@ Begin Form
                             OverlapFlags =85
                             Left =4860
                             Top =5100
-                            Width =1620
-                            Height =315
+                            Width =1560
+                            Height =540
                             ForeColor =5324600
                             Name ="lblTableShowOther"
                             Caption ="Show Other"
@@ -333,7 +333,7 @@ Begin Form
                     OverlapFlags =85
                     Left =60
                     Top =1680
-                    Width =6060
+                    Width =6360
                     Height =3300
                     TabIndex =1
                     Name ="sfrmTableData"
@@ -345,9 +345,9 @@ Begin Form
                 Begin TextBox
                     OverlapFlags =85
                     IMESentenceMode =3
-                    Left =2400
+                    Left =3060
                     Top =6420
-                    Width =2820
+                    Width =3360
                     Height =360
                     TabIndex =5
                     Name ="txtOtherTableName"
@@ -359,7 +359,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =6420
-                            Width =1920
+                            Width =2580
                             Height =315
                             ForeColor =5324600
                             Name ="Label79"
@@ -372,9 +372,9 @@ Begin Form
                 End
                 Begin CommandButton
                     OverlapFlags =85
-                    Left =2400
+                    Left =3060
                     Top =7620
-                    Width =1920
+                    Width =2820
                     TabIndex =7
                     Name ="cmdAddOtherTableData"
                     Caption =" Add Other"
@@ -442,9 +442,9 @@ Begin Form
                     TextAlign =1
                     IMESentenceMode =3
                     ColumnCount =2
-                    Left =2400
+                    Left =3060
                     Top =7020
-                    Width =2820
+                    Width =3360
                     Height =360
                     TabIndex =6
                     Name ="cboFormatTypeForOther"
@@ -465,7 +465,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =7020
-                            Width =1920
+                            Width =2580
                             Height =360
                             ForeColor =5324600
                             Name ="Label15"

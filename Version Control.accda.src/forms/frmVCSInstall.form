@@ -818,9 +818,9 @@ Begin Form
                                     OverlapFlags =215
                                     TextAlign =1
                                     Left =540
-                                    Top =2100
-                                    Width =3480
-                                    Height =1440
+                                    Top =2040
+                                    Width =3600
+                                    Height =1620
                                     FontSize =10
                                     ForeColor =5324600
                                     Name ="lblSubheading"

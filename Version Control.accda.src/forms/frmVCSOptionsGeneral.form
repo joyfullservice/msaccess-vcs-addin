@@ -124,7 +124,7 @@ Begin Form
                     IMESentenceMode =3
                     Left =1920
                     Top =1620
-                    Width =4080
+                    Width =4500
                     Height =315
                     TabIndex =1
                     Name ="txtExportFolder"
@@ -225,8 +225,8 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =240
-                    Width =5520
-                    Height =420
+                    Width =5700
+                    Height =720
                     FontSize =14
                     ForeColor =5324600
                     Name ="Label3"
@@ -238,7 +238,7 @@ Begin Form
                     OverlapFlags =85
                     Left =1920
                     Top =2040
-                    Width =4140
+                    Width =4500
                     Height =300
                     FontSize =10
                     Name ="Label309"

@@ -123,7 +123,7 @@ Begin Form
             GridlineShade =65.0
         End
         Begin Section
-            Height =12240
+            Height =12960
             BackColor =15130848
             Name ="Detail"
             AlternateBackColor =15130848
@@ -208,8 +208,8 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =240
-                    Width =5520
-                    Height =420
+                    Width =5700
+                    Height =720
                     FontSize =14
                     ForeColor =5324600
                     Name ="Label3"
@@ -221,7 +221,7 @@ Begin Form
                     BorderWidth =1
                     OverlapFlags =85
                     Left =60
-                    Top =8520
+                    Top =8760
                     Width =6420
                     Name ="Line4"
                     BorderThemeColorIndex =1
@@ -230,7 +230,7 @@ Begin Form
                 Begin Label
                     OverlapFlags =85
                     Left =60
-                    Top =8160
+                    Top =8400
                     Width =6360
                     Height =300
                     FontWeight =700
@@ -244,7 +244,7 @@ Begin Form
                     OverlapFlags =85
                     Left =420
                     Top =1740
-                    Width =2160
+                    Width =3240
                     Height =420
                     TabIndex =1
                     Name ="cmdSaveAsDefault"
@@ -309,7 +309,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =2280
-                            Width =5775
+                            Width =6000
                             Height =315
                             ForeColor =5324600
                             Name ="Label53"
@@ -323,7 +323,7 @@ Begin Form
                     OverlapFlags =85
                     Left =420
                     Top =2880
-                    Width =2160
+                    Width =3240
                     Height =420
                     TabIndex =2
                     Name ="cmdRestoreDefaults"
@@ -388,7 +388,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =3420
-                            Width =5775
+                            Width =6000
                             Height =315
                             ForeColor =5324600
                             Name ="Label57"
@@ -402,7 +402,7 @@ Begin Form
                     OverlapFlags =85
                     Left =420
                     Top =4020
-                    Width =2160
+                    Width =3240
                     Height =420
                     TabIndex =3
                     Name ="cmdClearDefaults"
@@ -467,8 +467,8 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =4560
-                            Width =5775
-                            Height =315
+                            Width =6000
+                            Height =540
                             ForeColor =5324600
                             Name ="Label59"
                             Caption ="Reset all default settings to original values."
@@ -480,8 +480,8 @@ Begin Form
                 Begin CommandButton
                     OverlapFlags =85
                     Left =420
-                    Top =5760
-                    Width =2160
+                    Top =6000
+                    Width =3240
                     Height =420
                     TabIndex =9
                     Name ="cmdOpenInstallFolder"
@@ -545,8 +545,8 @@ Begin Form
                         Begin Label
                             OverlapFlags =85
                             Left =420
-                            Top =6300
-                            Width =5775
+                            Top =6540
+                            Width =6000
                             Height =315
                             ForeColor =5324600
                             Name ="Label241"
@@ -559,8 +559,8 @@ Begin Form
                 Begin CommandButton
                     OverlapFlags =85
                     Left =420
-                    Top =6960
-                    Width =2160
+                    Top =7200
+                    Width =3240
                     Height =420
                     TabIndex =10
                     Name ="cmdUninstall"
@@ -624,8 +624,8 @@ Begin Form
                         Begin Label
                             OverlapFlags =85
                             Left =420
-                            Top =7500
-                            Width =5775
+                            Top =7740
+                            Width =6000
                             Height =315
                             ForeColor =5324600
                             Name ="Label108"
@@ -640,7 +640,7 @@ Begin Form
                     TabStop = NotDefault
                     OverlapFlags =85
                     Left =420
-                    Top =10170
+                    Top =10650
                     TabIndex =5
                     Name ="chkTrustAddInFolder"
                     DefaultValue ="True"
@@ -649,8 +649,8 @@ Begin Form
                         Begin Label
                             OverlapFlags =85
                             Left =720
-                            Top =10140
-                            Width =5475
+                            Top =10620
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label34"
@@ -665,7 +665,7 @@ Begin Form
                     TabStop = NotDefault
                     OverlapFlags =85
                     Left =420
-                    Top =11250
+                    Top =11730
                     TabIndex =7
                     Name ="chkOpenAfterInstall"
                     DefaultValue ="False"
@@ -673,10 +673,10 @@ Begin Form
                     Begin
                         Begin Label
                             OverlapFlags =85
-                            Left =705
-                            Top =11220
-                            Width =5475
-                            Height =315
+                            Left =720
+                            Top =11700
+                            Width =5700
+                            Height =540
                             ForeColor =5324600
                             Name ="Label36"
                             Caption ="Open add-in after installing to trust the add-in file"
@@ -690,7 +690,7 @@ Begin Form
                     TabStop = NotDefault
                     OverlapFlags =85
                     Left =420
-                    Top =10710
+                    Top =11190
                     TabIndex =6
                     Name ="chkUseRibbonAddIn"
                     DefaultValue ="True"
@@ -698,9 +698,9 @@ Begin Form
                     Begin
                         Begin Label
                             OverlapFlags =85
-                            Left =705
-                            Top =10680
-                            Width =5475
+                            Left =720
+                            Top =11160
+                            Width =5700
                             Height =300
                             ForeColor =5324600
                             Name ="Label40"
@@ -716,8 +716,8 @@ Begin Form
                     OverlapFlags =85
                     IMESentenceMode =3
                     Left =420
-                    Top =9540
-                    Width =5760
+                    Top =10020
+                    Width =6000
                     Height =315
                     TabIndex =4
                     Name ="txtInstallFolder"
@@ -727,8 +727,8 @@ Begin Form
                         Begin Label
                             OverlapFlags =85
                             Left =420
-                            Top =9180
-                            Width =5790
+                            Top =9660
+                            Width =6000
                             Height =300
                             ForeColor =5324600
                             Name ="Label63"
@@ -743,7 +743,7 @@ Begin Form
                     TabStop = NotDefault
                     OverlapFlags =85
                     Left =420
-                    Top =11790
+                    Top =12510
                     TabIndex =8
                     Name ="chkUseCompiledAddIn"
                     DefaultValue ="False"
@@ -751,9 +751,9 @@ Begin Form
                     Begin
                         Begin Label
                             OverlapFlags =85
-                            Left =705
-                            Top =11760
-                            Width =5475
+                            Left =720
+                            Top =12480
+                            Width =5700
                             Height =285
                             ForeColor =5324600
                             Name ="Label68"
@@ -766,9 +766,9 @@ Begin Form
                 Begin Label
                     OverlapFlags =85
                     Left =420
-                    Top =8700
-                    Width =5775
-                    Height =360
+                    Top =8940
+                    Width =6000
+                    Height =540
                     ForeColor =5324600
                     Name ="Label6"
                     Caption ="Reinstall the add-in to change these settings"
@@ -779,7 +779,7 @@ Begin Form
                     BorderWidth =1
                     OverlapFlags =85
                     Left =60
-                    Top =5520
+                    Top =5760
                     Width =6420
                     Name ="Line7"
                     BorderThemeColorIndex =1
@@ -788,7 +788,7 @@ Begin Form
                 Begin Label
                     OverlapFlags =85
                     Left =60
-                    Top =5160
+                    Top =5400
                     Width =6360
                     Height =300
                     FontWeight =700

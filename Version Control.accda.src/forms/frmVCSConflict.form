@@ -628,9 +628,9 @@ Begin Form
                 Begin Label
                     OverlapFlags =215
                     Left =7140
-                    Top =360
+                    Top =300
                     Width =3960
-                    Height =720
+                    Height =960
                     FontSize =10
                     Name ="lblHeaderExplain"
                     Caption ="WARNING: The following changes may be overwritten. Please select how you would \015"
@@ -738,9 +738,9 @@ Begin Form
                     FontUnderline = NotDefault
                     TabStop = NotDefault
                     OverlapFlags =85
-                    Left =2280
+                    Left =3300
                     Top =7680
-                    Width =1620
+                    Width =2100
                     TabIndex =3
                     Name ="cmdOverwriteAll"
                     Caption ="Overwrite All"
@@ -778,7 +778,7 @@ Begin Form
                     OverlapFlags =85
                     Left =960
                     Top =7680
-                    Width =1080
+                    Width =2100
                     TabIndex =4
                     Name ="cmdSkipAll"
                     Caption ="Skip All"

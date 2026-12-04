@@ -208,8 +208,8 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =240
-                    Width =5520
-                    Height =420
+                    Width =5700
+                    Height =720
                     FontSize =14
                     ForeColor =5324600
                     Name ="Label3"
@@ -220,9 +220,9 @@ Begin Form
                 Begin TextBox
                     OverlapFlags =85
                     IMESentenceMode =3
-                    Left =2280
+                    Left =2340
                     Top =4500
-                    Width =3360
+                    Width =3660
                     Height =315
                     TabIndex =2
                     Name ="txtTranslationsPath"
@@ -232,7 +232,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =4500
-                            Width =1800
+                            Width =1860
                             Height =315
                             ForeColor =5324600
                             Name ="Label297"
@@ -244,7 +244,7 @@ Begin Form
                 End
                 Begin CommandButton
                     OverlapFlags =85
-                    Left =5700
+                    Left =6060
                     Top =4500
                     Width =360
                     Height =300
@@ -258,7 +258,7 @@ Begin Form
                     OverlapFlags =85
                     Left =420
                     Top =5220
-                    Width =2340
+                    Width =3000
                     Height =660
                     TabIndex =4
                     Name ="cmdSyncTranslations"
@@ -325,7 +325,7 @@ Begin Form
                             OverlapFlags =85
                             Left =420
                             Top =6120
-                            Width =5580
+                            Width =6000
                             Height =1095
                             ForeColor =5324600
                             Name ="Label303"
@@ -386,7 +386,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =1620
-                            Width =5190
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label251"
@@ -398,9 +398,9 @@ Begin Form
                 End
                 Begin Label
                     OverlapFlags =85
-                    Left =360
+                    Left =420
                     Top =2160
-                    Width =5580
+                    Width =6000
                     Height =1095
                     ForeColor =5324600
                     Name ="Label8"

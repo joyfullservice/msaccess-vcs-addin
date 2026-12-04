@@ -168,8 +168,8 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =240
-                    Width =5520
-                    Height =420
+                    Width =5700
+                    Height =720
                     FontSize =14
                     ForeColor =5324600
                     Name ="Label1"
@@ -212,7 +212,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =1740
-                            Width =5550
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label5"
@@ -226,7 +226,7 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =2160
-                    Width =5580
+                    Width =5700
                     Height =480
                     FontSize =10
                     Name ="Label6"
@@ -245,7 +245,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =2700
-                            Width =5550
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label8"
@@ -259,7 +259,7 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =3120
-                    Width =5580
+                    Width =5700
                     Height =480
                     FontSize =10
                     Name ="Label9"
@@ -278,7 +278,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =3660
-                            Width =5550
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label11"
@@ -292,7 +292,7 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =4080
-                    Width =5580
+                    Width =5700
                     Height =480
                     FontSize =10
                     Name ="Label12"
@@ -311,7 +311,7 @@ Begin Form
                             OverlapFlags =85
                             Left =720
                             Top =4620
-                            Width =5550
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label14"
@@ -325,7 +325,7 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =5040
-                    Width =5580
+                    Width =5700
                     Height =480
                     FontSize =10
                     Name ="Label15"

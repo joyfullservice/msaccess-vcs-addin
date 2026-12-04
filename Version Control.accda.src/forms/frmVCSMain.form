@@ -180,7 +180,7 @@ Begin Form
                     OverlapFlags =93
                     Left =5100
                     Top =2400
-                    Width =2880
+                    Width =3180
                     Height =900
                     TabIndex =1
                     Name ="cmdExport"
@@ -698,7 +698,7 @@ Begin Form
                     OverlapFlags =93
                     Left =5100
                     Top =3960
-                    Width =2880
+                    Width =3180
                     Height =900
                     TabIndex =2
                     Name ="cmdBuild"
@@ -1509,7 +1509,7 @@ Begin Form
                 End
                 Begin CheckBox
                     OverlapFlags =93
-                    Left =5700
+                    Left =5880
                     Top =3390
                     TabIndex =7
                     Name ="chkFullExport"
@@ -1517,7 +1517,7 @@ Begin Form
                     Begin
                         Begin Label
                             OverlapFlags =255
-                            Left =5925
+                            Left =6105
                             Top =3360
                             Width =1335
                             Height =270
@@ -1532,7 +1532,7 @@ Begin Form
                 End
                 Begin CheckBox
                     OverlapFlags =93
-                    Left =5700
+                    Left =5880
                     Top =4950
                     TabIndex =8
                     Name ="chkFullBuild"
@@ -1542,7 +1542,7 @@ Begin Form
                     Begin
                         Begin Label
                             OverlapFlags =255
-                            Left =5925
+                            Left =6105
                             Top =4920
                             Width =1335
                             Height =270
@@ -1589,7 +1589,7 @@ Begin Form
                     OverlapFlags =215
                     Left =3120
                     Top =5640
-                    Width =1860
+                    Width =2100
                     Height =240
                     FontSize =10
                     TabIndex =9
@@ -1630,9 +1630,9 @@ Begin Form
                     FontUnderline = NotDefault
                     TabStop = NotDefault
                     OverlapFlags =215
-                    Left =5100
+                    Left =5340
                     Top =5640
-                    Width =1500
+                    Width =1440
                     Height =240
                     FontSize =10
                     TabIndex =11
@@ -1673,9 +1673,9 @@ Begin Form
                     FontUnderline = NotDefault
                     TabStop = NotDefault
                     OverlapFlags =215
-                    Left =6720
+                    Left =6900
                     Top =5640
-                    Width =2400
+                    Width =2280
                     Height =240
                     FontSize =10
                     TabIndex =12

@@ -123,7 +123,7 @@ Begin Form
             GridlineShade =65.0
         End
         Begin Section
-            Height =13683
+            Height =14163
             BackColor =15130848
             Name ="Detail"
             AlternateBackColor =15130848
@@ -208,8 +208,8 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =240
-                    Width =5520
-                    Height =420
+                    Width =5700
+                    Height =720
                     FontSize =14
                     ForeColor =5324600
                     Name ="Label3"
@@ -221,7 +221,7 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =2040
-                    Width =5580
+                    Width =5700
                     Height =300
                     FontSize =10
                     Name ="Label309"
@@ -232,7 +232,7 @@ Begin Form
                     BorderWidth =1
                     OverlapFlags =85
                     Left =60
-                    Top =4500
+                    Top =4740
                     Width =6420
                     Name ="Line4"
                     BorderThemeColorIndex =1
@@ -241,7 +241,7 @@ Begin Form
                 Begin Label
                     OverlapFlags =85
                     Left =60
-                    Top =4140
+                    Top =4380
                     Width =6360
                     Height =300
                     FontWeight =700
@@ -261,9 +261,9 @@ Begin Form
                     Begin
                         Begin Label
                             OverlapFlags =85
-                            Left =727
+                            Left =720
                             Top =1620
-                            Width =5580
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="lblForceImportOriginalQuerySQL"
@@ -276,9 +276,9 @@ Begin Form
                 Begin TextBox
                     OverlapFlags =85
                     IMESentenceMode =3
-                    Left =2700
-                    Top =4800
-                    Width =2640
+                    Left =3480
+                    Top =5040
+                    Width =2940
                     Height =315
                     TabIndex =5
                     Name ="txtRunBeforeBuild"
@@ -290,8 +290,8 @@ Begin Form
                         Begin Label
                             OverlapFlags =85
                             Left =420
-                            Top =4800
-                            Width =2250
+                            Top =5040
+                            Width =3000
                             Height =315
                             ForeColor =5324600
                             Name ="Label229"
@@ -304,9 +304,9 @@ Begin Form
                 Begin TextBox
                     OverlapFlags =85
                     IMESentenceMode =3
-                    Left =2700
-                    Top =5700
-                    Width =2640
+                    Left =3480
+                    Top =6180
+                    Width =2940
                     Height =315
                     TabIndex =6
                     Name ="txtRunAfterBuild"
@@ -315,8 +315,8 @@ Begin Form
                         Begin Label
                             OverlapFlags =85
                             Left =420
-                            Top =5700
-                            Width =2250
+                            Top =6180
+                            Width =3000
                             Height =315
                             ForeColor =5324600
                             Name ="Label104"
@@ -328,10 +328,10 @@ Begin Form
                 End
                 Begin Label
                     OverlapFlags =85
-                    Left =2700
-                    Top =5220
-                    Width =3540
-                    Height =240
+                    Left =3480
+                    Top =5460
+                    Width =2940
+                    Height =480
                     FontSize =10
                     Name ="Label230"
                     Caption ="Use \"module.sub\" to specify module"
@@ -339,9 +339,9 @@ Begin Form
                 End
                 Begin Label
                     OverlapFlags =85
-                    Left =2700
-                    Top =6120
-                    Width =3540
+                    Left =3480
+                    Top =6600
+                    Width =2940
                     Height =240
                     FontSize =10
                     Name ="Label231"
@@ -351,9 +351,9 @@ Begin Form
                 Begin TextBox
                     OverlapFlags =85
                     IMESentenceMode =3
-                    Left =2700
-                    Top =6600
-                    Width =2640
+                    Left =3480
+                    Top =7080
+                    Width =2940
                     Height =315
                     TabIndex =7
                     Name ="txtValidateAfterBuild"
@@ -362,8 +362,8 @@ Begin Form
                         Begin Label
                             OverlapFlags =85
                             Left =420
-                            Top =6600
-                            Width =2250
+                            Top =7080
+                            Width =3000
                             Height =315
                             ForeColor =5324600
                             Name ="lblValidateAfterBuild"
@@ -375,9 +375,9 @@ Begin Form
                 End
                 Begin Label
                     OverlapFlags =85
-                    Left =2700
-                    Top =7020
-                    Width =3540
+                    Left =3480
+                    Top =7500
+                    Width =2940
                     Height =480
                     FontSize =10
                     Name ="lblValidateAfterBuildHint"
@@ -388,7 +388,7 @@ Begin Form
                     BorderWidth =1
                     OverlapFlags =85
                     Left =60
-                    Top =9900
+                    Top =10380
                     Width =6420
                     Name ="Line6"
                     BorderThemeColorIndex =1
@@ -397,7 +397,7 @@ Begin Form
                 Begin Label
                     OverlapFlags =85
                     Left =60
-                    Top =9540
+                    Top =10020
                     Width =6360
                     Height =300
                     FontWeight =700
@@ -410,7 +410,7 @@ Begin Form
                 Begin Label
                     OverlapFlags =85
                     Left =420
-                    Top =10200
+                    Top =10680
                     Width =6000
                     Height =3483
                     ForeColor =5324600
@@ -435,9 +435,9 @@ Begin Form
                     Begin
                         Begin Label
                             OverlapFlags =85
-                            Left =727
+                            Left =720
                             Top =2520
-                            Width =5580
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="Label9"
@@ -457,10 +457,10 @@ Begin Form
                     Begin
                         Begin Label
                             OverlapFlags =85
-                            Left =727
+                            Left =720
                             Top =3000
-                            Width =5580
-                            Height =315
+                            Width =5700
+                            Height =540
                             ForeColor =5324600
                             Name ="lblMergeTableData"
                             Caption ="Merge changes from modified table data files"
@@ -472,16 +472,16 @@ Begin Form
                 Begin CheckBox
                     OverlapFlags =85
                     Left =420
-                    Top =3535
+                    Top =3775
                     TabIndex =4
                     Name ="chkSkipReopenBeforeMerge"
 
                     Begin
                         Begin Label
                             OverlapFlags =85
-                            Left =727
-                            Top =3480
-                            Width =5580
+                            Left =720
+                            Top =3720
+                            Width =5700
                             Height =315
                             ForeColor =5324600
                             Name ="lblSkipReopenBeforeMerge"
@@ -495,7 +495,7 @@ Begin Form
                     BorderWidth =1
                     OverlapFlags =85
                     Left =60
-                    Top =8040
+                    Top =8520
                     Width =6420
                     Name ="Line10"
                     BorderThemeColorIndex =1
@@ -504,7 +504,7 @@ Begin Form
                 Begin Label
                     OverlapFlags =85
                     Left =60
-                    Top =7680
+                    Top =8160
                     Width =6360
                     Height =300
                     FontWeight =700
@@ -517,9 +517,9 @@ Begin Form
                 Begin TextBox
                     OverlapFlags =85
                     IMESentenceMode =3
-                    Left =2700
-                    Top =8340
-                    Width =2640
+                    Left =3480
+                    Top =8820
+                    Width =2940
                     Height =315
                     TabIndex =8
                     Name ="txtRunBeforeMerge"
@@ -531,8 +531,8 @@ Begin Form
                         Begin Label
                             OverlapFlags =85
                             Left =420
-                            Top =8340
-                            Width =2250
+                            Top =8820
+                            Width =3000
                             Height =315
                             ForeColor =5324600
                             Name ="Label13"
@@ -545,9 +545,9 @@ Begin Form
                 Begin TextBox
                     OverlapFlags =85
                     IMESentenceMode =3
-                    Left =2700
-                    Top =8880
-                    Width =2640
+                    Left =3480
+                    Top =9360
+                    Width =2940
                     Height =315
                     TabIndex =9
                     Name ="txtRunAfterMerge"
@@ -556,8 +556,8 @@ Begin Form
                         Begin Label
                             OverlapFlags =85
                             Left =420
-                            Top =8880
-                            Width =2250
+                            Top =9360
+                            Width =3000
                             Height =315
                             ForeColor =5324600
                             Name ="Label15"
