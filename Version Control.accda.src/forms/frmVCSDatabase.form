@@ -274,7 +274,7 @@ Begin Form
                             OverlapFlags =93
                             Left =720
                             Top =1440
-                            Width =2160
+                            Width =3720
                             Height =315
                             ForeColor =5324600
                             Name ="Label244"
@@ -330,7 +330,7 @@ Begin Form
                             OverlapFlags =93
                             Left =720
                             Top =4920
-                            Width =4620
+                            Width =4800
                             Height =315
                             ForeColor =5324600
                             Name ="Label250"
@@ -443,7 +443,7 @@ Begin Form
                     OverlapFlags =85
                     Left =3720
                     Top =6960
-                    Width =1560
+                    Width =1980
                     TabIndex =11
                     Name ="cmdSeeDocs"
                     Caption ="See Docs..."
@@ -542,7 +542,7 @@ Begin Form
                             OverlapFlags =93
                             Left =720
                             Top =2220
-                            Width =2340
+                            Width =3720
                             Height =315
                             ForeColor =5324600
                             Name ="Label252"
@@ -622,7 +622,7 @@ Begin Form
                             OverlapFlags =85
                             Left =1080
                             Top =4440
-                            Width =1740
+                            Width =1830
                             Height =315
                             ForeColor =5324600
                             Name ="Label257"
@@ -647,7 +647,7 @@ Begin Form
                             OverlapFlags =85
                             Left =5040
                             Top =2160
-                            Width =1620
+                            Width =2085
                             Height =315
                             ForeColor =5324600
                             Name ="Label259"
@@ -672,7 +672,7 @@ Begin Form
                             OverlapFlags =85
                             Left =5040
                             Top =1740
-                            Width =1080
+                            Width =2085
                             Height =315
                             ForeColor =5324600
                             Name ="Label261"
@@ -722,7 +722,7 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =6660
-                    Width =1140
+                    Width =2655
                     Height =240
                     FontSize =10
                     TabIndex =12
