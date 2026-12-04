@@ -1074,13 +1074,18 @@
   }
   
   .detail-location {
+    display: inline-block;
     font-size: 11px;
-    color: var(--text-tertiary);
+    color: var(--accent);
     font-family: var(--font-mono);
     cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
   
-  .detail-location:hover { color: var(--accent); text-decoration: underline; }
+  .detail-location::after { content: ' \2197'; }
+  
+  .detail-location:hover { text-decoration-thickness: 2px; }
   
   .detail-body {
     flex: 1;
@@ -2824,6 +2829,7 @@ function renderDetailPane() {
   const loc = el('div', {
     className: 'detail-location',
     text: test.module + '  ·  line ' + test.lineNumber,
+    title: 'Open in VBA editor',
     onclick: () => openSource(test.module, test.procName, test.lineNumber)
   });
   header.appendChild(loc);
