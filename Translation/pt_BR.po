@@ -32,6 +32,10 @@ msgid "    OptionFlag {0} disagrees with SQL modifiers {1}; using SQL"
 msgstr ""
 
 #: clsDbTableDef
+msgid "    Restored Required=False on {0} field(s) of {1}."
+msgstr ""
+
+#: clsDbTableDef
 msgid "    Using XML import for {0}: {1}."
 msgstr ""
 
@@ -86,6 +90,10 @@ msgstr ""
 
 #: modExport
 msgid "  Skipped {0} unchanged {1}"
+msgstr ""
+
+#: modOrphaned
+msgid "  Source file missing: {0}"
 msgstr ""
 
 #: clsDbTableData
@@ -216,6 +224,14 @@ msgstr ""
 msgid "{0} added"
 msgstr ""
 
+#: modConnect
+msgid ""
+"{0} and {1} have different connection strings that share the .env key "
+"{2}. The .env file keeps only one of them, so a build links both to the "
+"same connection. To keep them apart, give each its own key under "
+"EnvConnectionNames in vcs-options.json."
+msgstr ""
+
 #: clsDbTableData
 msgid "{0} changed"
 msgstr ""
@@ -238,12 +254,34 @@ msgstr ""
 
 #: clsVersionControl
 msgid ""
+"{0} holds a vcs-index.idx, so it is the export folder of a database. "
+"Export to an empty folder, or to one an earlier export to another folder "
+"created."
+msgstr ""
+
+#: clsVersionControl
+msgid ""
 "{0} invalid entry/entries found in clsStandardLetterCasing. Correct the "
 "module and run again."
 msgstr ""
 
+#: clsVersionControl
+msgid ""
+"{0} is the user's decision. It is set in the add-in's MCP options form "
+"and cannot be changed through any tool, including vcs_call_vba. Ask the "
+"user to change it."
+msgstr ""
+
 #: modBuild
 msgid "{0} letter casing correction(s) applied:"
+msgstr ""
+
+#: modConnect
+msgid "{0} linked table(s)"
+msgstr ""
+
+#: modConnect
+msgid "{0} linked table(s), {1} not linked"
 msgstr ""
 
 #: modBuild
@@ -288,6 +326,10 @@ msgstr ""
 
 #: frmVCSOptions.lblVersion
 msgid "4.0.37"
+msgstr ""
+
+#: frmVCSOptions.lblVersion
+msgid "5.2.0"
 msgstr ""
 
 #: modBuild
@@ -341,6 +383,10 @@ msgstr ""
 
 #: modVCSUtility
 msgid "Added !.env*.example to .gitignore"
+msgstr ""
+
+#: modVCSUtility
+msgid "Added **/mcp/options-*.json to .gitignore"
 msgstr ""
 
 #: modVCSUtility
@@ -713,6 +759,10 @@ msgstr ""
 msgid "Cannot delete a form with the same name as an add-in form."
 msgstr ""
 
+#: clsVersionControl
+msgid "Cannot Export to This Folder"
+msgstr ""
+
 #: modBuild
 msgid ""
 "Cannot prepare in place while the add-in is open as the current database."
@@ -922,6 +972,10 @@ msgstr ""
 
 #: modLoadSaveText
 msgid "Could not import '{0}'."
+msgstr ""
+
+#: modConnect
+msgid "Could not list every linked data source"
 msgstr ""
 
 #: clsDbImexSpec
@@ -1321,6 +1375,12 @@ msgid "Export VBA Code"
 msgstr ""
 
 #: clsVersionControl
+msgid ""
+"ExportFolder cannot be set for a session. Export to another folder with "
+"the export folder argument instead."
+msgstr ""
+
+#: clsVersionControl
 msgid "Exporting {0}..."
 msgstr ""
 
@@ -1535,6 +1595,14 @@ msgid ""
 "documentation."
 msgstr ""
 
+#: clsOptions
+msgid "Ignoring override of user-controlled option: {0}"
+msgstr ""
+
+#: clsOptions
+msgid "Ignoring session override of ExportFolder."
+msgstr ""
+
 msgid "imex specs"
 msgstr ""
 
@@ -1675,8 +1743,16 @@ msgstr ""
 msgid "Letter Casing Standardized"
 msgstr ""
 
+#: modConnect
+msgid "library reference"
+msgstr ""
+
 #: modLetterCasing
 msgid "Line {0} in clsStandardLetterCasing: {1}"
+msgstr ""
+
+#: modConnect
+msgid "Linked data sources:"
 msgstr ""
 
 #: frmVCSSplitFiles.Label241(txtFileList)
@@ -3151,6 +3227,14 @@ msgid ""
 "option, and exclude this file from version control."
 msgstr ""
 
+#: modVCSUtility
+msgid ""
+"This database is in the git working tree {0}, but its export folder {1} "
+"is outside it, so source files are read from and written to another "
+"checkout. Set the ExportFolder option to blank, or to a folder below the "
+"database such as \src\."
+msgstr ""
+
 #: Form_frmVCSOptionsGeneral
 msgid "This does not appear to be a valid relative or absolute path."
 msgstr ""
@@ -3326,6 +3410,10 @@ msgid ""
 "{1}"
 msgstr ""
 
+#: clsDbTableDef
+msgid "Unable to open {0} to restore Required=False"
+msgstr ""
+
 #: clsDbTableData
 msgid "Unable to prepare table data from '{0}' for merge."
 msgstr ""
@@ -3353,12 +3441,20 @@ msgstr ""
 msgid "Unable to rename original file"
 msgstr ""
 
+#: modDatabase
+msgid "Unable to reorder the lookup properties in {0}"
+msgstr ""
+
 #: clsWorker
 msgid "Unable to reserve a worker result file in {0}"
 msgstr ""
 
 #: modBuild
 msgid "Unable to reset the VBA project for the current database."
+msgstr ""
+
+#: clsDbTableDef
+msgid "Unable to restore Required=False for {0}.{1}"
 msgstr ""
 
 #: modDatabase
@@ -3371,6 +3467,10 @@ msgstr ""
 
 #: clsDbImexSpec
 msgid "Unable to save specification column '{0}' from {1}"
+msgstr ""
+
+#: clsDbTableDef
+msgid "Unable to scan {0} for Required fields"
 msgstr ""
 
 #: clsDbTableData
@@ -3579,13 +3679,13 @@ msgstr ""
 msgid "Version Control Add-in"
 msgstr ""
 
-#: frmVCSInstall.Label4
-msgid "Version Control System"
-msgstr "Sistema de controle de versionamento"
-
 #: frmVCSOptions.Label9
 msgid "Version Control System "
 msgstr "Sistema de controle de versionamento "
+
+#: frmVCSInstall.Label4
+msgid "Version Control System"
+msgstr "Sistema de controle de versionamento"
 
 #: frmVCSConflict.lblVersion
 msgid "Version Control System ${version}"

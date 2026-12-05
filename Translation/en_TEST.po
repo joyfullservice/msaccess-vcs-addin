@@ -21,6 +21,10 @@ msgid "    OptionFlag {0} disagrees with SQL modifiers {1}; using SQL"
 msgstr "    OPTIONFLAG {0} DISAGREES WITH SQL MODIFIERS {1}; USING SQL"
 
 #: clsDbTableDef
+msgid "    Restored Required=False on {0} field(s) of {1}."
+msgstr "    RESTORED REQUIRED=FALSE ON {0} FIELD(S) OF {1}."
+
+#: clsDbTableDef
 msgid "    Using XML import for {0}: {1}."
 msgstr "    USING XML IMPORT FOR {0}: {1}."
 
@@ -78,6 +82,10 @@ msgstr "  MERGE FROM SOURCE"
 #: modExport
 msgid "  Skipped {0} unchanged {1}"
 msgstr "  SKIPPED {0} UNCHANGED {1}"
+
+#: modOrphaned
+msgid "  Source file missing: {0}"
+msgstr "  SOURCE FILE MISSING: {0}"
 
 #: clsDbTableData
 msgid " ({0})"
@@ -216,6 +224,18 @@ msgstr "{0} ABORTED. NAME MISMATCH."
 msgid "{0} added"
 msgstr "{0} ADDED"
 
+#: modConnect
+msgid ""
+"{0} and {1} have different connection strings that share the .env key "
+"{2}. The .env file keeps only one of them, so a build links both to the "
+"same connection. To keep them apart, give each its own key under "
+"EnvConnectionNames in vcs-options.json."
+msgstr ""
+"{0} AND {1} HAVE DIFFERENT CONNECTION STRINGS THAT SHARE THE .ENV KEY "
+"{2}. THE .ENV FILE KEEPS ONLY ONE OF THEM, SO A BUILD LINKS BOTH TO THE "
+"SAME CONNECTION. TO KEEP THEM APART, GIVE EACH ITS OWN KEY UNDER "
+"ENVCONNECTIONNAMES IN VCS-OPTIONS.JSON."
+
 #: clsDbTableData
 msgid "{0} changed"
 msgstr "{0} CHANGED"
@@ -238,15 +258,43 @@ msgstr "{0} ERROR(S)"
 
 #: clsVersionControl
 msgid ""
+"{0} holds a vcs-index.idx, so it is the export folder of a database. "
+"Export to an empty folder, or to one an earlier export to another folder "
+"created."
+msgstr ""
+"{0} HOLDS A VCS-INDEX.IDX, SO IT IS THE EXPORT FOLDER OF A DATABASE. "
+"EXPORT TO AN EMPTY FOLDER, OR TO ONE AN EARLIER EXPORT TO ANOTHER FOLDER "
+"CREATED."
+
+#: clsVersionControl
+msgid ""
 "{0} invalid entry/entries found in clsStandardLetterCasing. Correct the "
 "module and run again."
 msgstr ""
 "{0} INVALID ENTRY/ENTRIES FOUND IN CLSSTANDARDLETTERCASING. CORRECT THE "
 "MODULE AND RUN AGAIN."
 
+#: clsVersionControl
+msgid ""
+"{0} is the user's decision. It is set in the add-in's MCP options form "
+"and cannot be changed through any tool, including vcs_call_vba. Ask the "
+"user to change it."
+msgstr ""
+"{0} IS THE USER'S DECISION. IT IS SET IN THE ADD-IN'S MCP OPTIONS FORM "
+"AND CANNOT BE CHANGED THROUGH ANY TOOL, INCLUDING VCS_CALL_VBA. ASK THE "
+"USER TO CHANGE IT."
+
 #: modBuild
 msgid "{0} letter casing correction(s) applied:"
 msgstr "{0} LETTER CASING CORRECTION(S) APPLIED:"
+
+#: modConnect
+msgid "{0} linked table(s)"
+msgstr "{0} LINKED TABLE(S)"
+
+#: modConnect
+msgid "{0} linked table(s), {1} not linked"
+msgstr "{0} LINKED TABLE(S), {1} NOT LINKED"
 
 #: modBuild
 msgid "{0} Name Conflict"
@@ -296,6 +344,10 @@ msgstr ""
 #: frmVCSOptions.lblVersion
 msgid "4.0.37"
 msgstr "4.0.37"
+
+#: frmVCSOptions.lblVersion
+msgid "5.2.0"
+msgstr "5.2.0"
 
 #: modBuild
 msgid "A backup of the previous build was saved as '{0}'."
@@ -359,6 +411,10 @@ msgstr ""
 #: modVCSUtility
 msgid "Added !.env*.example to .gitignore"
 msgstr "ADDED !.ENV*.EXAMPLE TO .GITIGNORE"
+
+#: modVCSUtility
+msgid "Added **/mcp/options-*.json to .gitignore"
+msgstr "ADDED **/MCP/OPTIONS-*.JSON TO .GITIGNORE"
 
 #: modVCSUtility
 msgid "Added *.env to .gitignore"
@@ -759,6 +815,10 @@ msgstr "CANNOT {0} TO A DIFFERENT DATABASE."
 msgid "Cannot delete a form with the same name as an add-in form."
 msgstr "CANNOT DELETE A FORM WITH THE SAME NAME AS AN ADD-IN FORM."
 
+#: clsVersionControl
+msgid "Cannot Export to This Folder"
+msgstr "CANNOT EXPORT TO THIS FOLDER"
+
 #: modBuild
 msgid ""
 "Cannot prepare in place while the add-in is open as the current database."
@@ -998,6 +1058,10 @@ msgstr "COULD NOT FIND SOURCE FILE FOR {0}"
 #: modLoadSaveText
 msgid "Could not import '{0}'."
 msgstr "COULD NOT IMPORT '{0}'."
+
+#: modConnect
+msgid "Could not list every linked data source"
+msgstr "COULD NOT LIST EVERY LINKED DATA SOURCE"
 
 #: clsDbImexSpec
 msgid "Could not read specification file: {0}"
@@ -1415,6 +1479,14 @@ msgid "Export VBA Code"
 msgstr "EXPORT VBA CODE"
 
 #: clsVersionControl
+msgid ""
+"ExportFolder cannot be set for a session. Export to another folder with "
+"the export folder argument instead."
+msgstr ""
+"EXPORTFOLDER CANNOT BE SET FOR A SESSION. EXPORT TO ANOTHER FOLDER WITH "
+"THE EXPORT FOLDER ARGUMENT INSTEAD."
+
+#: clsVersionControl
 msgid "Exporting {0}..."
 msgstr "EXPORTING {0}..."
 
@@ -1644,6 +1716,14 @@ msgstr ""
 "LANGUAGE, PLEASE CHECK THIS BOX AND CHECK OUT THE DETAILS IN THE "
 "DOCUMENTATION."
 
+#: clsOptions
+msgid "Ignoring override of user-controlled option: {0}"
+msgstr "IGNORING OVERRIDE OF USER-CONTROLLED OPTION: {0}"
+
+#: clsOptions
+msgid "Ignoring session override of ExportFolder."
+msgstr "IGNORING SESSION OVERRIDE OF EXPORTFOLDER."
+
 msgid "imex specs"
 msgstr "IMEX SPECS"
 
@@ -1791,9 +1871,17 @@ msgstr "LETTER CASING CONSISTENT"
 msgid "Letter Casing Standardized"
 msgstr "LETTER CASING STANDARDIZED"
 
+#: modConnect
+msgid "library reference"
+msgstr "LIBRARY REFERENCE"
+
 #: modLetterCasing
 msgid "Line {0} in clsStandardLetterCasing: {1}"
 msgstr "LINE {0} IN CLSSTANDARDLETTERCASING: {1}"
+
+#: modConnect
+msgid "Linked data sources:"
+msgstr "LINKED DATA SOURCES:"
 
 #: frmVCSSplitFiles.Label241(txtFileList)
 msgid "List of files to split:"
@@ -3389,6 +3477,18 @@ msgstr ""
 "* IF THE CONNECTION STRING CONTAINS A PASSWORD, PLEASE USE THE .ENV "
 "OPTION, AND EXCLUDE THIS FILE FROM VERSION CONTROL."
 
+#: modVCSUtility
+msgid ""
+"This database is in the git working tree {0}, but its export folder {1} "
+"is outside it, so source files are read from and written to another "
+"checkout. Set the ExportFolder option to blank, or to a folder below the "
+"database such as \src\."
+msgstr ""
+"THIS DATABASE IS IN THE GIT WORKING TREE {0}, BUT ITS EXPORT FOLDER {1} "
+"IS OUTSIDE IT, SO SOURCE FILES ARE READ FROM AND WRITTEN TO ANOTHER "
+"CHECKOUT. SET THE EXPORTFOLDER OPTION TO BLANK, OR TO A FOLDER BELOW THE "
+"DATABASE SUCH AS \SRC\."
+
 #: Form_frmVCSOptionsGeneral
 msgid "This does not appear to be a valid relative or absolute path."
 msgstr "THIS DOES NOT APPEAR TO BE A VALID RELATIVE OR ABSOLUTE PATH."
@@ -3584,6 +3684,10 @@ msgstr ""
 "UNABLE TO MERGE TABLE DATA FOR {0}. NO CHANGES WERE MADE TO THIS TABLE. "
 "{1}"
 
+#: clsDbTableDef
+msgid "Unable to open {0} to restore Required=False"
+msgstr "UNABLE TO OPEN {0} TO RESTORE REQUIRED=FALSE"
+
 #: clsDbTableData
 msgid "Unable to prepare table data from '{0}' for merge."
 msgstr "UNABLE TO PREPARE TABLE DATA FROM '{0}' FOR MERGE."
@@ -3611,6 +3715,10 @@ msgstr "UNABLE TO REMOVE WORKER SCRIPT: {0}"
 msgid "Unable to rename original file"
 msgstr "UNABLE TO RENAME ORIGINAL FILE"
 
+#: modDatabase
+msgid "Unable to reorder the lookup properties in {0}"
+msgstr "UNABLE TO REORDER THE LOOKUP PROPERTIES IN {0}"
+
 #: clsWorker
 msgid "Unable to reserve a worker result file in {0}"
 msgstr "UNABLE TO RESERVE A WORKER RESULT FILE IN {0}"
@@ -3618,6 +3726,10 @@ msgstr "UNABLE TO RESERVE A WORKER RESULT FILE IN {0}"
 #: modBuild
 msgid "Unable to reset the VBA project for the current database."
 msgstr "UNABLE TO RESET THE VBA PROJECT FOR THE CURRENT DATABASE."
+
+#: clsDbTableDef
+msgid "Unable to restore Required=False for {0}.{1}"
+msgstr "UNABLE TO RESTORE REQUIRED=FALSE FOR {0}.{1}"
 
 #: modDatabase
 msgid "Unable to Run Command"
@@ -3630,6 +3742,10 @@ msgstr "UNABLE TO SAVE SPECIFICATION '{0}'"
 #: clsDbImexSpec
 msgid "Unable to save specification column '{0}' from {1}"
 msgstr "UNABLE TO SAVE SPECIFICATION COLUMN '{0}' FROM {1}"
+
+#: clsDbTableDef
+msgid "Unable to scan {0} for Required fields"
+msgstr "UNABLE TO SCAN {0} FOR REQUIRED FIELDS"
 
 #: clsDbTableData
 msgid ""
@@ -3857,13 +3973,13 @@ msgstr "VERSION CONTROL"
 msgid "Version Control Add-in"
 msgstr "VERSION CONTROL ADD-IN"
 
-#: frmVCSInstall.Label4
-msgid "Version Control System"
-msgstr "VERSION CONTROL SYSTEM"
-
 #: frmVCSOptions.Label9
 msgid "Version Control System "
 msgstr "VERSION CONTROL SYSTEM "
+
+#: frmVCSInstall.Label4
+msgid "Version Control System"
+msgstr "VERSION CONTROL SYSTEM"
 
 #: frmVCSConflict.lblVersion
 msgid "Version Control System ${version}"

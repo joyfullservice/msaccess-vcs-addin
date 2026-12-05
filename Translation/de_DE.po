@@ -30,6 +30,10 @@ msgstr ""
 "verwendet"
 
 #: clsDbTableDef
+msgid "    Restored Required=False on {0} field(s) of {1}."
+msgstr ""
+
+#: clsDbTableDef
 msgid "    Using XML import for {0}: {1}."
 msgstr "    XML-Import wird für {0} verwendet: {1}."
 
@@ -87,6 +91,10 @@ msgstr "  Aus Quellcode zusammenführen"
 #: modExport
 msgid "  Skipped {0} unchanged {1}"
 msgstr "  {0} unveränderte {1} übersprungen"
+
+#: modOrphaned
+msgid "  Source file missing: {0}"
+msgstr ""
 
 #: clsDbTableData
 msgid " ({0})"
@@ -226,6 +234,14 @@ msgstr "{0} abgebrochen. Namen stimmen nicht überein."
 msgid "{0} added"
 msgstr "{0} hinzugefügt"
 
+#: modConnect
+msgid ""
+"{0} and {1} have different connection strings that share the .env key "
+"{2}. The .env file keeps only one of them, so a build links both to the "
+"same connection. To keep them apart, give each its own key under "
+"EnvConnectionNames in vcs-options.json."
+msgstr ""
+
 #: clsDbTableData
 msgid "{0} changed"
 msgstr "{0} geändert"
@@ -248,15 +264,37 @@ msgstr "{0} Fehler"
 
 #: clsVersionControl
 msgid ""
+"{0} holds a vcs-index.idx, so it is the export folder of a database. "
+"Export to an empty folder, or to one an earlier export to another folder "
+"created."
+msgstr ""
+
+#: clsVersionControl
+msgid ""
 "{0} invalid entry/entries found in clsStandardLetterCasing. Correct the "
 "module and run again."
 msgstr ""
 "{0} ungültige(r) Eintrag/Einträge in clsStandardLetterCasing gefunden. "
 "Korrigieren Sie das Modul und führen Sie den Befehl erneut aus."
 
+#: clsVersionControl
+msgid ""
+"{0} is the user's decision. It is set in the add-in's MCP options form "
+"and cannot be changed through any tool, including vcs_call_vba. Ask the "
+"user to change it."
+msgstr ""
+
 #: modBuild
 msgid "{0} letter casing correction(s) applied:"
 msgstr "{0} Korrektur(en) der Groß-/Kleinschreibung angewendet:"
+
+#: modConnect
+msgid "{0} linked table(s)"
+msgstr ""
+
+#: modConnect
+msgid "{0} linked table(s), {1} not linked"
+msgstr ""
 
 #: modBuild
 msgid "{0} Name Conflict"
@@ -305,6 +343,10 @@ msgstr ""
 
 #: frmVCSOptions.lblVersion
 msgid "4.0.37"
+msgstr ""
+
+#: frmVCSOptions.lblVersion
+msgid "5.2.0"
 msgstr ""
 
 #: modBuild
@@ -369,6 +411,10 @@ msgstr ""
 #: modVCSUtility
 msgid "Added !.env*.example to .gitignore"
 msgstr "!.env*.example zu .gitignore hinzugefügt"
+
+#: modVCSUtility
+msgid "Added **/mcp/options-*.json to .gitignore"
+msgstr ""
 
 #: modVCSUtility
 msgid "Added *.env to .gitignore"
@@ -781,6 +827,10 @@ msgstr ""
 "Ein Formular mit demselben Namen wie ein Add-In-Formular kann nicht "
 "gelöscht werden."
 
+#: clsVersionControl
+msgid "Cannot Export to This Folder"
+msgstr ""
+
 #: modBuild
 msgid ""
 "Cannot prepare in place while the add-in is open as the current database."
@@ -1037,6 +1087,10 @@ msgstr "Quelldatei für {0} nicht gefunden"
 #: modLoadSaveText
 msgid "Could not import '{0}'."
 msgstr "'{0}' konnte nicht importiert werden."
+
+#: modConnect
+msgid "Could not list every linked data source"
+msgstr ""
 
 #: clsDbImexSpec
 msgid "Could not read specification file: {0}"
@@ -1468,6 +1522,12 @@ msgid "Export VBA Code"
 msgstr "VBA-Code exportieren"
 
 #: clsVersionControl
+msgid ""
+"ExportFolder cannot be set for a session. Export to another folder with "
+"the export folder argument instead."
+msgstr ""
+
+#: clsVersionControl
 msgid "Exporting {0}..."
 msgstr "{0} wird exportiert..."
 
@@ -1704,6 +1764,14 @@ msgstr ""
 "übersetzen, aktivieren Sie bitte dieses Kontrollkästchen und lesen Sie "
 "die Details in der Dokumentation."
 
+#: clsOptions
+msgid "Ignoring override of user-controlled option: {0}"
+msgstr ""
+
+#: clsOptions
+msgid "Ignoring session override of ExportFolder."
+msgstr ""
+
 msgid "imex specs"
 msgstr "IMEX-Spezifikationen"
 
@@ -1853,9 +1921,17 @@ msgstr "Groß-/Kleinschreibung einheitlich"
 msgid "Letter Casing Standardized"
 msgstr "Groß-/Kleinschreibung vereinheitlicht"
 
+#: modConnect
+msgid "library reference"
+msgstr ""
+
 #: modLetterCasing
 msgid "Line {0} in clsStandardLetterCasing: {1}"
 msgstr "Zeile {0} in clsStandardLetterCasing: {1}"
+
+#: modConnect
+msgid "Linked data sources:"
+msgstr ""
 
 #: frmVCSSplitFiles.Label241(txtFileList)
 msgid "List of files to split:"
@@ -3539,6 +3615,14 @@ msgstr ""
 "bitte die .env-Option und schließen Sie diese Datei von der "
 "Versionsverwaltung aus."
 
+#: modVCSUtility
+msgid ""
+"This database is in the git working tree {0}, but its export folder {1} "
+"is outside it, so source files are read from and written to another "
+"checkout. Set the ExportFolder option to blank, or to a folder below the "
+"database such as \src\."
+msgstr ""
+
 #: Form_frmVCSOptionsGeneral
 msgid "This does not appear to be a valid relative or absolute path."
 msgstr "Dies scheint kein gültiger relativer oder absoluter Pfad zu sein."
@@ -3742,6 +3826,10 @@ msgstr ""
 "Tabellendaten für {0} können nicht zusammengeführt werden. An dieser "
 "Tabelle wurden keine Änderungen vorgenommen. {1}"
 
+#: clsDbTableDef
+msgid "Unable to open {0} to restore Required=False"
+msgstr ""
+
 #: clsDbTableData
 msgid "Unable to prepare table data from '{0}' for merge."
 msgstr ""
@@ -3770,6 +3858,10 @@ msgstr "Das Worker-Skript kann nicht entfernt werden: {0}"
 msgid "Unable to rename original file"
 msgstr "Die ursprüngliche Datei kann nicht umbenannt werden"
 
+#: modDatabase
+msgid "Unable to reorder the lookup properties in {0}"
+msgstr ""
+
 #: clsWorker
 msgid "Unable to reserve a worker result file in {0}"
 msgstr "In {0} kann keine Ergebnisdatei für den Worker reserviert werden"
@@ -3778,6 +3870,10 @@ msgstr "In {0} kann keine Ergebnisdatei für den Worker reserviert werden"
 msgid "Unable to reset the VBA project for the current database."
 msgstr ""
 "Das VBA-Projekt der aktuellen Datenbank kann nicht zurückgesetzt werden."
+
+#: clsDbTableDef
+msgid "Unable to restore Required=False for {0}.{1}"
+msgstr ""
 
 #: modDatabase
 msgid "Unable to Run Command"
@@ -3790,6 +3886,10 @@ msgstr "Spezifikation '{0}' kann nicht gespeichert werden"
 #: clsDbImexSpec
 msgid "Unable to save specification column '{0}' from {1}"
 msgstr "Spezifikationsspalte '{0}' aus {1} kann nicht gespeichert werden"
+
+#: clsDbTableDef
+msgid "Unable to scan {0} for Required fields"
+msgstr ""
 
 #: clsDbTableData
 msgid ""
@@ -4024,13 +4124,13 @@ msgstr "Versionsverwaltung"
 msgid "Version Control Add-in"
 msgstr "Version Control Add-in"
 
-#: frmVCSInstall.Label4
-msgid "Version Control System"
-msgstr "Versionsverwaltung"
-
 #: frmVCSOptions.Label9
 msgid "Version Control System "
 msgstr "Version Control System "
+
+#: frmVCSInstall.Label4
+msgid "Version Control System"
+msgstr "Versionsverwaltung"
 
 #: frmVCSConflict.lblVersion
 msgid "Version Control System ${version}"
