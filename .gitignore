@@ -12,6 +12,7 @@
 # Comment out the following lines if you wish to include log files in git.
 logs/
 test-results/
+**/mcp/options-*.json
 *.log
 
 # Web test runner HTML extracted from tblResources at runtime. The tracked copy is
