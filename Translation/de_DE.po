@@ -332,6 +332,13 @@ msgstr ""
 "{0}: zu viele Felder für eine einzelne Anweisung. Aktualisierung in "
 "Gruppen zu je {1}."
 
+#: modInstall
+msgid ""
+"<<PLEASE CONFIRM>> Add the following path as a trusted location?\n"
+"\n"
+"{0}"
+msgstr ""
+
 msgid ""
 "<strong><em>Export</em></strong> source to generate source files from the "
 "current database.<br><br><strong><em>Import</em></strong> source files to "
@@ -388,6 +395,10 @@ msgstr "Aktionen"
 msgid "Activate Hook"
 msgstr "Hook aktivieren"
 
+#: modInstall
+msgid "ActiveX Disabled"
+msgstr ""
+
 #: clsVersionControl
 msgid ""
 "Add Dim lines for identifiers whose casing you want to standardize, then "
@@ -407,6 +418,10 @@ msgid ""
 msgstr ""
 "Fügen Sie ihn unter Datei > Optionen > Trust Center > Vertrauenswürdige "
 "Speicherorte hinzu und versuchen Sie es erneut."
+
+#: modInstall
+msgid "Add Trusted Location?"
+msgstr ""
 
 #: modVCSUtility
 msgid "Added !.env*.example to .gitignore"
@@ -431,6 +446,10 @@ msgstr "logs/ zu .gitignore hinzugefügt"
 #: modVCSUtility
 msgid "Added test-results/ to .gitignore"
 msgstr "test-results/ zu .gitignore hinzugefügt"
+
+#: modInstall
+msgid "Add-in Currently Loaded"
+msgstr ""
 
 msgid ""
 "Additional details can be found in the project log file.<br><br>You may "
@@ -801,6 +820,12 @@ msgstr ""
 msgid "Caching {0} back-end database connection(s)"
 msgstr "{0} Back-End-Datenbankverbindung(en) werden zwischengespeichert"
 
+#: modInstall
+msgid ""
+"Can we go ahead and clean those up now? (Requires admin to remove the "
+"registry keys.)"
+msgstr ""
+
 #: frmVCSOptions.cmdCancel
 msgid "Cancel"
 msgstr "Abbrechen"
@@ -843,6 +868,10 @@ msgid "Cannot split files in Git when changes are present in the branch"
 msgstr ""
 "Dateien können in Git nicht aufgeteilt werden, solange im Branch "
 "Änderungen vorhanden sind"
+
+#: modInstall
+msgid "Change the default open mode to 'Shared'?"
+msgstr ""
 
 #: Form_frmVCSOptionsGeneral
 msgid ""
@@ -957,6 +986,13 @@ msgstr ""
 #: Form_frmVCSOptionsDatabases
 msgid "Click YES to remove or NO to cancel."
 msgstr "Klicken Sie auf JA, um zu entfernen, oder auf NEIN, um abzubrechen."
+
+#: modInstall
+msgid ""
+"Click YES to save these items so they can be used if you reinstall the "
+"add-in,\n"
+"Or click NO to remove all settings related to this add-on."
+msgstr ""
 
 #: frmVCSMain.cmdClose
 msgid "Close"
@@ -1173,6 +1209,14 @@ msgstr "VBA-Fehler debuggen"
 msgid "Decode conditional formatting to JSON"
 msgstr "Bedingte Formatierung als JSON dekodieren"
 
+#: modInstall
+msgid "Default Open Mode set to Exclusive"
+msgstr ""
+
+#: modInstall
+msgid "Default Option Changed"
+msgstr ""
+
 #: Form_frmVCSOptionsDefaults
 msgid "Default Options Restored"
 msgstr "Standardoptionen wiederhergestellt"
@@ -1306,6 +1350,9 @@ msgstr ""
 msgid "Enabled"
 msgstr "Aktiviert"
 
+msgid "Encountered error {0}: {1} when copying file."
+msgstr ""
+
 #: modBuild
 msgid "Ensure these keys are defined in: {0}"
 msgstr "Stellen Sie sicher, dass diese Schlüssel definiert sind in: {0}"
@@ -1385,6 +1432,10 @@ msgstr "Fehler beim Aktualisieren der Datenbankdokumente für {0}"
 #: modResource
 msgid "Error removing retired agent reference documents"
 msgstr "Fehler beim Entfernen veralteter Agent-Referenzdokumente"
+
+#: modInstall
+msgid "Error Removing Trusted Location"
+msgstr ""
 
 #: modDatabase
 msgid "Error renaming object: {0}"
@@ -1711,6 +1762,10 @@ msgid "hidden attributes"
 msgstr "Hidden-Attribute"
 
 #: modInstall
+msgid "Hmm... Something didn't work"
+msgstr ""
+
+#: modInstall
 msgid "holds {0}"
 msgstr "hält {0}"
 
@@ -1721,6 +1776,13 @@ msgstr "hält keine Datei des Neuaufbaus"
 #: frmVCSOptionsExport.Label5
 msgid "Hooks"
 msgstr "Hooks"
+
+#: modInstall
+msgid ""
+"I would do this for you, but it seems to cause memory heap corruption\n"
+"when this is run via VBA code during the deployment process.\n"
+"(This can be fixed by rebuilding from source.)"
+msgstr ""
 
 #: frmVCSOptionsExport.Label152(chkICMIntent)
 msgid "ICM Intent"
@@ -1865,6 +1927,13 @@ msgstr "Ungültige Einträge für die Groß-/Kleinschreibung"
 msgid "Invalid Source Folder"
 msgstr "Ungültiger Quellordner"
 
+msgid ""
+"Is the Version Control Add-in loaded in another instance of Microsoft "
+"Access?\n"
+"Please check to be sure that the following file is not in use:\n"
+"{0}"
+msgstr ""
+
 #: clsWorker
 msgid "Job {0} ({1}) timed out after {2} seconds."
 msgstr "Auftrag {0} ({1}) hat nach {2} Sekunden das Zeitlimit überschritten."
@@ -1908,6 +1977,10 @@ msgstr "Layouttabelle {0}, Gruppe {1}"
 #: modSourceUpgrade
 msgid "Legacy Files not Needed"
 msgstr "Alte Dateien nicht erforderlich"
+
+#: modInstall
+msgid "Legacy Items Removed"
+msgstr ""
 
 #: frmVCSOptionsAdvanced.Label7
 msgid "Legacy Settings"
@@ -1956,6 +2029,10 @@ msgstr "Wird geladen..."
 #: Ribbon.btnLocalizeLibraryReferences.Label
 msgid "Localize Library References"
 msgstr "Bibliotheksverweise lokalisieren"
+
+#: modInstall
+msgid "Location NOT Added"
+msgstr ""
 
 msgid "macros"
 msgstr "Makros"
@@ -2040,6 +2117,14 @@ msgstr "Merge aus dem Quellcode"
 #: modBuild
 msgid "Merging table data for {0}"
 msgstr "Tabellendaten für {0} werden zusammengeführt"
+
+#: modInstall
+msgid "Microsoft Access will be closed to remove the remaining files."
+msgstr ""
+
+#: modInstall
+msgid "Microsoft Access will now close so you can continue."
+msgstr ""
 
 #: modInstall
 msgid ""
@@ -2172,6 +2257,12 @@ msgstr ""
 "kein Primärschlüssel oder eindeutiger Pflichtindex, und '{0}' verweist "
 "darauf"
 
+#: modInstall
+msgid ""
+"No problem. You can always run the installer again\n"
+"if you change your mind."
+msgstr ""
+
 #: clsVersionControl
 msgid "No Replacements Found"
 msgstr "Keine Ersetzungen gefunden"
@@ -2235,6 +2326,10 @@ msgid ""
 msgstr ""
 "Beachten Sie, dass einige Einstellungen erst nach dem erneuten Öffnen "
 "dieser Datenbank wirksam werden."
+
+#: modInstall
+msgid "Note that the add-in may not function correctly."
+msgstr ""
 
 #: clsVersionControl
 msgid ""
@@ -2465,6 +2560,14 @@ msgstr "Vollständiger Export wird ausgeführt"
 msgid "Please close all database objects"
 msgstr "Bitte schließen Sie alle Datenbankobjekte"
 
+#: modInstall
+msgid "Please close Microsoft Access and open this file again to deploy."
+msgstr ""
+
+#: modInstall
+msgid "Please Compile and Save Project"
+msgstr ""
+
 #: clsOperation
 msgid "Please complete the current operation before beginning a new one."
 msgstr ""
@@ -2499,6 +2602,10 @@ msgstr ""
 msgid "Please open a database file first."
 msgstr "Bitte öffnen Sie zuerst eine Datenbankdatei."
 
+#: modInstall
+msgid "Please open an issue on GitHub if the issue persists."
+msgstr ""
+
 #: clsVersionControl
 msgid "Please perform a full build or full export of this database first."
 msgstr ""
@@ -2508,6 +2615,14 @@ msgstr ""
 #: modInstall
 msgid "Please rename the file and try again."
 msgstr "Bitte benennen Sie die Datei um und versuchen Sie es erneut."
+
+#: modInstall
+msgid "Please restart Microsoft Access and run the install again."
+msgstr ""
+
+#: modInstall
+msgid "Please run from a different location to update."
+msgstr ""
 
 #: Form_frmVCSOptionsGeneral
 msgid "Please see the wiki documentation for more detail and examples."
@@ -2585,11 +2700,11 @@ msgstr ""
 msgid "proj properties"
 msgstr "Projekteigenschaften"
 
-#: frmVCSOptionsGeneral.Label1
-msgid "Project"
+msgid "project"
 msgstr "Projekt"
 
-msgid "project"
+#: frmVCSOptionsGeneral.Label1
+msgid "Project"
 msgstr "Projekt"
 
 #: frmVCSOptionsDefaults.Label1
@@ -2688,6 +2803,10 @@ msgstr "Menüband neu laden"
 #: Form_frmVCSOptionsDatabases
 msgid "Remove Connection?"
 msgstr "Verbindung entfernen?"
+
+#: modInstall
+msgid "Remove Legacy Version?"
+msgstr ""
 
 #: modConnect
 msgid ""
@@ -2960,6 +3079,10 @@ msgstr ""
 msgid "Save these settings as default for new projects."
 msgstr "Diese Einstellungen als Standard für neue Projekte speichern."
 
+#: modInstall
+msgid "Save User Settings"
+msgstr ""
+
 #: modConnect
 msgid "Saved {0} connection setting(s) to .env."
 msgstr "{0} Verbindungseinstellung(en) in .env gespeichert."
@@ -3099,12 +3222,12 @@ msgstr "Ausgeblendete anzeigen"
 msgid "Show Legacy Prompts"
 msgstr "Alte Hinweise anzeigen"
 
-msgid "Show Other  "
-msgstr "Weitere anzeigen  "
-
 #: frmVCSOptionsTableData.lblTableShowOther(chkTableShowOther)
 msgid "Show Other"
 msgstr "Weitere anzeigen"
+
+msgid "Show Other  "
+msgstr "Weitere anzeigen  "
 
 #: frmVCSOptionsTableData.lblTableShowSystem(chkTableShowSystem)
 msgid "Show System"
@@ -3290,6 +3413,10 @@ msgstr "Verbindungsanmeldedaten in .env speichern"
 msgid "Strip Publish Option"
 msgstr "Veröffentlichungsoption entfernen"
 
+#: modInstall
+msgid "Success!"
+msgstr ""
+
 #: Ribbon.btnGoToLinkSupport.Label
 msgid "Support Issues"
 msgstr "Support-Issues"
@@ -3298,11 +3425,11 @@ msgstr "Support-Issues"
 msgid "System"
 msgstr "System"
 
-msgid "table data"
-msgstr "Tabellendaten"
-
 #: frmVCSTableData.Caption
 msgid "Table Data"
+msgstr "Tabellendaten"
+
+msgid "table data"
 msgstr "Tabellendaten"
 
 msgid "table data macros"
@@ -3358,6 +3485,14 @@ msgid ""
 msgstr ""
 "Tests können nicht im installierten Add-In ausgeführt werden, da es nur "
 "als Bibliothek geladen werden soll."
+
+#: modInstall
+msgid "Thanks for getting those cleaned up!"
+msgstr ""
+
+#: modInstall
+msgid "The add-in file cannot be updated when it is currently in use."
+msgstr ""
 
 #: modInstall
 msgid "The add-in file must be named \"{0}.accda\" to install correctly."
@@ -3428,6 +3563,14 @@ msgstr ""
 "Der Datenbankdateiname der Quelldateien muss mit der aktuell geöffneten "
 "Datenbank übereinstimmen."
 
+#: modInstall
+msgid ""
+"The default open mode option for Microsoft Access is currently set to "
+"open databases in Exclusive mode by default.\n"
+"This add-in needs to be opened in shared mode in order to install "
+"successfully."
+msgstr ""
+
 #: Form_frmVCSOptionsDefaults
 msgid ""
 "The default options have been reset. Would you like these applied to this "
@@ -3461,6 +3604,12 @@ msgstr ""
 "Der HTML-Testrunner ist deaktiviert oder wird von diesem Access-Build "
 "nicht unterstützt."
 
+#: modInstall
+msgid ""
+"The installer will now close. Please restart any open instances\n"
+"of Microsoft Access before using the add-in."
+msgstr ""
+
 #: clsVersionControl
 msgid "The modTestAssert module already exists in the current project."
 msgstr "Das Modul modTestAssert ist im aktuellen Projekt bereits vorhanden."
@@ -3473,6 +3622,10 @@ msgstr "Das Modul modTestAssert wurde Ihrem Projekt hinzugefügt."
 msgid "The modTestAssert module was not found in the current project."
 msgstr "Das Modul modTestAssert wurde im aktuellen Projekt nicht gefunden."
 
+#: modInstall
+msgid "The new trusted location entry was not found in the registry."
+msgstr ""
+
 #: Form_frmVCSSplitFiles
 msgid "The operation is complete."
 msgstr "Der Vorgang ist abgeschlossen."
@@ -3484,6 +3637,10 @@ msgstr "Die Prozedur \"{0}\" wurde nicht gefunden."
 #: modDatabase
 msgid "The procedure must be declared as public in a standard module."
 msgstr "Die Prozedur muss in einem Standardmodul als Public deklariert sein."
+
+#: modInstall
+msgid "The project needs to be compiled and saved before deploying."
+msgstr ""
 
 #: clsVersionControl
 msgid ""
@@ -3681,6 +3838,17 @@ msgstr ""
 #: clsWorker
 msgid "Timed out waiting for job queue"
 msgstr "Zeitüberschreitung beim Warten auf die Auftragswarteschlange"
+
+#: modInstall
+msgid ""
+"To function correctly, this add-in needs to be \"trusted\" by Microsoft "
+"Access.\n"
+"Typically this is accomplished by adding the add-in folder as a trusted "
+"location\n"
+"in your security settings. More information is available on the GitHub "
+"wiki for\n"
+"this add-in project."
+msgstr ""
 
 #: Ribbon.grpTools.Label
 msgid "Tools"
@@ -3903,6 +4071,9 @@ msgstr ""
 msgid "Unable to Uninstall"
 msgstr "Deinstallation nicht möglich"
 
+msgid "Unable to Update File"
+msgstr ""
+
 #: Form_frmVCSInstall
 msgid "Unable to write to folder: {0}"
 msgstr "In den Ordner kann nicht geschrieben werden: {0}"
@@ -4124,17 +4295,21 @@ msgstr "Versionsverwaltung"
 msgid "Version Control Add-in"
 msgstr "Version Control Add-in"
 
-#: frmVCSOptions.Label9
-msgid "Version Control System "
-msgstr "Version Control System "
-
 #: frmVCSInstall.Label4
 msgid "Version Control System"
 msgstr "Versionsverwaltung"
 
+#: frmVCSOptions.Label9
+msgid "Version Control System "
+msgstr "Version Control System "
+
 #: frmVCSConflict.lblVersion
 msgid "Version Control System ${version}"
 msgstr "Version Control System ${version}"
+
+#: modInstall
+msgid "Version Control System add-in has been updated to {0}."
+msgstr ""
 
 #: modInstall
 msgid ""
@@ -4143,6 +4318,10 @@ msgid ""
 msgstr ""
 "Version Control System wurde deinstalliert, aber diese Dateien können "
 "nicht entfernt werden, solange Microsoft Access sie geöffnet hat:"
+
+#: modInstall
+msgid "Version Control System has now been uninstalled."
+msgstr ""
 
 #: Ribbon.btnGoToLinkAdvancedTools.Label
 msgid "View Documentation"
@@ -4171,6 +4350,15 @@ msgstr "Die GitHub-Downloadseite dieses Add-In-Projekts anzeigen."
 #: modInstall
 msgid "visible"
 msgstr "sichtbar"
+
+#: modInstall
+msgid ""
+"WARNING: ActiveX appears to be disabled in the Microsoft Office Trust "
+"Center settings, or by a Group Policy setting. Microsoft Access uses "
+"ActiveX when importing content from XML, so some features of this add-in, "
+"such as building from source may not work correctly without enabling "
+"ActiveX."
+msgstr ""
 
 #: modVbeUtility
 msgid ""
@@ -4202,6 +4390,14 @@ msgstr ""
 "Bitte wählen Sie aus, wie Sie \n"
 "fortfahren möchten."
 
+#: modInstall
+msgid ""
+"Way back in the old days, this install required admin rights and added "
+"some keys to the HKLM registry. We don't need those anymore because the "
+"add-in is now installed for the current user with no special privileges "
+"required."
+msgstr ""
+
 #: clsVersionControl
 msgid "Web Test Runner Unavailable"
 msgstr "Web-Testrunner nicht verfügbar"
@@ -4222,6 +4418,10 @@ msgstr "Möchten Sie es jetzt installieren?"
 msgid "Would you like to see additional information on this from the wiki?"
 msgstr "Möchten Sie weitere Informationen dazu im Wiki anzeigen?"
 
+#: modInstall
+msgid "Would you like your user settings/options preserved?"
+msgstr ""
+
 #: clsVersionControl
 msgid "Wrong Database for Tests"
 msgstr "Falsche Datenbank für Tests"
@@ -4236,6 +4436,23 @@ msgstr ""
 #: clsVersionControl
 msgid "You can always do this manually later."
 msgstr "Sie können dies jederzeit später manuell erledigen."
+
+#: modInstall
+msgid "You can't install the add-in over itself."
+msgstr ""
+
+#: modInstall
+msgid ""
+"You may need to manually remove the trusted location\n"
+"in the Microsoft Access Security settings."
+msgstr ""
+
+#: modInstall
+msgid ""
+"You may need to review the ActiveX security settings  with your IT "
+"Department or system administrator to determine the appropriate setting "
+"for your system."
+msgstr ""
 
 #: Form_frmVCSOptions
 msgid ""
