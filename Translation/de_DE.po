@@ -1443,7 +1443,7 @@ msgstr "Fehler beim Entfernen veralteter Agent-Referenzdokumente"
 
 #: modInstall
 msgid "Error Removing Trusted Location"
-msgstr ""
+msgstr "Fehler beim Entfernen eines vertrauenswürdigen Speicherorts"
 
 #: modDatabase
 msgid "Error renaming object: {0}"
@@ -3513,7 +3513,7 @@ msgstr ""
 
 #: modInstall
 msgid "Thanks for getting those cleaned up!"
-msgstr "Danke für's Aurräumen!"
+msgstr "Danke für's Aufräumen!"
 
 #: modInstall
 msgid "The add-in file cannot be updated when it is currently in use."
@@ -4511,7 +4511,7 @@ msgid ""
 "for your system."
 msgstr ""
 "Evtl. müssen Sie sich an Ihre IT-Abteilung oder Ihren Administrator "
-"wenden, um die passende Einstellung für diese Einstellung festzulegen."
+"wenden, um die passende Einstellung für Ihr System festzulegen."
 
 #: Form_frmVCSOptions
 msgid ""
