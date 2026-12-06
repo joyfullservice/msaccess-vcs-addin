@@ -363,7 +363,7 @@ Public Sub InstallVCSAddin(blnTrustFolder As Boolean, blnUseRibbon As Boolean, b
     ' We can't replace a file with itself.  :-)
     If strSource = strDest Then
         MsgBox2 T("Unable to Install"), T("You can't install the add-in over itself."), _
-            T("Please run from a different location to update."), , vbExclamation
+            T("Please run from a different location to update."), vbExclamation
         GoTo CleanExit
     End If
 
