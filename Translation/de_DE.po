@@ -4451,8 +4451,7 @@ msgid ""
 "like to proceed."
 msgstr ""
 "WARNUNG: Die folgenden Änderungen werden möglicherweise überschrieben. "
-"Bitte wählen Sie aus, wie Sie \n"
-"fortfahren möchten."
+"Bitte wählen Sie aus, wie Sie fortfahren möchten."
 
 #: modInstall
 msgid ""
