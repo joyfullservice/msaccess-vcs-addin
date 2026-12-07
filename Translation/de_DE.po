@@ -314,7 +314,7 @@ msgstr "{0} Namenskonflikt"
 
 #: Form_frmVCSDatabase
 msgid "{0} Objects Found"
-msgstr ""
+msgstr "{0} Objekte gefunden"
 
 #: clsVersionControl
 msgid "{0} occurrence(s) in {1} module(s):"
@@ -381,7 +381,7 @@ msgstr "Eine Sicherung des vorherigen Builds wurde als '{0}' gespeichert."
 
 #: Form_frmVCSConflictList
 msgid "A file name is required to compare source files."
-msgstr ""
+msgstr "Ein Dateiname ist notwendig, um Quelldateien zu vergleichen."
 
 #: clsVersionControl
 msgid ""
@@ -408,7 +408,7 @@ msgstr ""
 
 #: Form_frmVCSDatabase
 msgid "A total of {0} database objects were retrieved in {1} seconds."
-msgstr ""
+msgstr "Insgesamt {0} Datenbankobjekte wurden in {1} Sekunden ermittelt."
 
 #: modLoadSaveText
 msgid "Abort build, retry importing, or skip?"
@@ -1101,7 +1101,7 @@ msgstr "Verbindungsschlüssel in der .env-Datei nicht gefunden: {0}"
 
 #: Form_frmVCSDatabase
 msgid "Connection name is required"
-msgstr ""
+msgstr "Verbindungsname ist notwendig"
 
 #: frmVCSDatabase.Label244(txtName)
 msgid "Connection Name:"
@@ -1158,7 +1158,7 @@ msgstr "Quelldatei für {0} nicht gefunden"
 
 #: Form_frmVCSConflictList
 msgid "Could not find the source file needed to diff this object:"
-msgstr ""
+msgstr "Die Quelldatei zum Ermitteln der Unterschiede wurde nicht gefunden:"
 
 #: modLoadSaveText
 msgid "Could not import '{0}'."
@@ -1674,7 +1674,7 @@ msgstr "Diff-Tool:"
 
 #: Form_frmVCSConflictList
 msgid "File name not found"
-msgstr ""
+msgstr "Dateiname nicht gefunden"
 
 #: modExport
 msgid "File not found: {0}"
@@ -2279,7 +2279,7 @@ msgstr "Keine Änderungen gefunden."
 
 #: Form_frmVCSConflictList
 msgid "No Compare Tool Defined"
-msgstr ""
+msgstr "Kein Vergleichs-Tool definiert"
 
 #: Form_frmVCSOptionsTableData
 msgid "No Data"
@@ -2546,7 +2546,7 @@ msgstr "Optionen"
 
 #: Form_frmVCSDatabase
 msgid "Options form not found"
-msgstr ""
+msgstr "Optionen-Dialog nicht gefunden"
 
 #: Form_frmVCSOptionsDefaults
 msgid "Options Saved"
@@ -2650,7 +2650,7 @@ msgstr "Bitte beheben Sie das Problem, um fortzufahren."
 
 #: Form_frmVCSDatabase
 msgid "Please fix validation issues to continue"
-msgstr ""
+msgstr "Bitte beheben Sie die folgenden Probleme um fortzufahren"
 
 #: frmVCSOptionsBuild.Label7
 msgid "Please Note"
@@ -2659,6 +2659,8 @@ msgstr "Bitte beachten"
 #: Form_frmVCSDatabase
 msgid "Please note: .env files should not be committed to version control."
 msgstr ""
+"Bitte beachten: .env-Dateien sollten nicht in die Versionsverwaltung "
+"augenommen werden."
 
 #: Form_frmVCSMain
 msgid "Please open a database file before configuring VCS options."
@@ -2710,7 +2712,7 @@ msgstr "Weitere Details und Beispiele finden Sie in der Wiki-Dokumentation."
 
 #: Form_frmVCSDatabase
 msgid "Please select database type"
-msgstr ""
+msgstr "Bitte wählen Sie einen Datenbanktyp aus"
 
 #: Form_frmVCSOptionsTableData
 msgid "Please select format"
@@ -2718,13 +2720,15 @@ msgstr "Bitte Format auswählen"
 
 #: Form_frmVCSDatabase
 msgid "Please select or enter a connection string for database"
-msgstr ""
+msgstr "Bitte geben Sie eine Verbindungszeichenfolge für die Datenbank an"
 
 #: Form_frmVCSConflictList
 msgid ""
 "Please specify a compare tool (i.e. WinMerge, VSCode) in the add-in "
 "options."
 msgstr ""
+"Bitte legen Sie ein Vergleichs-Tool (z.B. WinMerge, VSCode) in den "
+"Add-In-Einstellungen fest."
 
 #: Form_frmVCSInstall
 msgid ""
@@ -2758,7 +2762,7 @@ msgstr ""
 
 #: Form_frmVCSDatabase
 msgid "Potentially Sensitive File"
-msgstr ""
+msgstr "Potenziell vertrauliche Datei"
 
 #: modBuild
 msgid "Preparing current database for merge..."
@@ -3231,7 +3235,7 @@ msgstr "Details siehe Protokoll."
 
 #: Form_frmVCSDatabase
 msgid "See online wiki for additional documentation"
-msgstr ""
+msgstr "Siehe Online-Wiki für weitere Dokumentation"
 
 #: clsVersionControl
 msgid "Select"
@@ -3445,7 +3449,7 @@ msgstr "Quelldatei enthält ein eingebettetes Schema"
 
 #: Form_frmVCSConflictList
 msgid "Source File Not Found"
-msgstr ""
+msgstr "Quelldatei nicht gefunden"
 
 #: modBuild
 msgid "Source file not found: {0}"
@@ -3751,6 +3755,8 @@ msgid ""
 "The Options form must be open to save changes to external database "
 "connections"
 msgstr ""
+"Der Optionen-Dialog muss geöffnet sein, um Änderungen an externen "
+"Datenbankverbindungen zu speichern."
 
 #: modDatabase
 msgid "The procedure \"{0}\" not found."
@@ -3972,6 +3978,8 @@ msgid ""
 "To avoid exposing credentials to your repository, please exclude .env "
 "files in .gitignore"
 msgstr ""
+"Sie sollten .env-Dateien im .gitignore von der Versionsverwaltung "
+"ausschließen, damit Anmeldeinformationen nicht aufgedeckt werden."
 
 #: modInstall
 msgid ""
@@ -4093,7 +4101,7 @@ msgstr "Der Datenbankdateiname kann nicht ermittelt werden."
 
 #: Form_frmVCSConflictList
 msgid "Unable to Diff Object"
-msgstr ""
+msgstr "Unterschiede zum Objekt konnten nicht ermittelt werden"
 
 #: clsDbTableData
 msgid ""
@@ -4156,6 +4164,8 @@ msgstr "Der Ergebnisordner des Workers kann nicht vorbereitet werden: {0}"
 msgid ""
 "Unable to produce a temporary diff file with the current database object."
 msgstr ""
+"Es keine keine temporäre Datei des aktuellen Datenbankobjekts zum "
+"Vergleich erstellt werden."
 
 #: modVbeUtility
 msgid "Unable to read {0}"
@@ -4292,7 +4302,7 @@ msgstr "Verwenden Sie \"modul.sub\", um das Modul anzugeben"
 
 #: Form_frmVCSDatabase
 msgid "Use .env File for Connection String?"
-msgstr ""
+msgstr ".env-Datei für Verbindungszeichenfolge benutzen?"
 
 #: clsVersionControl
 msgid ""
@@ -4378,6 +4388,8 @@ msgid ""
 "Using a .env file to store sensitive credentials is highly recommended "
 "when your connection string contains a password."
 msgstr ""
+"Es wird dringend empfohlen, Verbindungszeichenfolgen in .env-Datei zu "
+"speichern, wenn darin ein Passwort enthalten ist."
 
 #: modExport
 msgid "Using Fast Save"
