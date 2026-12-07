@@ -31,7 +31,7 @@ msgstr ""
 
 #: clsDbTableDef
 msgid "    Restored Required=False on {0} field(s) of {1}."
-msgstr ""
+msgstr "    Required=False wurde für {0} Feld(er) von {1} wiederhergestellt."
 
 #: clsDbTableDef
 msgid "    Using XML import for {0}: {1}."
@@ -94,7 +94,7 @@ msgstr "  {0} unveränderte {1} übersprungen"
 
 #: modOrphaned
 msgid "  Source file missing: {0}"
-msgstr ""
+msgstr "  Quelldatei fehlt: {0}"
 
 #: clsDbTableData
 msgid " ({0})"
@@ -241,6 +241,11 @@ msgid ""
 "same connection. To keep them apart, give each its own key under "
 "EnvConnectionNames in vcs-options.json."
 msgstr ""
+"{0} und {1} haben unterschiedliche Verbindungszeichenfolgen, die aber den "
+"gleichen .env-Schlüssel {2} teilen. In der .env-Datei bleibt nur eine davon "
+"erhalten, so dass bei einem Import beide zur gleichen Verbindung werden. Um "
+"sie als getrennte Verbindungne beizubehalten, erstellen Sie für jede davon "
+"einen eigenen Schlüssel unter EnvConnectionNames in vcs-options.json."
 
 #: clsDbTableData
 msgid "{0} changed"
@@ -268,6 +273,9 @@ msgid ""
 "Export to an empty folder, or to one an earlier export to another folder "
 "created."
 msgstr ""
+"{0} enthält eine Datei vcs-index.idx, ist also der Exportordner einer "
+"Datenbank. Exportieren Sie in einen leeren Ordner oder einen, den ein "
+"früherer Export in einen anderen Ordner erzeugt hat."
 
 #: clsVersionControl
 msgid ""
@@ -283,6 +291,9 @@ msgid ""
 "and cannot be changed through any tool, including vcs_call_vba. Ask the "
 "user to change it."
 msgstr ""
+"{0} ist die Entscheidung des Benutzers. Diese Einstellung findet sich in "
+"den MCP-Optionen des Add-Ins und kann nicht auf Werkzeug-Ebene geändert, "
+"auch nicht mit vcs_call_vba. Frage den User, ob dies ändern möchte."
 
 #: modBuild
 msgid "{0} letter casing correction(s) applied:"
@@ -290,11 +301,11 @@ msgstr "{0} Korrektur(en) der Groß-/Kleinschreibung angewendet:"
 
 #: modConnect
 msgid "{0} linked table(s)"
-msgstr ""
+msgstr "{0} verknüpfte Tabelle(n)"
 
 #: modConnect
 msgid "{0} linked table(s), {1} not linked"
-msgstr ""
+msgstr "{0} verknüpfte Tabelle(n), {1} nicht verknüpft"
 
 #: modBuild
 msgid "{0} Name Conflict"
@@ -432,7 +443,7 @@ msgstr "!.env*.example zu .gitignore hinzugefügt"
 
 #: modVCSUtility
 msgid "Added **/mcp/options-*.json to .gitignore"
-msgstr ""
+msgstr "Eintrag **/mcp/options-*.json zu .gitignore hinzugefügt"
 
 #: modVCSUtility
 msgid "Added *.env to .gitignore"
@@ -859,7 +870,7 @@ msgstr ""
 
 #: clsVersionControl
 msgid "Cannot Export to This Folder"
-msgstr ""
+msgstr "In diesen Ordner kann nicht exportiert werden"
 
 #: modBuild
 msgid ""
@@ -1134,7 +1145,7 @@ msgstr "'{0}' konnte nicht importiert werden."
 
 #: modConnect
 msgid "Could not list every linked data source"
-msgstr ""
+msgstr "Nicht jede verknüpfte Datenquelle konnte aufgelistet werden"
 
 #: clsDbImexSpec
 msgid "Could not read specification file: {0}"
@@ -1359,7 +1370,7 @@ msgid "Enabled"
 msgstr "Aktiviert"
 
 msgid "Encountered error {0}: {1} when copying file."
-msgstr ""
+msgstr "Beim Kopieren der Datei ist der Fehler {0}: {1} aufgetreten."
 
 #: modBuild
 msgid "Ensure these keys are defined in: {0}"
@@ -1584,7 +1595,9 @@ msgstr "VBA-Code exportieren"
 msgid ""
 "ExportFolder cannot be set for a session. Export to another folder with "
 "the export folder argument instead."
-msgstr ""
+msgstr "Der Exportordner (Option Export Forlder) kann nicht für eine Sitzung "
+"gesetzt werden. Starten Sie stattdessen einen Export mit einem anderen "
+"Ordner als Parameter"
 
 #: clsVersionControl
 msgid "Exporting {0}..."
@@ -1840,11 +1853,11 @@ msgstr ""
 
 #: clsOptions
 msgid "Ignoring override of user-controlled option: {0}"
-msgstr ""
+msgstr "Überschreibung einer benutzerkontrollierten Option ignoriert: {0}"
 
 #: clsOptions
 msgid "Ignoring session override of ExportFolder."
-msgstr ""
+msgstr "Überschreibung von ExpoortFolder für diese Sitzung ignoriert."
 
 msgid "imex specs"
 msgstr "IMEX-Spezifikationen"
@@ -2013,7 +2026,7 @@ msgstr "Groß-/Kleinschreibung vereinheitlicht"
 
 #: modConnect
 msgid "library reference"
-msgstr ""
+msgstr "Bibliotheksverweis"
 
 #: modLetterCasing
 msgid "Line {0} in clsStandardLetterCasing: {1}"
@@ -2021,7 +2034,7 @@ msgstr "Zeile {0} in clsStandardLetterCasing: {1}"
 
 #: modConnect
 msgid "Linked data sources:"
-msgstr ""
+msgstr "Verknüpfte Datenquellen:"
 
 #: frmVCSSplitFiles.Label241(txtFileList)
 msgid "List of files to split:"
@@ -3815,6 +3828,10 @@ msgid ""
 "checkout. Set the ExportFolder option to blank, or to a folder below the "
 "database such as \src\."
 msgstr ""
+"Diese Datenbank liegt im git Arbeitsverzeichnis {0}, aber der Exportordner "
+"{1} liegt außerhalb, so dass Quelldateien zu einem anderen Versionsstand "
+"gelesen bzw. geschrieben werden. Leeren Sie die ExportFolder Einstellung, "
+"oder tragen Sie einen Ordner unterhalb der Datenbank ein (z.B. \src\)."
 
 #: Form_frmVCSOptionsGeneral
 msgid "This does not appear to be a valid relative or absolute path."
@@ -4038,7 +4055,7 @@ msgstr ""
 
 #: clsDbTableDef
 msgid "Unable to open {0} to restore Required=False"
-msgstr ""
+msgstr "Beim Wiederherstellen von Required=False konnte {0} nicht geöffnet werdne"
 
 #: clsDbTableData
 msgid "Unable to prepare table data from '{0}' for merge."
@@ -4070,7 +4087,7 @@ msgstr "Die ursprüngliche Datei kann nicht umbenannt werden"
 
 #: modDatabase
 msgid "Unable to reorder the lookup properties in {0}"
-msgstr ""
+msgstr "Die Nachschlageeigenschaften in {0} konnten nicht neu sortiert werden"
 
 #: clsWorker
 msgid "Unable to reserve a worker result file in {0}"
@@ -4083,7 +4100,7 @@ msgstr ""
 
 #: clsDbTableDef
 msgid "Unable to restore Required=False for {0}.{1}"
-msgstr ""
+msgstr "Die Einstellung Required=False konnte für {0}.{1} nicht wiederhergestellt werden"
 
 #: modDatabase
 msgid "Unable to Run Command"
@@ -4099,7 +4116,7 @@ msgstr "Spezifikationsspalte '{0}' aus {1} kann nicht gespeichert werden"
 
 #: clsDbTableDef
 msgid "Unable to scan {0} for Required fields"
-msgstr ""
+msgstr "Konnte {0} nicht durchsuchen nach Feldern mit Required-Einstellung"
 
 #: clsDbTableData
 msgid ""
