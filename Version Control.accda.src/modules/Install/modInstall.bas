@@ -267,10 +267,10 @@ Public Function AutoRun() As Boolean
 
         ' For users that need to open the add-in file to trust it, show the confirmation
         ' message that the add-in has been installed successfully.
-        MsgBox2 "Installation Complete!", _
-            "You did it! Add-in version " & AppVersion & " is now installed.", _
-            "Please reopen any instances of Microsoft Access before using the add-in." & vbCrLf & _
-            "This instance of Microsoft Access will now close.", vbInformation
+        MsgBox2 T("Installation Complete!"), _
+            T("You did it! Add-in version {0} is now installed.", var0:=AppVersion), _
+            T("Please reopen any instances of Microsoft Access before using the add-in." & vbCrLf & _
+            "This instance of Microsoft Access will now close."), vbInformation
         DoCmd.Quit
 
     Else

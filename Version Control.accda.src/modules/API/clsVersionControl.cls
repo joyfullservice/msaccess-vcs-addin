@@ -47,7 +47,7 @@ Public Sub ShowOptions()
             Set modObjects.Options = Nothing
             DoCmd.OpenForm "frmVCSOptions"
         Else
-            MsgBox2 "No Database Open", "Please open a database file before configuring VCS options.", , vbInformation
+            MsgBox2 T("No Database Open"), T("Please open a database file before configuring VCS options."), , vbInformation
             Operation.Finish eorCanceled
         End If
     End If
@@ -178,9 +178,9 @@ Public Sub ExportSelected()
 
     Set objSelected = GetSelectedNavPaneObject
     If objSelected Is Nothing Then
-        MsgBox2 "Please Select an Object First", _
-            "Select a single object in the Navigation Pane to export (this item must have the keyboard focus).", _
-            "If you are using a non-English version of Access and it is still not working, please open an issue on GitHub to add support for your language.", vbInformation
+        MsgBox2 T("Please Select an Object First"), _
+            T("Select a single object in the Navigation Pane to export (this item must have the keyboard focus)."), _
+            T("If you are using a non-English version of Access and it is still not working, please open an issue on GitHub to add support for your language."), vbInformation
     Else
         ' Export the item
         RunExport , objSelected
@@ -477,8 +477,8 @@ Public Sub BuildAs()
                     ' Has source files
                     strSourceFolder = .SelectedItems(1) & PathSep
                 Else
-                    MsgBox2 "Source files not found", "Required source files were not found in this folder.", _
-                        "You selected: " & .SelectedItems(1), vbExclamation
+                    MsgBox2 T("Source files not found"), T("Required source files were not found in this folder."), _
+                        T("You selected: ") & .SelectedItems(1), vbExclamation
                     Operation.Finish eorCanceled
                     Exit Sub
                 End If
@@ -555,9 +555,9 @@ Public Sub LoadSelected()
 
     Set objSelected = GetSelectedNavPaneObject
     If objSelected Is Nothing Then
-        MsgBox2 "Please Select an Object First", _
-            "Select a single object in the Navigation Pane to reload from source (this item must have the keyboard focus).", _
-            "If you are using a non-English version of Access and it is still not working, please open an issue on GitHub to add support for your language.", vbInformation
+        MsgBox2 T("Please Select an Object First"), _
+            T("Select a single object in the Navigation Pane to reload from source (this item must have the keyboard focus)."), _
+            T("If you are using a non-English version of Access and it is still not working, please open an issue on GitHub to add support for your language."), vbInformation
         Operation.Finish eorCanceled
     Else
         ' Remove all object references to selected item
@@ -619,9 +619,9 @@ Public Sub OpenRepository()
     ' Launch user-specified tool
     Select Case Nz2(GetSetting(PROJECT_NAME, "Options", "Open Repository Tool"), 0)
         Case eraUndefined
-            MsgBox2 "No Repository Tool Selected", _
-                "Please choose a program to launch in the add-in Options", _
-                "GitHub Desktop is a great choice for most users", vbInformation
+            MsgBox2 T("No Repository Tool Selected"), _
+                T("Please choose a program to launch in the add-in Options"), _
+                T("GitHub Desktop is a great choice for most users"), vbInformation
 
         Case eraGitHubDesktop
             ' Open GitHub Desktop, and switch to the relevant repository.
@@ -640,7 +640,7 @@ Public Sub OpenRepository()
                 Shell FSO.BuildPath(strPath, "SourceTree.exe") & " -f " & strFolder
                 AppActivate "Sourcetree", True  ' Try to switch to this window
             Else
-                MsgBox2 "SourceTree Not Found", "Path to SourceTree.exe could not be found in the Windows Registry", , vbExclamation
+                MsgBox2 T("SourceTree Not Found"), T("Path to SourceTree.exe could not be found in the Windows Registry"), , vbExclamation
             End If
 
         Case eraTortoiseGit
@@ -721,7 +721,7 @@ Private Sub OpenLog(strBaseName As String)
         CreateObject("Shell.Application").Open (strNewest)
     Else
         strPath = FSO.BuildPath(strFolder, strBaseName & "_*.log")
-        MsgBox2 "Log File Not Found", "Could not find any log files matching:", strPath, vbExclamation
+        MsgBox2 T("Log File Not Found"), T("Could not find any log files matching:"), strPath, vbExclamation
     End If
 
 End Sub

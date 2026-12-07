@@ -296,6 +296,10 @@ msgstr ""
 "den MCP-Optionen des Add-Ins und kann nicht auf Werkzeug-Ebene geändert, "
 "auch nicht mit vcs_call_vba. Frage den User, ob dies ändern möchte."
 
+#: Form_frmVCSConflict
+msgid "{0} item(s) need to be resolved to continue."
+msgstr ""
+
 #: modBuild
 msgid "{0} letter casing correction(s) applied:"
 msgstr "{0} Korrektur(en) der Groß-/Kleinschreibung angewendet:"
@@ -378,6 +382,10 @@ msgstr ""
 #: modBuild
 msgid "A backup of the previous build was saved as '{0}'."
 msgstr "Eine Sicherung des vorherigen Builds wurde als '{0}' gespeichert."
+
+#: clsOptions
+msgid "A database file must be open to return a relative export path."
+msgstr ""
 
 #: Form_frmVCSConflictList
 msgid "A file name is required to compare source files."
@@ -465,6 +473,15 @@ msgstr "*.env zu .gitignore hinzugefügt"
 #: modVCSUtility
 msgid "Added .env.* to .gitignore"
 msgstr ".env.* zu .gitignore hinzugefügt"
+
+#: modVCSUtility
+msgid ""
+"Added a default .gitignore and/or .gitattributes file to your project."
+msgstr ""
+
+#: modVCSUtility
+msgid "Added Default Git File(s)"
+msgstr ""
 
 #: modVCSUtility
 msgid "Added logs/ to .gitignore"
@@ -843,6 +860,15 @@ msgstr ""
 "Details zum Build finden Sie in der Online-Dokumentation. Bei Problemen "
 "eröffnen Sie gerne ein Issue im GitHub-Projekt."
 
+#: modVCSUtility
+msgid ""
+"By default these files exclude the binary database files from version "
+"control,\n"
+"allowing you to track changes at the source file level.\n"
+"\n"
+"You may wish to customize these further for your environment."
+msgstr ""
+
 #: modConnect
 msgid "Caching {0} back-end database connection(s)"
 msgstr "{0} Back-End-Datenbankverbindung(en) werden zwischengespeichert"
@@ -881,6 +907,10 @@ msgstr ""
 "Ein Formular mit demselben Namen wie ein Add-In-Formular kann nicht "
 "gelöscht werden."
 
+#: clsOptions
+msgid "Cannot determine export path"
+msgstr ""
+
 #: clsVersionControl
 msgid "Cannot Export to This Folder"
 msgstr "In diesen Ordner kann nicht exportiert werden"
@@ -897,6 +927,10 @@ msgid "Cannot split files in Git when changes are present in the branch"
 msgstr ""
 "Dateien können in Git nicht aufgeteilt werden, solange im Branch "
 "Änderungen vorhanden sind"
+
+#: Form_frmVCSSplitFiles
+msgid "Cannot split to the same file name: "
+msgstr ""
 
 #: modInstall
 msgid "Change the default open mode to 'Shared'?"
@@ -1051,6 +1085,9 @@ msgstr ""
 msgid "Command2"
 msgstr ""
 
+msgid "commandbars"
+msgstr ""
+
 #: Ribbon.btnValidateQuerySqlBuilder.Description
 msgid ""
 "Compare the fast MSysQueries SQL builder against Access SQL for every "
@@ -1134,6 +1171,16 @@ msgstr "Pfad kopieren..."
 #: modConnect
 msgid "Could not connect for {0}."
 msgstr "Verbindung für {0} konnte nicht hergestellt werden."
+
+#: Form_frmVCSSplitFiles
+msgid ""
+"Could not find any combined form or report source files that contained "
+"VBA modules"
+msgstr ""
+
+#: clsVersionControl
+msgid "Could not find any log files matching:"
+msgstr ""
 
 #: modVbeUtility
 msgid "Could not find code module for {0}"
@@ -1437,6 +1484,10 @@ msgstr "Fehler beim Exportieren von {0}"
 msgid "Error finalizing module imports"
 msgstr "Fehler beim Abschließen der Modulimporte"
 
+#: modVCSUtility
+msgid "Error importing command bar template"
+msgstr ""
+
 #: clsDbModule
 msgid "Error importing module: {0}"
 msgstr "Fehler beim Importieren des Moduls: {0}"
@@ -1515,6 +1566,10 @@ msgstr "Beispiele..."
 #: clsVersionControl
 msgid "Executing tests in the current project"
 msgstr "Tests im aktuellen Projekt werden ausgeführt"
+
+#: Form_frmVCSSplitFiles
+msgid "Expecting two file paths, separated by | character. See line: "
+msgstr ""
 
 #: frmVCSInstall.cmdExplainOptions
 msgid "Explain options..."
@@ -1668,6 +1723,10 @@ msgstr ""
 "an einer einfacheren, saubereren Codebasis für die weitere Entwicklung "
 "erfreuen.  :-)"
 
+#: Form_frmVCSSplitFiles
+msgid "File already exists: "
+msgstr ""
+
 #: frmVCSOptionsGeneral.Label239(cboDiffTool)
 msgid "File Diff Tool:"
 msgstr "Diff-Tool:"
@@ -1675,6 +1734,10 @@ msgstr "Diff-Tool:"
 #: Form_frmVCSConflictList
 msgid "File name not found"
 msgstr "Dateiname nicht gefunden"
+
+#: Form_frmVCSSplitFiles
+msgid "File not found: "
+msgstr ""
 
 #: modExport
 msgid "File not found: {0}"
@@ -1785,6 +1848,10 @@ msgstr "Git muss installiert sein, um dieses Werkzeug zu verwenden."
 msgid "GitHub Community"
 msgstr "GitHub-Community"
 
+#: clsVersionControl
+msgid "GitHub Desktop is a great choice for most users"
+msgstr ""
+
 #: modExport
 msgid ""
 "Global export options have changed. Run a full Export to migrate the "
@@ -1846,6 +1913,12 @@ msgstr "ICM-Methode"
 #: modLetterCasing
 msgid "Identifier mismatch: '{0}' does not match '{1}'."
 msgstr "Bezeichner stimmt nicht überein: '{0}' entspricht nicht '{1}'."
+
+#: clsVersionControl
+msgid ""
+"If you are using a non-English version of Access and it is still not "
+"working, please open an issue on GitHub to add support for your language."
+msgstr ""
 
 #: modDatabase
 msgid ""
@@ -1953,6 +2026,10 @@ msgstr "Installationseinstellungen"
 #: frmVCSOptionsDefaults.Label8
 msgid "Installation"
 msgstr "Installation"
+
+#: modInstall
+msgid "Installation Complete!"
+msgstr ""
 
 msgid ""
 "Instead of opening this form to build the add-in,\n"
@@ -2066,6 +2143,10 @@ msgstr "Verknüpfte Datenquellen:"
 msgid "List of files to split:"
 msgstr "Liste der aufzuteilenden Dateien:"
 
+#: clsTranslation
+msgid "Load English Language First"
+msgstr ""
+
 #: Ribbon.btnLoadSelected.Label
 msgid "Load Selected"
 msgstr "Auswahl laden"
@@ -2089,6 +2170,10 @@ msgstr "Bibliotheksverweise lokalisieren"
 #: modInstall
 msgid "Location NOT Added"
 msgstr "Speicherort NICHT hinzugefügt"
+
+#: clsVersionControl
+msgid "Log File Not Found"
+msgstr ""
 
 msgid "macros"
 msgstr "Makros"
@@ -2327,9 +2412,17 @@ msgstr ""
 "Kein Problem. Sie können den Installer gerne erneut aufrufen,\n"
 "wenn Sie es sich anders überlegen."
 
+#: Form_frmVCSSplitFiles
+msgid "No Relevant Files Found"
+msgstr ""
+
 #: clsVersionControl
 msgid "No Replacements Found"
 msgstr "Keine Ersetzungen gefunden"
+
+#: clsVersionControl
+msgid "No Repository Tool Selected"
+msgstr ""
 
 #: modBuild
 msgid ""
@@ -2620,9 +2713,17 @@ msgid "Parent container not supported for this object type: {0}"
 msgstr ""
 "Übergeordneter Container wird für diesen Objekttyp nicht unterstützt: {0}"
 
+#: clsVersionControl
+msgid "Path to SourceTree.exe could not be found in the Windows Registry"
+msgstr ""
+
 #: modExport
 msgid "Performing Full Export"
 msgstr "Vollständiger Export wird ausgeführt"
+
+#: clsVersionControl
+msgid "Please choose a program to launch in the add-in Options"
+msgstr ""
 
 #: modExport
 msgid "Please close all database objects"
@@ -2647,6 +2748,12 @@ msgstr ""
 #: Form_frmVCSSplitFiles
 msgid "Please correct the problem to continue."
 msgstr "Bitte beheben Sie das Problem, um fortzufahren."
+
+#: clsTranslation
+msgid ""
+"Please ensure that the default 'en_US' language is loaded before loading "
+"other translation files."
+msgstr ""
 
 #: Form_frmVCSDatabase
 msgid "Please fix validation issues to continue"
@@ -2699,8 +2806,22 @@ msgid "Please rename the file and try again."
 msgstr "Bitte benennen Sie die Datei um und versuchen Sie es erneut."
 
 #: modInstall
+msgid ""
+"Please reopen any instances of Microsoft Access before using the add-in.\n"
+"This instance of Microsoft Access will now close."
+msgstr ""
+
+#: Form_frmVCSConflict
+msgid "Please Resolve Conflicts"
+msgstr ""
+
+#: modInstall
 msgid "Please restart Microsoft Access and run the install again."
 msgstr "Bitte Microsoft Access neu starten und Installation erneut aufrufen."
+
+#: clsLog
+msgid "Please review the log file for additional details."
+msgstr ""
 
 #: modInstall
 msgid "Please run from a different location to update."
@@ -2709,6 +2830,10 @@ msgstr "Bitte in einem anderen Verzeichnis starten, um es zu aktualisieren."
 #: Form_frmVCSOptionsGeneral
 msgid "Please see the wiki documentation for more detail and examples."
 msgstr "Weitere Details und Beispiele finden Sie in der Wiki-Dokumentation."
+
+#: clsVersionControl
+msgid "Please Select an Object First"
+msgstr ""
 
 #: Form_frmVCSDatabase
 msgid "Please select database type"
@@ -2760,6 +2885,10 @@ msgstr ""
 "Bitte verwenden Sie stattdessen die ursprüngliche, nicht kompilierte "
 ".accdb-Datei."
 
+#: Form_frmVCSSplitFiles
+msgid "Please use your own file list, not the example."
+msgstr ""
+
 #: Form_frmVCSDatabase
 msgid "Potentially Sensitive File"
 msgstr "Potenziell vertrauliche Datei"
@@ -2802,11 +2931,11 @@ msgstr ""
 msgid "proj properties"
 msgstr "Projekteigenschaften"
 
-#: frmVCSOptionsGeneral.Label1
-msgid "Project"
+msgid "project"
 msgstr "Projekt"
 
-msgid "project"
+#: frmVCSOptionsGeneral.Label1
+msgid "Project"
 msgstr "Projekt"
 
 #: frmVCSOptionsDefaults.Label1
@@ -3050,6 +3179,10 @@ msgstr "Import wird wiederholt für: {0}"
 msgid "Reverted {0} source files to legacy extensions"
 msgstr "{0} Quelldateien auf alte Erweiterungen zurückgesetzt"
 
+#: clsTranslation
+msgid "Review language loading logic to correct this issue."
+msgstr ""
+
 #: clsVersionControl
 msgid ""
 "Review the results above for details on failed tests. Click the log "
@@ -3248,6 +3381,18 @@ msgstr "{0}-Installationsordner auswählen"
 #: Form_frmVCSOptionsDatabases
 msgid "Select a connection to delete"
 msgstr "Wählen Sie eine Verbindung zum Löschen aus"
+
+#: clsVersionControl
+msgid ""
+"Select a single object in the Navigation Pane to export (this item must "
+"have the keyboard focus)."
+msgstr ""
+
+#: clsVersionControl
+msgid ""
+"Select a single object in the Navigation Pane to reload from source (this "
+"item must have the keyboard focus)."
+msgstr ""
 
 #: clsVersionControl
 msgid "Select Add-In Source Folder"
@@ -3479,6 +3624,10 @@ msgstr "Quellordner nicht gefunden"
 msgid "Source: {0}"
 msgstr "Quelle: {0}"
 
+#: clsVersionControl
+msgid "SourceTree Not Found"
+msgstr ""
+
 #: clsDbImexSpec
 msgid "Specification ID {0} is already in use; insert was rolled back."
 msgstr ""
@@ -3535,11 +3684,11 @@ msgstr "Support-Issues"
 msgid "System"
 msgstr "System"
 
-#: frmVCSTableData.Caption
-msgid "Table Data"
+msgid "table data"
 msgstr "Tabellendaten"
 
-msgid "table data"
+#: frmVCSTableData.Caption
+msgid "Table Data"
 msgstr "Tabellendaten"
 
 msgid "table data macros"
@@ -3599,6 +3748,14 @@ msgstr ""
 #: modInstall
 msgid "Thanks for getting those cleaned up!"
 msgstr "Danke für's Aufräumen!"
+
+#: modVCSUtility
+msgid ""
+"The add-in could not locate the '\Template\CommandBars.bin' in the "
+"repository which is required for the add-in to function correctly. Ensure "
+"that you have pulled the latest from the git repository and the file is "
+"present before building the add-in."
+msgstr ""
 
 #: modInstall
 msgid "The add-in file cannot be updated when it is currently in use."
@@ -3931,6 +4088,10 @@ msgstr ""
 "Dies wird bei Verwendung des installierten Add-Ins „Version Control“ "
 "nicht mehr benötigt."
 
+#: clsOptions
+msgid "This is probably due to a problem in the build sequence logic."
+msgstr ""
+
 #: modBuild
 msgid ""
 "This may occur when building an older database version if the 'New "
@@ -4077,6 +4238,10 @@ msgstr "Datenbank kann nicht geschlossen werden"
 msgid "Unable to close database object"
 msgstr "Datenbankobjekt kann nicht geschlossen werden"
 
+#: clsLog
+msgid "Unable to Continue"
+msgstr ""
+
 #: clsDbTableData
 msgid "Unable to create a staging table to merge table data for {0}."
 msgstr ""
@@ -4118,6 +4283,10 @@ msgstr "Tabellendaten für {0} können nicht exportiert werden."
 #: clsDbImexSpec
 msgid "Unable to import specification from {0}"
 msgstr "Spezifikation aus {0} kann nicht importiert werden"
+
+#: modVCSUtility
+msgid "Unable to import the template command bar"
+msgstr ""
 
 #: modInstall
 msgid "Unable to Install"
@@ -4623,11 +4792,19 @@ msgstr ""
 msgid "You can always do this manually later."
 msgstr "Sie können dies jederzeit später manuell erledigen."
 
+#: Form_frmVCSConflict
+msgid "You can cancel this operation if you need to do further review."
+msgstr ""
+
 #: modInstall
 msgid "You can't install the add-in over itself."
 msgstr ""
 "Das Add-In kann nicht aus seinem Installationspfad heraus installiert "
 "werden."
+
+#: modInstall
+msgid "You did it! Add-in version {0} is now installed."
+msgstr ""
 
 #: modInstall
 msgid ""

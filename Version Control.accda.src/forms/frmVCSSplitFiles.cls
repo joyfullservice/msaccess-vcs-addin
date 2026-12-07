@@ -61,8 +61,8 @@ Private Sub cmdAddFormsAndReports_Click()
         ' Replace existing content.
         txtFileList = cList.GetStr
     Else
-        MsgBox2 "No Relevant Files Found", _
-            "Could not find any combined form or report source files that contained VBA modules", _
+        MsgBox2 T("No Relevant Files Found"), _
+            T("Could not find any combined form or report source files that contained VBA modules"), _
             , vbInformation
     End If
 
@@ -106,10 +106,10 @@ Private Sub cmdSplitFiles_Click()
         varPaths = Split(varEntries(lngLine), "|")
         If UBound(varPaths) = 1 Then
             ' Perform some validation on the entries
-            If Not FSO.FileExists(varPaths(0)) Then strError = "File not found: " & varPaths(0)
-            If FSO.FileExists(varPaths(1)) Then strError = "File already exists: " & varPaths(1)
-            If varPaths(0) = "c:\example\original.txt" Then strError = "Please use your own file list, not the example."
-            If varPaths(0) = varPaths(1) Then strError = "Cannot split to the same file name: " & varPaths(0)
+            If Not FSO.FileExists(varPaths(0)) Then strError = T("File not found: ") & varPaths(0)
+            If FSO.FileExists(varPaths(1)) Then strError = T("File already exists: ") & varPaths(1)
+            If varPaths(0) = "c:\example\original.txt" Then strError = T("Please use your own file list, not the example.")
+            If varPaths(0) = varPaths(1) Then strError = T("Cannot split to the same file name: ") & varPaths(0)
             ' Add to arrays of file paths
             AddToArray strPaths, varPaths(0)
             AddToArray strNew, varPaths(1)
@@ -117,7 +117,7 @@ Private Sub cmdSplitFiles_Click()
             If Len(Trim(varEntries(lngLine))) = 0 Then
                 ' Ignore blank lines
             Else
-                strError = "Expecting two file paths, separated by | character. See line: '" & varPaths(0) & "'"
+                strError = T("Expecting two file paths, separated by | character. See line: ") & "'" & varPaths(0) & "'"
             End If
         End If
         If Len(strError) Then Exit For

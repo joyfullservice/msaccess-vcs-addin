@@ -442,11 +442,11 @@ Public Sub CheckGitFiles()
     End If
 
     ' Notify user
-    If blnAdded Then MsgBox2 "Added Default Git File(s)", _
-        "Added a default .gitignore and/or .gitattributes file to your project.", _
-        "By default these files exclude the binary database files from version control," & vbCrLf & _
-        "allowing you to track changes at the source file level." & vbCrLf & vbCrLf & _
-        "You may wish to customize these further for your environment.", vbInformation
+    If blnAdded Then MsgBox2 T("Added Default Git File(s)"), _
+        T("Added a default .gitignore and/or .gitattributes file to your project."), _
+        T("By default these files exclude the binary database files from version control," & vbNewLine & _
+        "allowing you to track changes at the source file level." & vbNewLine & vbNewLine & _
+        "You may wish to customize these further for your environment."), vbInformation
 
 End Sub
 
@@ -829,7 +829,10 @@ Private Sub ImportCommandBarsTemplate()
                 Log.Error eelError, "Template command bar was not imported!"
         End Select
     Else
-        MsgBox2 "Unable to import the template command bar", "The add-in could not locate the '\Template\CommandBars.bin' in the repository which is required for the add-in to function correctly. Ensure that you have pulled the latest from the git repository and the file is present before building the add-in.", , vbCritical, "Error importing command bar template"
+        MsgBox2 T("Unable to import the template command bar"), _
+            T("The add-in could not locate the '\Template\CommandBars.bin' in the repository which " & _
+            "is required for the add-in to function correctly. Ensure that you have pulled the latest " & _
+            "from the git repository and the file is present before building the add-in."), , vbCritical, T("Error importing command bar template")
         Log.Error eelCritical, "Template command bar could not be imported because the source file is missing."
     End If
 End Sub

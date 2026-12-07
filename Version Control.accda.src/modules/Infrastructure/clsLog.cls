@@ -412,8 +412,8 @@ Public Sub Error(eLevel As eErrorLevel, strDescription As String, Optional strSo
                 End Select
             ElseIf Log.Active Then
                 If eLevel = eelCritical Then
-                    MsgBox2 "Unable to Continue", .GetStr, _
-                        "Please review the log file for additional details.", vbCritical
+                    MsgBox2 T("Unable to Continue"), .GetStr, _
+                        T("Please review the log file for additional details."), vbCritical
                 End If
             Else
                 Select Case eLevel
