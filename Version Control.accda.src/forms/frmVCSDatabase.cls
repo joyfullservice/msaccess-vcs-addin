@@ -128,10 +128,10 @@ Private Sub cboConnect_Click()
         If strTest Like "*password=*" Or strTest Like "*pwd=*" Then
             ' Appears to have a saved password
             If Not Me.chkSaveDotEnv Then
-                If MsgBox2("Use .env File for Connection String?", _
-                    "Using a .env file to store sensitive credentials is highly recommended " & _
+                If MsgBox2(T("Use .env File for Connection String?"), _
+                    T("Using a .env file to store sensitive credentials is highly recommended " & _
                     "when your connection string contains a password.", _
-                    "This .env file should be excluded from version control.", vbQuestion + vbYesNo, , vbNo) = vbYes Then
+                    "This .env file should be excluded from version control."), vbQuestion + vbYesNo, , vbNo) = vbYes Then
                     Me.chkSaveDotEnv = True
                 End If
             End If
@@ -231,7 +231,7 @@ Private Function SaveConnection() As Boolean
         ' Return success
         SaveConnection = True
     Else
-        MsgBox2 "Options form not found", "The Options form must be open to save changes to external database connections", , vbExclamation
+        MsgBox2 T("Options form not found"), T("The Options form must be open to save changes to external database connections"), , vbExclamation
     End If
 
 End Function
@@ -316,12 +316,12 @@ Private Function PassedValidation() As Boolean
 
     ' TODO: Could add more validation for filter entries
 
-    If Len(Nz(cboConnect)) < 5 Then strMsg = "Please select or enter a connection string for database"
-    If Nz(cboType, -1) < 0 Then strMsg = "Please select database type"
-    If Len(Nz(txtName)) = 0 Then strMsg = "Connection name is required"
+    If Len(Nz(cboConnect)) < 5 Then strMsg = T("Please select or enter a connection string for database")
+    If Nz(cboType, -1) < 0 Then strMsg = T("Please select database type")
+    If Len(Nz(txtName)) = 0 Then strMsg = T("Connection name is required")
 
     If Len(strMsg) Then
-        MsgBox2 "Please fix validation issues to continue", strMsg, "See online wiki for additional documentation", vbExclamation
+        MsgBox2 T("Please fix validation issues to continue"), strMsg, T("See online wiki for additional documentation"), vbExclamation
     Else
         PassedValidation = True
     End If
@@ -364,8 +364,8 @@ Private Sub cmdTest_Click()
         DoCmd.Hourglass True
         lngCount = cSchema.ObjectCount(False)
         DoCmd.Hourglass False
-        MsgBox2 lngCount & " Objects Found", "A total of " & lngCount & " database objects were retrieved in " & _
-            Round(Perf.MicroTimer - dblStart, 2) & " seconds.", , vbInformation
+        MsgBox2 T("{0} Objects Found", var0:=lngCount), T("A total of {0} database objects were retrieved in " & _
+            "{1} seconds.", var0:=lngCount, var1:=Round(Perf.MicroTimer - dblStart, 2)), , vbInformation
     End If
 
 End Sub
@@ -393,9 +393,9 @@ Private Sub CheckGitignoreDotEnv()
         strContent = ReadFile(strPath)
         If Len(strContent) Then
             If InStr(1, strContent, ".env", vbTextCompare) = 0 Then
-                MsgBox2 "Potentially Sensitive File", _
-                    "Please note: .env files should not be committed to version control.", _
-                    "To avoid exposing credentials to your repository, please exclude .env files in .gitignore", _
+                MsgBox2 T("Potentially Sensitive File"), _
+                    T("Please note: .env files should not be committed to version control."), _
+                    T("To avoid exposing credentials to your repository, please exclude .env files in .gitignore"), _
                     vbExclamation
             End If
         End If

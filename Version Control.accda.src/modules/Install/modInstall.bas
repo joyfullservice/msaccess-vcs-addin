@@ -32,7 +32,7 @@ Private Declare PtrSafe Function GetWindowThreadProcessId Lib "user32" (ByVal hw
 Private Declare PtrSafe Function IsWindowVisible Lib "user32" (ByVal hwnd As LongPtr) As Long
 Private Declare PtrSafe Function GetWindow Lib "user32" (ByVal hwnd As LongPtr, ByVal uCmd As Long) As LongPtr
 Private Declare PtrSafe Function GetClassNameA Lib "user32" (ByVal hwnd As LongPtr, ByVal lpClassName As String, ByVal nMaxCount As Long) As Long
-Private Declare PtrSafe Function FindWindowExA Lib "user32" (ByVal hWndParent As LongPtr, ByVal hWndChildAfter As LongPtr, ByVal lpszClass As String, ByVal lpszWindow As String) As LongPtr
+Private Declare PtrSafe Function FindWindowExA Lib "user32" (ByVal hwndParent As LongPtr, ByVal hwndChildAfter As LongPtr, ByVal lpszClass As String, ByVal lpszWindow As String) As LongPtr
 Private Declare PtrSafe Function AccessibleObjectFromWindow Lib "oleacc" (ByVal hwnd As LongPtr, ByVal dwObjectID As Long, riid As Any, ppvObject As Object) As Long
 
 Private Type udtIID
@@ -267,10 +267,10 @@ Public Function AutoRun() As Boolean
 
         ' For users that need to open the add-in file to trust it, show the confirmation
         ' message that the add-in has been installed successfully.
-        MsgBox2 "Installation Complete!", _
-            "You did it! Add-in version " & AppVersion & " is now installed.", _
-            "Please reopen any instances of Microsoft Access before using the add-in." & vbCrLf & _
-            "This instance of Microsoft Access will now close.", vbInformation
+        MsgBox2 T("Installation Complete!"), _
+            T("You did it! Add-in version {0} is now installed.", var0:=AppVersion), _
+            T("Please reopen any instances of Microsoft Access before using the add-in." & vbCrLf & _
+            "This instance of Microsoft Access will now close."), vbInformation
         DoCmd.Quit
 
     Else
@@ -362,8 +362,8 @@ Public Sub InstallVCSAddin(blnTrustFolder As Boolean, blnUseRibbon As Boolean, b
 
     ' We can't replace a file with itself.  :-)
     If strSource = strDest Then
-        MsgBox2 "Unable to Install", "You can't install the add-in over itself.", _
-            "Please run from a different location to update.", , vbExclamation
+        MsgBox2 T("Unable to Install"), T("You can't install the add-in over itself."), _
+            T("Please run from a different location to update."), vbExclamation
         GoTo CleanExit
     End If
 
@@ -377,13 +377,13 @@ Public Sub InstallVCSAddin(blnTrustFolder As Boolean, blnUseRibbon As Boolean, b
             strSilentFail = "Default Open Mode was Exclusive and has been changed to Shared. Retry the rebuild."
             GoTo CleanExit
         End If
-        If MsgBox2("Default Open Mode set to Exclusive", _
-            "The default open mode option for Microsoft Access is currently set to open databases in Exclusive mode by default. " & vbCrLf & _
-            "This add-in needs to be opened in shared mode in order to install successfully.", _
-            "Change the default open mode to 'Shared'?", vbYesNo + vbExclamation, , vbNo) = vbYes Then
+        If MsgBox2(T("Default Open Mode set to Exclusive"), _
+            T("The default open mode option for Microsoft Access is currently set to open databases in Exclusive mode by default." & vbNewLine & _
+            "This add-in needs to be opened in shared mode in order to install successfully."), _
+            T("Change the default open mode to 'Shared'?"), vbYesNo + vbExclamation, , vbNo) = vbYes Then
             Application.SetOption OPEN_MODE_OPTION, 0
-            MsgBox2 "Default Option Changed", _
-                "Please restart Microsoft Access and run the install again.", , vbInformation
+            MsgBox2 T("Default Option Changed"), _
+                T("Please restart Microsoft Access and run the install again."), , vbInformation
         End If
         GoTo CleanExit
     End If
@@ -424,9 +424,9 @@ Public Sub InstallVCSAddin(blnTrustFolder As Boolean, blnUseRibbon As Boolean, b
     VerifyActivexNotDisabled
 
     ' Show install confirmation message
-    MsgBox2 "Success!", "Version Control System add-in has been updated to " & AppVersion & ".", _
-        "The installer will now close. Please restart any open instances" & vbCrLf & _
-        "of Microsoft Access before using the add-in.", vbInformation
+    MsgBox2 T("Success!"), T("Version Control System add-in has been updated to {0}.", var0:=AppVersion), _
+        T("The installer will now close. Please restart any open instances" & vbNewLine & _
+        "of Microsoft Access before using the add-in."), vbInformation
 
     ' Open add-in from installed location if required.
     If this.blnOpenAfterInstall Then OpenAddinFile GetAddInFileName, CodeProject.FullName
@@ -487,9 +487,9 @@ Public Sub UninstallVCSAddin()
     strAddInFolder = GetInstallSettings.strInstallFolder
 
     ' Ask the user if they want to preserve their user settings.
-    intResponse = MsgBox2("Save User Settings", "Would you like your user settings/options preserved?", _
-        "Click YES to save these items so they can be used if you reinstall the add-in," & vbCrLf & _
-        "Or click NO to remove all settings related to this add-on.", vbQuestion + vbYesNoCancel, , vbCancel)
+    intResponse = MsgBox2(T("Save User Settings"), T("Would you like your user settings/options preserved?"), _
+        T("Click YES to save these items so they can be used if you reinstall the add-in," & vbNewLine & _
+        "Or click NO to remove all settings related to this add-on."), vbQuestion + vbYesNoCancel, , vbCancel)
 
     ' Allow user to cancel if they are not sure how to answer the above prompt.
     If intResponse = vbCancel Then GoTo CleanExit
@@ -539,8 +539,8 @@ Public Sub UninstallVCSAddin()
     If blnUseWorker Then
 
         ' Notify the user of the completion of the uninstall process.
-        MsgBox2 "Success!", "Version Control System has now been uninstalled.", _
-            "Microsoft Access will be closed to remove the remaining files.", _
+        MsgBox2 T("Success!"), T("Version Control System has now been uninstalled."), _
+            T("Microsoft Access will be closed to remove the remaining files."), _
             vbInformation
 
         LeaveInstallErrorTrapping
@@ -662,11 +662,11 @@ Private Function UpdateAddInFile(ByVal blnCreateCompiledVersion As Boolean) As B
     Exit Function
 
 UpdateError:
-    MsgBox2 "Unable to Update File", _
-        "Encountered error " & Err.Number & ": " & Err.Description & " when copying file.", _
-        "Is the Version Control Add-in loaded in another instance of Microsoft Access?" & vbCrLf & _
+    MsgBox2 T("Unable to Update File"), _
+        T("Encountered error {0}: {1} when copying file.", var0:=Err.Number, var1:=Err.Description), _
+        T("Is the Version Control Add-in loaded in another instance of Microsoft Access?" & vbNewLine & _
         "Please check to be sure that the following file is not in use:" & _
-        vbCrLf & strAddInFile, vbExclamation
+        vbNewLine & "{0}", var0:=strAddInFile), vbExclamation
 
 End Function
 
@@ -972,20 +972,20 @@ Public Sub Deploy(Optional ReleaseType As eReleaseType = Same_Version)
     Dim strBinaryFile As String
 
     If Not IsCompiled Then
-        MsgBox2 "Please Compile and Save Project", _
-            "The project needs to be compiled and saved before deploying.", _
-            "I would do this for you, but it seems to cause memory heap corruption" & vbCrLf & _
-            "when this is run via VBA code during the deployment process." & vbCrLf & _
-            "(This can be fixed by rebuilding from source.)", vbInformation
+        MsgBox2 T("Please Compile and Save Project"), _
+            T("The project needs to be compiled and saved before deploying."), _
+            T("I would do this for you, but it seems to cause memory heap corruption" & vbNewLine & _
+            "when this is run via VBA code during the deployment process." & vbNewLine & _
+            "(This can be fixed by rebuilding from source.)"), vbInformation
         Exit Sub
         ' Save all code modules
         'DoCmd.RunCommand acCmdCompileAndSaveAllModules
     End If
 
     If AddinLoaded Then
-        MsgBox2 "Add-in Currently Loaded", _
-            "The add-in file cannot be updated when it is currently in use.", _
-            "Please close Microsoft Access and open this file again to deploy.", vbExclamation
+        MsgBox2 T("Add-in Currently Loaded"), _
+            T("The add-in file cannot be updated when it is currently in use."), _
+            T("Please close Microsoft Access and open this file again to deploy."), vbExclamation
         Exit Sub
     End If
 
@@ -1052,11 +1052,12 @@ Private Sub RunUpgrades()
         If Err Then Err.Clear
         On Error GoTo 0
         If strTest <> vbNullString Then
-            If MsgBox2("Remove Legacy Version?", "Way back in the old days, this install required admin rights " & _
+            If MsgBox2(T("Remove Legacy Version?"), _
+                T("Way back in the old days, this install required admin rights " & _
                 "and added some keys to the HKLM registry. We don't need those anymore " & _
                 "because the add-in is now installed for the current user with no special " & _
-                "privileges required." _
-                , "Can we go ahead and clean those up now? (Requires admin to remove the registry keys.)" _
+                "privileges required.") _
+                , T("Can we go ahead and clean those up now? (Requires admin to remove the registry keys.)") _
                 , vbQuestion + vbYesNo, , vbNo) = vbYes Then
                 RelaunchAsAdmin
             End If
@@ -1130,8 +1131,8 @@ Private Sub RemoveLegacyInstall()
     RemoveMenuItem "&Version Control", ehHKLM
     RemoveMenuItem "&Export All Source", ehHKLM
 
-    MsgBox2 "Legacy Items Removed", "Thanks for getting those cleaned up!" _
-        , "Microsoft Access will now close so you can continue.", vbInformation
+    MsgBox2 T("Legacy Items Removed"), T("Thanks for getting those cleaned up!") _
+        , T("Microsoft Access will now close so you can continue."), vbInformation
     DoCmd.Quit
 
 End Sub
@@ -1229,12 +1230,13 @@ Private Function VerifyTrustedLocation() As Boolean
         Else
             ' Get permission from user to add trusted location. A silent install has
             ' nobody to ask and adds it, since the saved install settings asked for it.
-            If MsgBox2("Add Trusted Location?", _
-                "To function correctly, this add-in needs to be ""trusted"" by Microsoft Access." & vbCrLf & _
-                "Typically this is accomplished by adding the add-in folder as a trusted location" & vbCrLf & _
-                "in your security settings. More information is available on the GitHub wiki for" & vbCrLf & _
-                "this add-in project.", _
-                "<<PLEASE CONFIRM>> Add the following path as a trusted location?" & vbCrLf & vbCrLf & strTrusted _
+            If MsgBox2(T("Add Trusted Location?"), _
+                T("To function correctly, this add-in needs to be ""trusted"" by Microsoft Access." & vbNewLine & _
+                "Typically this is accomplished by adding the add-in folder as a trusted location" & vbNewLine & _
+                "in your security settings. More information is available on the GitHub wiki for" & vbNewLine & _
+                "this add-in project."), _
+                T("<<PLEASE CONFIRM>> Add the following path as a trusted location?" & vbNewLine & _
+                vbNewLine & "{0}", var0:=strTrusted) _
                 , vbQuestion + vbOKCancel + vbDefaultButton2, , vbOK) = vbOK Then
 
                 ' Add trusted location
@@ -1248,16 +1250,16 @@ Private Function VerifyTrustedLocation() As Boolean
                     VerifyTrustedLocation = True
                 Else
                     ' Could not find registry entry.
-                    MsgBox2 "Hmm... Something didn't work", _
-                        "The new trusted location entry was not found in the registry.", _
-                        "Please open an issue on GitHub if the issue persists.", vbExclamation
+                    MsgBox2 T("Hmm... Something didn't work"), _
+                        T("The new trusted location entry was not found in the registry."), _
+                        T("Please open an issue on GitHub if the issue persists."), vbExclamation
                 End If
 
             Else
-                MsgBox2 "Location NOT Added", _
-                    "No problem. You can always run the installer again" & vbCrLf & _
-                    "if you change your mind.", _
-                    "Note that the add-in may not function correctly.", vbInformation
+                MsgBox2 T("Location NOT Added"), _
+                    T("No problem. You can always run the installer again" & vbNewLine & _
+                    "if you change your mind."), _
+                    T("Note that the add-in may not function correctly."), vbInformation
             End If
         End If
     End With
@@ -1292,10 +1294,10 @@ Public Sub RemoveTrustedLocation(Optional strName As String)
 
     ' Make sure it was removed
     If HasTrustedLocationKey Then
-        MsgBox2 "Error Removing Trusted Location", _
-            "You may need to manually remove the trusted location" & vbCrLf & _
-            "in the Microsoft Access Security settings.", _
-            "Please open an issue on GitHub if the issue persists.", vbExclamation
+        MsgBox2 T("Error Removing Trusted Location"), _
+            T("You may need to manually remove the trusted location" & vbNewLine & _
+            "in the Microsoft Access Security settings."), _
+            T("Please open an issue on GitHub if the issue persists."), vbExclamation
     End If
 
 End Sub
@@ -2223,13 +2225,13 @@ End Sub
 '
 Public Sub VerifyActivexNotDisabled()
     If IsActivexDisabled Then
-        MsgBox2 "ActiveX Disabled", "WARNING: ActiveX appears to be disabled in the " & _
+        MsgBox2 T("ActiveX Disabled"), T("WARNING: ActiveX appears to be disabled in the " & _
             "Microsoft Office Trust Center settings, or by a Group Policy setting. " & _
             "Microsoft Access uses ActiveX when importing content from XML, so some features " & _
             "of this add-in, such as building from source may not work " & _
-            "correctly without enabling ActiveX.", _
-            "You may need to review the ActiveX security settings  with your IT Department " & _
-            "or system administrator to determine the appropriate setting for your system.", vbExclamation
+            "correctly without enabling ActiveX."), _
+            T("You may need to review the ActiveX security settings  with your IT Department " & _
+            "or system administrator to determine the appropriate setting for your system."), vbExclamation
     End If
 End Sub
 

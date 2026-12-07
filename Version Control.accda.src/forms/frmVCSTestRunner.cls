@@ -54,7 +54,7 @@ Private Declare PtrSafe Function GetWindow Lib "user32" (ByVal hwnd As LongPtr, 
 Private Declare PtrSafe Function GetFocusApi Lib "user32" Alias "GetFocus" () As LongPtr
 Private Declare PtrSafe Function SetFocusApi Lib "user32" Alias "SetFocus" (ByVal hwnd As LongPtr) As LongPtr
 Private Declare PtrSafe Function FindWindowEx Lib "user32" Alias "FindWindowExA" ( _
-    ByVal hWndParent As LongPtr, ByVal hWndChildAfter As LongPtr, _
+    ByVal hwndParent As LongPtr, ByVal hwndChildAfter As LongPtr, _
     ByVal lpszClass As String, ByVal lpszWindow As String) As LongPtr
 Private Declare PtrSafe Function GetClassName Lib "user32" Alias "GetClassNameA" ( _
     ByVal hwnd As LongPtr, ByVal lpClassName As String, ByVal nMaxCount As Long) As Long

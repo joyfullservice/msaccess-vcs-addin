@@ -32,6 +32,10 @@ msgid "    OptionFlag {0} disagrees with SQL modifiers {1}; using SQL"
 msgstr ""
 
 #: clsDbTableDef
+msgid "    Restored Required=False on {0} field(s) of {1}."
+msgstr ""
+
+#: clsDbTableDef
 msgid "    Using XML import for {0}: {1}."
 msgstr ""
 
@@ -86,6 +90,10 @@ msgstr ""
 
 #: modExport
 msgid "  Skipped {0} unchanged {1}"
+msgstr ""
+
+#: modOrphaned
+msgid "  Source file missing: {0}"
 msgstr ""
 
 #: clsDbTableData
@@ -216,6 +224,14 @@ msgstr ""
 msgid "{0} added"
 msgstr ""
 
+#: modConnect
+msgid ""
+"{0} and {1} have different connection strings that share the .env key "
+"{2}. The .env file keeps only one of them, so a build links both to the "
+"same connection. To keep them apart, give each its own key under "
+"EnvConnectionNames in vcs-options.json."
+msgstr ""
+
 #: clsDbTableData
 msgid "{0} changed"
 msgstr ""
@@ -238,16 +254,46 @@ msgstr ""
 
 #: clsVersionControl
 msgid ""
+"{0} holds a vcs-index.idx, so it is the export folder of a database. "
+"Export to an empty folder, or to one an earlier export to another folder "
+"created."
+msgstr ""
+
+#: clsVersionControl
+msgid ""
 "{0} invalid entry/entries found in clsStandardLetterCasing. Correct the "
 "module and run again."
+msgstr ""
+
+#: clsVersionControl
+msgid ""
+"{0} is the user's decision. It is set in the add-in's MCP options form "
+"and cannot be changed through any tool, including vcs_call_vba. Ask the "
+"user to change it."
+msgstr ""
+
+#: Form_frmVCSConflict
+msgid "{0} item(s) need to be resolved to continue."
 msgstr ""
 
 #: modBuild
 msgid "{0} letter casing correction(s) applied:"
 msgstr ""
 
+#: modConnect
+msgid "{0} linked table(s)"
+msgstr ""
+
+#: modConnect
+msgid "{0} linked table(s), {1} not linked"
+msgstr ""
+
 #: modBuild
 msgid "{0} Name Conflict"
+msgstr ""
+
+#: Form_frmVCSDatabase
+msgid "{0} Objects Found"
 msgstr ""
 
 #: clsVersionControl
@@ -280,6 +326,13 @@ msgid ""
 "{1}."
 msgstr ""
 
+#: modInstall
+msgid ""
+"<<PLEASE CONFIRM>> Add the following path as a trusted location?\n"
+"\n"
+"{0}"
+msgstr ""
+
 msgid ""
 "<strong><em>Export</em></strong> source to generate source files from the "
 "current database.<br><br><strong><em>Import</em></strong> source files to "
@@ -290,8 +343,20 @@ msgstr ""
 msgid "4.0.37"
 msgstr ""
 
+#: frmVCSOptions.lblVersion
+msgid "5.2.0"
+msgstr ""
+
 #: modBuild
 msgid "A backup of the previous build was saved as '{0}'."
+msgstr ""
+
+#: clsOptions
+msgid "A database file must be open to return a relative export path."
+msgstr ""
+
+#: Form_frmVCSConflictList
+msgid "A file name is required to compare source files."
 msgstr ""
 
 #: clsVersionControl
@@ -311,6 +376,10 @@ msgid ""
 "additional details are included in the log file."
 msgstr ""
 
+#: Form_frmVCSDatabase
+msgid "A total of {0} database objects were retrieved in {1} seconds."
+msgstr ""
+
 #: modLoadSaveText
 msgid "Abort build, retry importing, or skip?"
 msgstr ""
@@ -321,6 +390,10 @@ msgstr ""
 
 #: Ribbon.btnActivateHook.Label
 msgid "Activate Hook"
+msgstr ""
+
+#: modInstall
+msgid "ActiveX Disabled"
 msgstr ""
 
 #: clsVersionControl
@@ -339,8 +412,16 @@ msgid ""
 "again."
 msgstr ""
 
+#: modInstall
+msgid "Add Trusted Location?"
+msgstr ""
+
 #: modVCSUtility
 msgid "Added !.env*.example to .gitignore"
+msgstr ""
+
+#: modVCSUtility
+msgid "Added **/mcp/options-*.json to .gitignore"
 msgstr ""
 
 #: modVCSUtility
@@ -352,11 +433,24 @@ msgid "Added .env.* to .gitignore"
 msgstr ""
 
 #: modVCSUtility
+msgid ""
+"Added a default .gitignore and/or .gitattributes file to your project."
+msgstr ""
+
+#: modVCSUtility
+msgid "Added Default Git File(s)"
+msgstr ""
+
+#: modVCSUtility
 msgid "Added logs/ to .gitignore"
 msgstr ""
 
 #: modVCSUtility
 msgid "Added test-results/ to .gitignore"
+msgstr ""
+
+#: modInstall
+msgid "Add-in Currently Loaded"
 msgstr ""
 
 msgid ""
@@ -685,8 +779,23 @@ msgid ""
 "on the GitHub project."
 msgstr ""
 
+#: modVCSUtility
+msgid ""
+"By default these files exclude the binary database files from version "
+"control,\n"
+"allowing you to track changes at the source file level.\n"
+"\n"
+"You may wish to customize these further for your environment."
+msgstr ""
+
 #: modConnect
 msgid "Caching {0} back-end database connection(s)"
+msgstr ""
+
+#: modInstall
+msgid ""
+"Can we go ahead and clean those up now? (Requires admin to remove the "
+"registry keys.)"
 msgstr ""
 
 #: frmVCSOptions.cmdCancel
@@ -713,6 +822,14 @@ msgstr ""
 msgid "Cannot delete a form with the same name as an add-in form."
 msgstr ""
 
+#: clsOptions
+msgid "Cannot determine export path"
+msgstr ""
+
+#: clsVersionControl
+msgid "Cannot Export to This Folder"
+msgstr ""
+
 #: modBuild
 msgid ""
 "Cannot prepare in place while the add-in is open as the current database."
@@ -720,6 +837,14 @@ msgstr ""
 
 #: Form_frmVCSSplitFiles
 msgid "Cannot split files in Git when changes are present in the branch"
+msgstr ""
+
+#: Form_frmVCSSplitFiles
+msgid "Cannot split to the same file name: "
+msgstr ""
+
+#: modInstall
+msgid "Change the default open mode to 'Shared'?"
 msgstr ""
 
 #: Form_frmVCSOptionsGeneral
@@ -793,6 +918,13 @@ msgstr ""
 msgid "Click YES to remove or NO to cancel."
 msgstr ""
 
+#: modInstall
+msgid ""
+"Click YES to save these items so they can be used if you reinstall the "
+"add-in,\n"
+"Or click NO to remove all settings related to this add-on."
+msgstr ""
+
 #: frmVCSMain.cmdClose
 msgid "Close"
 msgstr ""
@@ -815,6 +947,9 @@ msgstr ""
 
 #: frmVCSOptionsDefaults.cmdIcon
 msgid "Command2"
+msgstr ""
+
+msgid "commandbars"
 msgstr ""
 
 #: Ribbon.btnValidateQuerySqlBuilder.Description
@@ -861,6 +996,10 @@ msgstr ""
 msgid "Connection key not found in .env file: {0}"
 msgstr ""
 
+#: Form_frmVCSDatabase
+msgid "Connection name is required"
+msgstr ""
+
 #: frmVCSDatabase.Label244(txtName)
 msgid "Connection Name:"
 msgstr ""
@@ -893,6 +1032,16 @@ msgstr ""
 msgid "Could not connect for {0}."
 msgstr ""
 
+#: Form_frmVCSSplitFiles
+msgid ""
+"Could not find any combined form or report source files that contained "
+"VBA modules"
+msgstr ""
+
+#: clsVersionControl
+msgid "Could not find any log files matching:"
+msgstr ""
+
 #: modVbeUtility
 msgid "Could not find code module for {0}"
 msgstr ""
@@ -911,8 +1060,16 @@ msgstr ""
 msgid "Could not find source file for {0}"
 msgstr ""
 
+#: Form_frmVCSConflictList
+msgid "Could not find the source file needed to diff this object:"
+msgstr ""
+
 #: modLoadSaveText
 msgid "Could not import '{0}'."
+msgstr ""
+
+#: modConnect
+msgid "Could not list every linked data source"
 msgstr ""
 
 #: clsDbImexSpec
@@ -986,6 +1143,14 @@ msgstr "Debugar erros VBA"
 
 #: frmVCSOptionsExport.lblDecodeConditionalFormatting(chkDecodeConditionalFormatting)
 msgid "Decode conditional formatting to JSON"
+msgstr ""
+
+#: modInstall
+msgid "Default Open Mode set to Exclusive"
+msgstr ""
+
+#: modInstall
+msgid "Default Option Changed"
 msgstr ""
 
 #: Form_frmVCSOptionsDefaults
@@ -1103,6 +1268,9 @@ msgstr ""
 msgid "Enabled"
 msgstr ""
 
+msgid "Encountered error {0}: {1} when copying file."
+msgstr ""
+
 #: modBuild
 msgid "Ensure these keys are defined in: {0}"
 msgstr ""
@@ -1145,6 +1313,10 @@ msgstr ""
 msgid "Error finalizing module imports"
 msgstr ""
 
+#: modVCSUtility
+msgid "Error importing command bar template"
+msgstr ""
+
 #: clsDbModule
 msgid "Error importing module: {0}"
 msgstr ""
@@ -1179,6 +1351,10 @@ msgstr ""
 
 #: modResource
 msgid "Error removing retired agent reference documents"
+msgstr ""
+
+#: modInstall
+msgid "Error Removing Trusted Location"
 msgstr ""
 
 #: modDatabase
@@ -1218,6 +1394,10 @@ msgstr ""
 
 #: clsVersionControl
 msgid "Executing tests in the current project"
+msgstr ""
+
+#: Form_frmVCSSplitFiles
+msgid "Expecting two file paths, separated by | character. See line: "
 msgstr ""
 
 #: frmVCSInstall.cmdExplainOptions
@@ -1312,6 +1492,12 @@ msgid "Export VBA Code"
 msgstr ""
 
 #: clsVersionControl
+msgid ""
+"ExportFolder cannot be set for a session. Export to another folder with "
+"the export folder argument instead."
+msgstr ""
+
+#: clsVersionControl
 msgid "Exporting {0}..."
 msgstr ""
 
@@ -1353,8 +1539,20 @@ msgid ""
 "and enjoy a simpler, cleaner code base for ongoing development.  :-)"
 msgstr ""
 
+#: Form_frmVCSSplitFiles
+msgid "File already exists: "
+msgstr ""
+
 #: frmVCSOptionsGeneral.Label239(cboDiffTool)
 msgid "File Diff Tool:"
+msgstr ""
+
+#: Form_frmVCSConflictList
+msgid "File name not found"
+msgstr ""
+
+#: Form_frmVCSSplitFiles
+msgid "File not found: "
 msgstr ""
 
 #: modExport
@@ -1460,6 +1658,10 @@ msgstr ""
 msgid "GitHub Community"
 msgstr ""
 
+#: clsVersionControl
+msgid "GitHub Desktop is a great choice for most users"
+msgstr ""
+
 #: modExport
 msgid ""
 "Global export options have changed. Run a full Export to migrate the "
@@ -1482,6 +1684,10 @@ msgid "hidden attributes"
 msgstr ""
 
 #: modInstall
+msgid "Hmm... Something didn't work"
+msgstr ""
+
+#: modInstall
 msgid "holds {0}"
 msgstr ""
 
@@ -1491,6 +1697,13 @@ msgstr ""
 
 #: frmVCSOptionsExport.Label5
 msgid "Hooks"
+msgstr ""
+
+#: modInstall
+msgid ""
+"I would do this for you, but it seems to cause memory heap corruption\n"
+"when this is run via VBA code during the deployment process.\n"
+"(This can be fixed by rebuilding from source.)"
 msgstr ""
 
 #: frmVCSOptionsExport.Label152(chkICMIntent)
@@ -1503,6 +1716,12 @@ msgstr "Método ICM"
 
 #: modLetterCasing
 msgid "Identifier mismatch: '{0}' does not match '{1}'."
+msgstr ""
+
+#: clsVersionControl
+msgid ""
+"If you are using a non-English version of Access and it is still not "
+"working, please open an issue on GitHub to add support for your language."
 msgstr ""
 
 #: modDatabase
@@ -1522,6 +1741,14 @@ msgid ""
 "If you would like to help translate this add-in interface into your local "
 "language, please check this box and check out the details in the "
 "documentation."
+msgstr ""
+
+#: clsOptions
+msgid "Ignoring override of user-controlled option: {0}"
+msgstr ""
+
+#: clsOptions
+msgid "Ignoring session override of ExportFolder."
 msgstr ""
 
 msgid "imex specs"
@@ -1587,6 +1814,10 @@ msgstr ""
 msgid "Installation"
 msgstr ""
 
+#: modInstall
+msgid "Installation Complete!"
+msgstr ""
+
 msgid ""
 "Instead of opening this form to build the add-in, please install and use "
 "the Version Control add-in from the Add-in menu"
@@ -1606,6 +1837,13 @@ msgstr ""
 
 #: clsVersionControl
 msgid "Invalid Source Folder"
+msgstr ""
+
+msgid ""
+"Is the Version Control Add-in loaded in another instance of Microsoft "
+"Access?\n"
+"Please check to be sure that the following file is not in use:\n"
+"{0}"
 msgstr ""
 
 #: clsWorker
@@ -1652,6 +1890,10 @@ msgstr ""
 msgid "Legacy Files not Needed"
 msgstr ""
 
+#: modInstall
+msgid "Legacy Items Removed"
+msgstr ""
+
 #: frmVCSOptionsAdvanced.Label7
 msgid "Legacy Settings"
 msgstr ""
@@ -1664,12 +1906,24 @@ msgstr ""
 msgid "Letter Casing Standardized"
 msgstr ""
 
+#: modConnect
+msgid "library reference"
+msgstr ""
+
 #: modLetterCasing
 msgid "Line {0} in clsStandardLetterCasing: {1}"
 msgstr ""
 
+#: modConnect
+msgid "Linked data sources:"
+msgstr ""
+
 #: frmVCSSplitFiles.Label241(txtFileList)
 msgid "List of files to split:"
+msgstr ""
+
+#: clsTranslation
+msgid "Load English Language First"
 msgstr ""
 
 #: Ribbon.btnLoadSelected.Label
@@ -1690,6 +1944,14 @@ msgstr ""
 
 #: Ribbon.btnLocalizeLibraryReferences.Label
 msgid "Localize Library References"
+msgstr ""
+
+#: modInstall
+msgid "Location NOT Added"
+msgstr ""
+
+#: clsVersionControl
+msgid "Log File Not Found"
 msgstr ""
 
 msgid "macros"
@@ -1774,6 +2036,14 @@ msgstr ""
 
 #: modBuild
 msgid "Merging table data for {0}"
+msgstr ""
+
+#: modInstall
+msgid "Microsoft Access will be closed to remove the remaining files."
+msgstr ""
+
+#: modInstall
+msgid "Microsoft Access will now close so you can continue."
 msgstr ""
 
 #: modInstall
@@ -1867,6 +2137,10 @@ msgstr ""
 msgid "No changes found."
 msgstr ""
 
+#: Form_frmVCSConflictList
+msgid "No Compare Tool Defined"
+msgstr ""
+
 #: Form_frmVCSOptionsTableData
 msgid "No Data"
 msgstr ""
@@ -1903,8 +2177,22 @@ msgstr ""
 msgid "no primary key or unique required index, and '{0}' references it"
 msgstr ""
 
+#: modInstall
+msgid ""
+"No problem. You can always run the installer again\n"
+"if you change your mind."
+msgstr ""
+
+#: Form_frmVCSSplitFiles
+msgid "No Relevant Files Found"
+msgstr ""
+
 #: clsVersionControl
 msgid "No Replacements Found"
+msgstr ""
+
+#: clsVersionControl
+msgid "No Repository Tool Selected"
 msgstr ""
 
 #: modBuild
@@ -1955,6 +2243,10 @@ msgstr ""
 msgid ""
 "Note that some settings may not take effect until this database is "
 "reopened."
+msgstr ""
+
+#: modInstall
+msgid "Note that the add-in may not function correctly."
 msgstr ""
 
 #: clsVersionControl
@@ -2083,6 +2375,10 @@ msgstr ""
 msgid "Options"
 msgstr "Opções"
 
+#: Form_frmVCSDatabase
+msgid "Options form not found"
+msgstr ""
+
 #: Form_frmVCSOptionsDefaults
 msgid "Options Saved"
 msgstr ""
@@ -2146,12 +2442,28 @@ msgstr ""
 msgid "Parent container not supported for this object type: {0}"
 msgstr ""
 
+#: clsVersionControl
+msgid "Path to SourceTree.exe could not be found in the Windows Registry"
+msgstr ""
+
 #: modExport
 msgid "Performing Full Export"
 msgstr ""
 
+#: clsVersionControl
+msgid "Please choose a program to launch in the add-in Options"
+msgstr ""
+
 #: modExport
 msgid "Please close all database objects"
+msgstr ""
+
+#: modInstall
+msgid "Please close Microsoft Access and open this file again to deploy."
+msgstr ""
+
+#: modInstall
+msgid "Please Compile and Save Project"
 msgstr ""
 
 #: clsOperation
@@ -2162,8 +2474,22 @@ msgstr ""
 msgid "Please correct the problem to continue."
 msgstr ""
 
+#: clsTranslation
+msgid ""
+"Please ensure that the default 'en_US' language is loaded before loading "
+"other translation files."
+msgstr ""
+
+#: Form_frmVCSDatabase
+msgid "Please fix validation issues to continue"
+msgstr ""
+
 #: frmVCSOptionsBuild.Label7
 msgid "Please Note"
+msgstr ""
+
+#: Form_frmVCSDatabase
+msgid "Please note: .env files should not be committed to version control."
 msgstr ""
 
 #: Form_frmVCSMain
@@ -2182,6 +2508,10 @@ msgstr ""
 msgid "Please open a database file first."
 msgstr ""
 
+#: modInstall
+msgid "Please open an issue on GitHub if the issue persists."
+msgstr ""
+
 #: clsVersionControl
 msgid "Please perform a full build or full export of this database first."
 msgstr ""
@@ -2190,12 +2520,52 @@ msgstr ""
 msgid "Please rename the file and try again."
 msgstr ""
 
+#: modInstall
+msgid ""
+"Please reopen any instances of Microsoft Access before using the add-in.\n"
+"This instance of Microsoft Access will now close."
+msgstr ""
+
+#: Form_frmVCSConflict
+msgid "Please Resolve Conflicts"
+msgstr ""
+
+#: modInstall
+msgid "Please restart Microsoft Access and run the install again."
+msgstr ""
+
+#: clsLog
+msgid "Please review the log file for additional details."
+msgstr ""
+
+#: modInstall
+msgid "Please run from a different location to update."
+msgstr ""
+
 #: Form_frmVCSOptionsGeneral
 msgid "Please see the wiki documentation for more detail and examples."
 msgstr ""
 
+#: clsVersionControl
+msgid "Please Select an Object First"
+msgstr ""
+
+#: Form_frmVCSDatabase
+msgid "Please select database type"
+msgstr ""
+
 #: Form_frmVCSOptionsTableData
 msgid "Please select format"
+msgstr ""
+
+#: Form_frmVCSDatabase
+msgid "Please select or enter a connection string for database"
+msgstr ""
+
+#: Form_frmVCSConflictList
+msgid ""
+"Please specify a compare tool (i.e. WinMerge, VSCode) in the add-in "
+"options."
 msgstr ""
 
 #: Form_frmVCSInstall
@@ -2219,6 +2589,14 @@ msgstr ""
 
 #: modBuild
 msgid "Please use the original uncompiled .accdb file instead."
+msgstr ""
+
+#: Form_frmVCSSplitFiles
+msgid "Please use your own file list, not the example."
+msgstr ""
+
+#: Form_frmVCSDatabase
+msgid "Potentially Sensitive File"
 msgstr ""
 
 #: modBuild
@@ -2255,11 +2633,11 @@ msgstr ""
 msgid "proj properties"
 msgstr ""
 
-#: frmVCSOptionsGeneral.Label1
-msgid "Project"
+msgid "project"
 msgstr ""
 
-msgid "project"
+#: frmVCSOptionsGeneral.Label1
+msgid "Project"
 msgstr ""
 
 #: frmVCSOptionsDefaults.Label1
@@ -2344,6 +2722,10 @@ msgstr ""
 msgid "Remove Connection?"
 msgstr ""
 
+#: modInstall
+msgid "Remove Legacy Version?"
+msgstr ""
+
 #: modConnect
 msgid ""
 "Removed credentials from the connection string for {0} to avoid storing "
@@ -2398,11 +2780,11 @@ msgid "Required source files were not found in this folder."
 msgstr ""
 
 #: modBuild
-msgid "Required source files were not found or could not be parsed: "
+msgid "Required source files were not found or could not be parsed:"
 msgstr ""
 
 #: modBuild
-msgid "Required source files were not found or could not be parsed:"
+msgid "Required source files were not found or could not be parsed: "
 msgstr ""
 
 #: Form_frmVCSOptionsTranslation
@@ -2463,6 +2845,10 @@ msgstr ""
 
 #: modSourceUpgrade
 msgid "Reverted {0} source files to legacy extensions"
+msgstr ""
+
+#: clsTranslation
+msgid "Review language loading logic to correct this issue."
 msgstr ""
 
 #: clsVersionControl
@@ -2586,6 +2972,10 @@ msgstr ""
 msgid "Save these settings as default for new projects."
 msgstr "Salvar essas configurações como padrão para novos projetos."
 
+#: modInstall
+msgid "Save User Settings"
+msgstr ""
+
 #: modConnect
 msgid "Saved {0} connection setting(s) to .env."
 msgstr ""
@@ -2630,6 +3020,10 @@ msgstr ""
 msgid "See log for details."
 msgstr ""
 
+#: Form_frmVCSDatabase
+msgid "See online wiki for additional documentation"
+msgstr ""
+
 #: clsVersionControl
 msgid "Select"
 msgstr ""
@@ -2640,6 +3034,18 @@ msgstr ""
 
 #: Form_frmVCSOptionsDatabases
 msgid "Select a connection to delete"
+msgstr ""
+
+#: clsVersionControl
+msgid ""
+"Select a single object in the Navigation Pane to export (this item must "
+"have the keyboard focus)."
+msgstr ""
+
+#: clsVersionControl
+msgid ""
+"Select a single object in the Navigation Pane to reload from source (this "
+"item must have the keyboard focus)."
 msgstr ""
 
 #: clsVersionControl
@@ -2712,12 +3118,12 @@ msgstr "Mostrar Ocultos"
 msgid "Show Legacy Prompts"
 msgstr "Mostrar Legacy Prompts"
 
-msgid "Show Other  "
-msgstr ""
-
 #: frmVCSOptionsTableData.lblTableShowOther(chkTableShowOther)
 msgid "Show Other"
 msgstr "Mostrar outros"
+
+msgid "Show Other  "
+msgstr ""
 
 #: frmVCSOptionsTableData.lblTableShowSystem(chkTableShowSystem)
 msgid "Show System"
@@ -2812,6 +3218,10 @@ msgstr ""
 msgid "source file has an embedded schema"
 msgstr ""
 
+#: Form_frmVCSConflictList
+msgid "Source File Not Found"
+msgstr ""
+
 #: modBuild
 msgid "Source file not found: {0}"
 msgstr ""
@@ -2838,6 +3248,10 @@ msgstr ""
 
 #: clsVersionControl
 msgid "Source: {0}"
+msgstr ""
+
+#: clsVersionControl
+msgid "SourceTree Not Found"
 msgstr ""
 
 #: clsDbImexSpec
@@ -2877,6 +3291,10 @@ msgstr ""
 
 #: frmVCSOptionsAdvanced.Label14(chkStripPublishOption)
 msgid "Strip Publish Option"
+msgstr ""
+
+#: modInstall
+msgid "Success!"
 msgstr ""
 
 #: Ribbon.btnGoToLinkSupport.Label
@@ -2945,6 +3363,22 @@ msgid ""
 msgstr ""
 
 #: modInstall
+msgid "Thanks for getting those cleaned up!"
+msgstr ""
+
+#: modVCSUtility
+msgid ""
+"The add-in could not locate the '\Template\CommandBars.bin' in the "
+"repository which is required for the add-in to function correctly. Ensure "
+"that you have pulled the latest from the git repository and the file is "
+"present before building the add-in."
+msgstr ""
+
+#: modInstall
+msgid "The add-in file cannot be updated when it is currently in use."
+msgstr ""
+
+#: modInstall
 msgid "The add-in file must be named \"{0}.accda\" to install correctly."
 msgstr ""
 
@@ -2994,6 +3428,14 @@ msgid ""
 "database."
 msgstr ""
 
+#: modInstall
+msgid ""
+"The default open mode option for Microsoft Access is currently set to "
+"open databases in Exclusive mode by default.\n"
+"This add-in needs to be opened in shared mode in order to install "
+"successfully."
+msgstr ""
+
 #: Form_frmVCSOptionsDefaults
 msgid ""
 "The default options have been reset. Would you like these applied to this "
@@ -3017,6 +3459,12 @@ msgid ""
 "The HTML test runner is disabled or not supported on this Access build."
 msgstr ""
 
+#: modInstall
+msgid ""
+"The installer will now close. Please restart any open instances\n"
+"of Microsoft Access before using the add-in."
+msgstr ""
+
 #: clsVersionControl
 msgid "The modTestAssert module already exists in the current project."
 msgstr ""
@@ -3029,8 +3477,18 @@ msgstr ""
 msgid "The modTestAssert module was not found in the current project."
 msgstr ""
 
+#: modInstall
+msgid "The new trusted location entry was not found in the registry."
+msgstr ""
+
 #: Form_frmVCSSplitFiles
 msgid "The operation is complete."
+msgstr ""
+
+#: Form_frmVCSDatabase
+msgid ""
+"The Options form must be open to save changes to external database "
+"connections"
 msgstr ""
 
 #: modDatabase
@@ -3039,6 +3497,10 @@ msgstr ""
 
 #: modDatabase
 msgid "The procedure must be declared as public in a standard module."
+msgstr ""
+
+#: modInstall
+msgid "The project needs to be compiled and saved before deploying."
 msgstr ""
 
 #: clsVersionControl
@@ -3140,6 +3602,14 @@ msgid ""
 "option, and exclude this file from version control."
 msgstr ""
 
+#: modVCSUtility
+msgid ""
+"This database is in the git working tree {0}, but its export folder {1} "
+"is outside it, so source files are read from and written to another "
+"checkout. Set the ExportFolder option to blank, or to a folder below the "
+"database such as \src\."
+msgstr ""
+
 #: Form_frmVCSOptionsGeneral
 msgid "This does not appear to be a valid relative or absolute path."
 msgstr ""
@@ -3153,6 +3623,10 @@ msgstr ""
 #: modSourceUpgrade
 msgid ""
 "This is no longer needed when using the installed Version Control Add-in."
+msgstr ""
+
+#: clsOptions
+msgid "This is probably due to a problem in the build sequence logic."
 msgstr ""
 
 #: modBuild
@@ -3182,6 +3656,23 @@ msgstr ""
 
 #: clsWorker
 msgid "Timed out waiting for job queue"
+msgstr ""
+
+#: Form_frmVCSDatabase
+msgid ""
+"To avoid exposing credentials to your repository, please exclude .env "
+"files in .gitignore"
+msgstr ""
+
+#: modInstall
+msgid ""
+"To function correctly, this add-in needs to be \"trusted\" by Microsoft "
+"Access.\n"
+"Typically this is accomplished by adding the add-in folder as a trusted "
+"location\n"
+"in your security settings. More information is available on the GitHub "
+"wiki for\n"
+"this add-in project."
 msgstr ""
 
 #: Ribbon.grpTools.Label
@@ -3258,6 +3749,10 @@ msgstr ""
 msgid "Unable to close database object"
 msgstr ""
 
+#: clsLog
+msgid "Unable to Continue"
+msgstr ""
+
 #: clsDbTableData
 msgid "Unable to create a staging table to merge table data for {0}."
 msgstr ""
@@ -3278,6 +3773,10 @@ msgstr ""
 msgid "Unable to determine database file name."
 msgstr ""
 
+#: Form_frmVCSConflictList
+msgid "Unable to Diff Object"
+msgstr ""
+
 #: clsDbTableData
 msgid ""
 "Unable to export sorted table data for {0}. Falling back to an unsorted "
@@ -3290,6 +3789,10 @@ msgstr ""
 
 #: clsDbImexSpec
 msgid "Unable to import specification from {0}"
+msgstr ""
+
+#: modVCSUtility
+msgid "Unable to import the template command bar"
 msgstr ""
 
 #: modInstall
@@ -3315,12 +3818,21 @@ msgid ""
 "{1}"
 msgstr ""
 
+#: clsDbTableDef
+msgid "Unable to open {0} to restore Required=False"
+msgstr ""
+
 #: clsDbTableData
 msgid "Unable to prepare table data from '{0}' for merge."
 msgstr ""
 
 #: clsWorker
 msgid "Unable to prepare the worker result folder: {0}"
+msgstr ""
+
+#: Form_frmVCSConflictList
+msgid ""
+"Unable to produce a temporary diff file with the current database object."
 msgstr ""
 
 #: modVbeUtility
@@ -3342,12 +3854,20 @@ msgstr ""
 msgid "Unable to rename original file"
 msgstr ""
 
+#: modDatabase
+msgid "Unable to reorder the lookup properties in {0}"
+msgstr ""
+
 #: clsWorker
 msgid "Unable to reserve a worker result file in {0}"
 msgstr ""
 
 #: modBuild
 msgid "Unable to reset the VBA project for the current database."
+msgstr ""
+
+#: clsDbTableDef
+msgid "Unable to restore Required=False for {0}.{1}"
 msgstr ""
 
 #: modDatabase
@@ -3362,6 +3882,10 @@ msgstr ""
 msgid "Unable to save specification column '{0}' from {1}"
 msgstr ""
 
+#: clsDbTableDef
+msgid "Unable to scan {0} for Required fields"
+msgstr ""
+
 #: clsDbTableData
 msgid ""
 "Unable to sort table data for {0} during export. Exporting without ORDER "
@@ -3370,6 +3894,9 @@ msgstr ""
 
 #: modInstall
 msgid "Unable to Uninstall"
+msgstr ""
+
+msgid "Unable to Update File"
 msgstr ""
 
 #: Form_frmVCSInstall
@@ -3430,6 +3957,10 @@ msgstr ""
 #: frmVCSOptionsBuild.Label230
 msgid "Use \"module.sub\" to specify module"
 msgstr "Utilize \"module.sub\" para especificar o módulo"
+
+#: Form_frmVCSDatabase
+msgid "Use .env File for Connection String?"
+msgstr ""
 
 #: clsVersionControl
 msgid ""
@@ -3493,6 +4024,12 @@ msgstr ""
 
 #: frmVCSDatabase.Label259(chkUtcDates)
 msgid "Use UTC Dates"
+msgstr ""
+
+#: Form_frmVCSDatabase
+msgid ""
+"Using a .env file to store sensitive credentials is highly recommended "
+"when your connection string contains a password."
 msgstr ""
 
 #: modExport
@@ -3568,22 +4105,30 @@ msgstr ""
 msgid "Version Control Add-in"
 msgstr ""
 
-#: frmVCSInstall.Label4
-msgid "Version Control System"
-msgstr "Sistema de controle de versionamento"
-
 #: frmVCSOptions.Label9
 msgid "Version Control System "
 msgstr "Sistema de controle de versionamento "
+
+#: frmVCSInstall.Label4
+msgid "Version Control System"
+msgstr "Sistema de controle de versionamento"
 
 #: frmVCSConflict.lblVersion
 msgid "Version Control System ${version}"
 msgstr ""
 
 #: modInstall
+msgid "Version Control System add-in has been updated to {0}."
+msgstr ""
+
+#: modInstall
 msgid ""
 "Version Control System has been uninstalled, but these files cannot be "
 "removed while Microsoft Access has them open:"
+msgstr ""
+
+#: modInstall
+msgid "Version Control System has now been uninstalled."
 msgstr ""
 
 #: Ribbon.btnGoToLinkAdvancedTools.Label
@@ -3614,6 +4159,15 @@ msgstr ""
 msgid "visible"
 msgstr ""
 
+#: modInstall
+msgid ""
+"WARNING: ActiveX appears to be disabled in the Microsoft Office Trust "
+"Center settings, or by a Group Policy setting. Microsoft Access uses "
+"ActiveX when importing content from XML, so some features of this add-in, "
+"such as building from source may not work correctly without enabling "
+"ActiveX."
+msgstr ""
+
 #: modVbeUtility
 msgid ""
 "WARNING: Ambiguous duplicate source files for {0}; not auto-deleting. "
@@ -3636,6 +4190,14 @@ msgid ""
 "would like to proceed."
 msgstr ""
 
+#: modInstall
+msgid ""
+"Way back in the old days, this install required admin rights and added "
+"some keys to the HKLM registry. We don't need those anymore because the "
+"add-in is now installed for the current user with no special privileges "
+"required."
+msgstr ""
+
 #: clsVersionControl
 msgid "Web Test Runner Unavailable"
 msgstr ""
@@ -3656,6 +4218,10 @@ msgstr ""
 msgid "Would you like to see additional information on this from the wiki?"
 msgstr ""
 
+#: modInstall
+msgid "Would you like your user settings/options preserved?"
+msgstr ""
+
 #: clsVersionControl
 msgid "Wrong Database for Tests"
 msgstr ""
@@ -3668,6 +4234,31 @@ msgstr ""
 
 #: clsVersionControl
 msgid "You can always do this manually later."
+msgstr ""
+
+#: Form_frmVCSConflict
+msgid "You can cancel this operation if you need to do further review."
+msgstr ""
+
+#: modInstall
+msgid "You can't install the add-in over itself."
+msgstr ""
+
+#: modInstall
+msgid "You did it! Add-in version {0} is now installed."
+msgstr ""
+
+#: modInstall
+msgid ""
+"You may need to manually remove the trusted location\n"
+"in the Microsoft Access Security settings."
+msgstr ""
+
+#: modInstall
+msgid ""
+"You may need to review the ActiveX security settings  with your IT "
+"Department or system administrator to determine the appropriate setting "
+"for your system."
 msgstr ""
 
 #: Form_frmVCSOptions

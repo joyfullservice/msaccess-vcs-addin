@@ -31,9 +31,9 @@ Private Sub cmdContinue_Click()
 
     lngRemaining = ActionDecisionsNeeded
     If lngRemaining > 0 Then
-        MsgBox2 "Please Resolve Conflicts", _
-            lngRemaining & " item(s) need to be resolved to continue.", _
-            "You can cancel this operation if you need to do further review.", vbInformation
+        MsgBox2 T("Please Resolve Conflicts"), _
+            T("{0} item(s) need to be resolved to continue.", var0:=lngRemaining), _
+            T("You can cancel this operation if you need to do further review."), vbInformation
     Else
         VCSIndex.Conflicts.ApproveResolutions = True
         DoCmd.Close acForm, Me.Name
