@@ -288,6 +288,10 @@ msgstr ""
 msgid "{0} Name Conflict"
 msgstr ""
 
+#: Form_frmVCSDatabase
+msgid "{0} Objects Found"
+msgstr ""
+
 #: clsVersionControl
 msgid "{0} occurrence(s) in {1} module(s):"
 msgstr ""
@@ -343,6 +347,10 @@ msgstr ""
 msgid "A backup of the previous build was saved as '{0}'."
 msgstr ""
 
+#: Form_frmVCSConflictList
+msgid "A file name is required to compare source files."
+msgstr ""
+
 #: clsVersionControl
 msgid ""
 "A full build or full export must be performed before you can merge from "
@@ -358,6 +366,10 @@ msgstr ""
 msgid ""
 "A summary of the export progress can be seen on this screen, and "
 "additional details are included in the log file."
+msgstr ""
+
+#: Form_frmVCSDatabase
+msgid "A total of {0} database objects were retrieved in {1} seconds."
 msgstr ""
 
 #: modLoadSaveText
@@ -956,6 +968,10 @@ msgstr ""
 msgid "Connection key not found in .env file: {0}"
 msgstr ""
 
+#: Form_frmVCSDatabase
+msgid "Connection name is required"
+msgstr ""
+
 #: frmVCSDatabase.Label244(txtName)
 msgid "Connection Name:"
 msgstr ""
@@ -1004,6 +1020,10 @@ msgstr ""
 
 #: modBuild
 msgid "Could not find source file for {0}"
+msgstr ""
+
+#: Form_frmVCSConflictList
+msgid "Could not find the source file needed to diff this object:"
 msgstr ""
 
 #: modLoadSaveText
@@ -1476,6 +1496,10 @@ msgstr ""
 
 #: frmVCSOptionsGeneral.Label239(cboDiffTool)
 msgid "File Diff Tool:"
+msgstr ""
+
+#: Form_frmVCSConflictList
+msgid "File name not found"
 msgstr ""
 
 #: modExport
@@ -2039,6 +2063,10 @@ msgstr ""
 msgid "No changes found."
 msgstr ""
 
+#: Form_frmVCSConflictList
+msgid "No Compare Tool Defined"
+msgstr ""
+
 #: Form_frmVCSOptionsTableData
 msgid "No Data"
 msgstr ""
@@ -2265,6 +2293,10 @@ msgstr ""
 msgid "Options"
 msgstr "Opções"
 
+#: Form_frmVCSDatabase
+msgid "Options form not found"
+msgstr ""
+
 #: Form_frmVCSOptionsDefaults
 msgid "Options Saved"
 msgstr ""
@@ -2352,8 +2384,16 @@ msgstr ""
 msgid "Please correct the problem to continue."
 msgstr ""
 
+#: Form_frmVCSDatabase
+msgid "Please fix validation issues to continue"
+msgstr ""
+
 #: frmVCSOptionsBuild.Label7
 msgid "Please Note"
+msgstr ""
+
+#: Form_frmVCSDatabase
+msgid "Please note: .env files should not be committed to version control."
 msgstr ""
 
 #: Form_frmVCSMain
@@ -2396,8 +2436,22 @@ msgstr ""
 msgid "Please see the wiki documentation for more detail and examples."
 msgstr ""
 
+#: Form_frmVCSDatabase
+msgid "Please select database type"
+msgstr ""
+
 #: Form_frmVCSOptionsTableData
 msgid "Please select format"
+msgstr ""
+
+#: Form_frmVCSDatabase
+msgid "Please select or enter a connection string for database"
+msgstr ""
+
+#: Form_frmVCSConflictList
+msgid ""
+"Please specify a compare tool (i.e. WinMerge, VSCode) in the add-in "
+"options."
 msgstr ""
 
 #: Form_frmVCSInstall
@@ -2421,6 +2475,10 @@ msgstr ""
 
 #: modBuild
 msgid "Please use the original uncompiled .accdb file instead."
+msgstr ""
+
+#: Form_frmVCSDatabase
+msgid "Potentially Sensitive File"
 msgstr ""
 
 #: modBuild
@@ -2457,11 +2515,11 @@ msgstr ""
 msgid "proj properties"
 msgstr ""
 
-msgid "project"
-msgstr ""
-
 #: frmVCSOptionsGeneral.Label1
 msgid "Project"
+msgstr ""
+
+msgid "project"
 msgstr ""
 
 #: frmVCSOptionsDefaults.Label1
@@ -2604,11 +2662,11 @@ msgid "Required source files were not found in this folder."
 msgstr ""
 
 #: modBuild
-msgid "Required source files were not found or could not be parsed: "
+msgid "Required source files were not found or could not be parsed:"
 msgstr ""
 
 #: modBuild
-msgid "Required source files were not found or could not be parsed:"
+msgid "Required source files were not found or could not be parsed: "
 msgstr ""
 
 #: Form_frmVCSOptionsTranslation
@@ -2840,6 +2898,10 @@ msgstr ""
 msgid "See log for details."
 msgstr ""
 
+#: Form_frmVCSDatabase
+msgid "See online wiki for additional documentation"
+msgstr ""
+
 #: clsVersionControl
 msgid "Select"
 msgstr ""
@@ -3020,6 +3082,10 @@ msgstr ""
 
 #: clsDbTableData
 msgid "source file has an embedded schema"
+msgstr ""
+
+#: Form_frmVCSConflictList
+msgid "Source File Not Found"
 msgstr ""
 
 #: modBuild
@@ -3273,6 +3339,12 @@ msgstr ""
 msgid "The operation is complete."
 msgstr ""
 
+#: Form_frmVCSDatabase
+msgid ""
+"The Options form must be open to save changes to external database "
+"connections"
+msgstr ""
+
 #: modDatabase
 msgid "The procedure \"{0}\" not found."
 msgstr ""
@@ -3436,6 +3508,12 @@ msgstr ""
 msgid "Timed out waiting for job queue"
 msgstr ""
 
+#: Form_frmVCSDatabase
+msgid ""
+"To avoid exposing credentials to your repository, please exclude .env "
+"files in .gitignore"
+msgstr ""
+
 #: modInstall
 msgid ""
 "To function correctly, this add-in needs to be \"trusted\" by Microsoft "
@@ -3541,6 +3619,10 @@ msgstr ""
 msgid "Unable to determine database file name."
 msgstr ""
 
+#: Form_frmVCSConflictList
+msgid "Unable to Diff Object"
+msgstr ""
+
 #: clsDbTableData
 msgid ""
 "Unable to export sorted table data for {0}. Falling back to an unsorted "
@@ -3588,6 +3670,11 @@ msgstr ""
 
 #: clsWorker
 msgid "Unable to prepare the worker result folder: {0}"
+msgstr ""
+
+#: Form_frmVCSConflictList
+msgid ""
+"Unable to produce a temporary diff file with the current database object."
 msgstr ""
 
 #: modVbeUtility
@@ -3713,6 +3800,10 @@ msgstr ""
 msgid "Use \"module.sub\" to specify module"
 msgstr "Utilize \"module.sub\" para especificar o módulo"
 
+#: Form_frmVCSDatabase
+msgid "Use .env File for Connection String?"
+msgstr ""
+
 #: clsVersionControl
 msgid ""
 "Use Build From Source to build the add-in, then open the resulting file "
@@ -3775,6 +3866,12 @@ msgstr ""
 
 #: frmVCSDatabase.Label259(chkUtcDates)
 msgid "Use UTC Dates"
+msgstr ""
+
+#: Form_frmVCSDatabase
+msgid ""
+"Using a .env file to store sensitive credentials is highly recommended "
+"when your connection string contains a password."
 msgstr ""
 
 #: modExport
@@ -3850,13 +3947,13 @@ msgstr ""
 msgid "Version Control Add-in"
 msgstr ""
 
-#: frmVCSInstall.Label4
-msgid "Version Control System"
-msgstr "Sistema de controle de versionamento"
-
 #: frmVCSOptions.Label9
 msgid "Version Control System "
 msgstr "Sistema de controle de versionamento "
+
+#: frmVCSInstall.Label4
+msgid "Version Control System"
+msgstr "Sistema de controle de versionamento"
 
 #: frmVCSConflict.lblVersion
 msgid "Version Control System ${version}"

@@ -300,6 +300,10 @@ msgstr "{0} LINKED TABLE(S), {1} NOT LINKED"
 msgid "{0} Name Conflict"
 msgstr "{0} NAME CONFLICT"
 
+#: Form_frmVCSDatabase
+msgid "{0} Objects Found"
+msgstr "{0} OBJECTS FOUND"
+
 #: clsVersionControl
 msgid "{0} occurrence(s) in {1} module(s):"
 msgstr "{0} OCCURRENCE(S) IN {1} MODULE(S):"
@@ -363,6 +367,10 @@ msgstr "5.2.0"
 msgid "A backup of the previous build was saved as '{0}'."
 msgstr "A BACKUP OF THE PREVIOUS BUILD WAS SAVED AS '{0}'."
 
+#: Form_frmVCSConflictList
+msgid "A file name is required to compare source files."
+msgstr "A FILE NAME IS REQUIRED TO COMPARE SOURCE FILES."
+
 #: clsVersionControl
 msgid ""
 "A full build or full export must be performed before you can merge from "
@@ -385,6 +393,10 @@ msgid ""
 msgstr ""
 "A SUMMARY OF THE EXPORT PROGRESS CAN BE SEEN ON THIS SCREEN, AND "
 "ADDITIONAL DETAILS ARE INCLUDED IN THE LOG FILE."
+
+#: Form_frmVCSDatabase
+msgid "A total of {0} database objects were retrieved in {1} seconds."
+msgstr "A TOTAL OF {0} DATABASE OBJECTS WERE RETRIEVED IN {1} SECONDS."
 
 #: modLoadSaveText
 msgid "Abort build, retry importing, or skip?"
@@ -1047,6 +1059,10 @@ msgstr "CONNECTION FAILED"
 msgid "Connection key not found in .env file: {0}"
 msgstr "CONNECTION KEY NOT FOUND IN .ENV FILE: {0}"
 
+#: Form_frmVCSDatabase
+msgid "Connection name is required"
+msgstr "CONNECTION NAME IS REQUIRED"
+
 #: frmVCSDatabase.Label244(txtName)
 msgid "Connection Name:"
 msgstr "CONNECTION NAME:"
@@ -1098,6 +1114,10 @@ msgstr ""
 #: modBuild
 msgid "Could not find source file for {0}"
 msgstr "COULD NOT FIND SOURCE FILE FOR {0}"
+
+#: Form_frmVCSConflictList
+msgid "Could not find the source file needed to diff this object:"
+msgstr "COULD NOT FIND THE SOURCE FILE NEEDED TO DIFF THIS OBJECT:"
 
 #: modLoadSaveText
 msgid "Could not import '{0}'."
@@ -1594,6 +1614,10 @@ msgstr ""
 #: frmVCSOptionsGeneral.Label239(cboDiffTool)
 msgid "File Diff Tool:"
 msgstr "FILE DIFF TOOL:"
+
+#: Form_frmVCSConflictList
+msgid "File name not found"
+msgstr "FILE NAME NOT FOUND"
 
 #: modExport
 msgid "File not found: {0}"
@@ -2183,6 +2207,10 @@ msgstr "NO CHANGES"
 msgid "No changes found."
 msgstr "NO CHANGES FOUND."
 
+#: Form_frmVCSConflictList
+msgid "No Compare Tool Defined"
+msgstr "NO COMPARE TOOL DEFINED"
+
 #: Form_frmVCSOptionsTableData
 msgid "No Data"
 msgstr "NO DATA"
@@ -2427,6 +2455,10 @@ msgstr "OPTIONFLAG {0} DISAGREES WITH SQL MODIFIERS {1}; USING SQL"
 msgid "Options"
 msgstr "OPTIONS"
 
+#: Form_frmVCSDatabase
+msgid "Options form not found"
+msgstr "OPTIONS FORM NOT FOUND"
+
 #: Form_frmVCSOptionsDefaults
 msgid "Options Saved"
 msgstr "OPTIONS SAVED"
@@ -2521,9 +2553,17 @@ msgstr "PLEASE COMPLETE THE CURRENT OPERATION BEFORE BEGINNING A NEW ONE."
 msgid "Please correct the problem to continue."
 msgstr "PLEASE CORRECT THE PROBLEM TO CONTINUE."
 
+#: Form_frmVCSDatabase
+msgid "Please fix validation issues to continue"
+msgstr "PLEASE FIX VALIDATION ISSUES TO CONTINUE"
+
 #: frmVCSOptionsBuild.Label7
 msgid "Please Note"
 msgstr "PLEASE NOTE"
+
+#: Form_frmVCSDatabase
+msgid "Please note: .env files should not be committed to version control."
+msgstr "PLEASE NOTE: .ENV FILES SHOULD NOT BE COMMITTED TO VERSION CONTROL."
 
 #: Form_frmVCSMain
 msgid "Please open a database file before configuring VCS options."
@@ -2565,9 +2605,25 @@ msgstr "PLEASE RUN FROM A DIFFERENT LOCATION TO UPDATE."
 msgid "Please see the wiki documentation for more detail and examples."
 msgstr "PLEASE SEE THE WIKI DOCUMENTATION FOR MORE DETAIL AND EXAMPLES."
 
+#: Form_frmVCSDatabase
+msgid "Please select database type"
+msgstr "PLEASE SELECT DATABASE TYPE"
+
 #: Form_frmVCSOptionsTableData
 msgid "Please select format"
 msgstr "PLEASE SELECT FORMAT"
+
+#: Form_frmVCSDatabase
+msgid "Please select or enter a connection string for database"
+msgstr "PLEASE SELECT OR ENTER A CONNECTION STRING FOR DATABASE"
+
+#: Form_frmVCSConflictList
+msgid ""
+"Please specify a compare tool (i.e. WinMerge, VSCode) in the add-in "
+"options."
+msgstr ""
+"PLEASE SPECIFY A COMPARE TOOL (I.E. WINMERGE, VSCODE) IN THE ADD-IN "
+"OPTIONS."
 
 #: Form_frmVCSInstall
 msgid ""
@@ -2594,6 +2650,10 @@ msgstr "PLEASE UPDATE THE EXPORT PATH AND TRY AGAIN."
 #: modBuild
 msgid "Please use the original uncompiled .accdb file instead."
 msgstr "PLEASE USE THE ORIGINAL UNCOMPILED .ACCDB FILE INSTEAD."
+
+#: Form_frmVCSDatabase
+msgid "Potentially Sensitive File"
+msgstr "POTENTIALLY SENSITIVE FILE"
 
 #: modBuild
 msgid "Preparing current database for merge..."
@@ -2632,11 +2692,11 @@ msgstr ""
 msgid "proj properties"
 msgstr "PROJ PROPERTIES"
 
-msgid "project"
-msgstr "PROJECT"
-
 #: frmVCSOptionsGeneral.Label1
 msgid "Project"
+msgstr "PROJECT"
+
+msgid "project"
 msgstr "PROJECT"
 
 #: frmVCSOptionsDefaults.Label1
@@ -2794,12 +2854,12 @@ msgid "Required source files were not found in this folder."
 msgstr "REQUIRED SOURCE FILES WERE NOT FOUND IN THIS FOLDER."
 
 #: modBuild
-msgid "Required source files were not found or could not be parsed: "
-msgstr "REQUIRED SOURCE FILES WERE NOT FOUND OR COULD NOT BE PARSED: "
-
-#: modBuild
 msgid "Required source files were not found or could not be parsed:"
 msgstr "REQUIRED SOURCE FILES WERE NOT FOUND OR COULD NOT BE PARSED:"
+
+#: modBuild
+msgid "Required source files were not found or could not be parsed: "
+msgstr "REQUIRED SOURCE FILES WERE NOT FOUND OR COULD NOT BE PARSED: "
 
 #: Form_frmVCSOptionsTranslation
 msgid "Required translation files were not found in this folder."
@@ -3041,6 +3101,10 @@ msgstr "SEE DOCUMENTATION ON THE PURPOSE AND USAGE OF THESE CUSTOM TOOLS..."
 msgid "See log for details."
 msgstr "SEE LOG FOR DETAILS."
 
+#: Form_frmVCSDatabase
+msgid "See online wiki for additional documentation"
+msgstr "SEE ONLINE WIKI FOR ADDITIONAL DOCUMENTATION"
+
 #: clsVersionControl
 msgid "Select"
 msgstr "SELECT"
@@ -3240,6 +3304,10 @@ msgstr "SOME TESTS FAILED"
 #: clsDbTableData
 msgid "source file has an embedded schema"
 msgstr "SOURCE FILE HAS AN EMBEDDED SCHEMA"
+
+#: Form_frmVCSConflictList
+msgid "Source File Not Found"
+msgstr "SOURCE FILE NOT FOUND"
 
 #: modBuild
 msgid "Source file not found: {0}"
@@ -3522,6 +3590,14 @@ msgstr "THE NEW TRUSTED LOCATION ENTRY WAS NOT FOUND IN THE REGISTRY."
 msgid "The operation is complete."
 msgstr "THE OPERATION IS COMPLETE."
 
+#: Form_frmVCSDatabase
+msgid ""
+"The Options form must be open to save changes to external database "
+"connections"
+msgstr ""
+"THE OPTIONS FORM MUST BE OPEN TO SAVE CHANGES TO EXTERNAL DATABASE "
+"CONNECTIONS"
+
 #: modDatabase
 msgid "The procedure \"{0}\" not found."
 msgstr "THE PROCEDURE \"{0}\" NOT FOUND."
@@ -3725,6 +3801,14 @@ msgstr ""
 msgid "Timed out waiting for job queue"
 msgstr "TIMED OUT WAITING FOR JOB QUEUE"
 
+#: Form_frmVCSDatabase
+msgid ""
+"To avoid exposing credentials to your repository, please exclude .env "
+"files in .gitignore"
+msgstr ""
+"TO AVOID EXPOSING CREDENTIALS TO YOUR REPOSITORY, PLEASE EXCLUDE .ENV "
+"FILES IN .GITIGNORE"
+
 #: modInstall
 msgid ""
 "To function correctly, this add-in needs to be \"trusted\" by Microsoft "
@@ -3839,6 +3923,10 @@ msgstr "UNABLE TO DETERMINE DATABASE FILE NAME"
 msgid "Unable to determine database file name."
 msgstr "UNABLE TO DETERMINE DATABASE FILE NAME."
 
+#: Form_frmVCSConflictList
+msgid "Unable to Diff Object"
+msgstr "UNABLE TO DIFF OBJECT"
+
 #: clsDbTableData
 msgid ""
 "Unable to export sorted table data for {0}. Falling back to an unsorted "
@@ -3893,6 +3981,12 @@ msgstr "UNABLE TO PREPARE TABLE DATA FROM '{0}' FOR MERGE."
 #: clsWorker
 msgid "Unable to prepare the worker result folder: {0}"
 msgstr "UNABLE TO PREPARE THE WORKER RESULT FOLDER: {0}"
+
+#: Form_frmVCSConflictList
+msgid ""
+"Unable to produce a temporary diff file with the current database object."
+msgstr ""
+"UNABLE TO PRODUCE A TEMPORARY DIFF FILE WITH THE CURRENT DATABASE OBJECT."
 
 #: modVbeUtility
 msgid "Unable to read {0}"
@@ -4022,6 +4116,10 @@ msgstr "UPGRADE OUTPUT FORMAT..."
 msgid "Use \"module.sub\" to specify module"
 msgstr "USE \"MODULE.SUB\" TO SPECIFY MODULE"
 
+#: Form_frmVCSDatabase
+msgid "Use .env File for Connection String?"
+msgstr "USE .ENV FILE FOR CONNECTION STRING?"
+
 #: clsVersionControl
 msgid ""
 "Use Build From Source to build the add-in, then open the resulting file "
@@ -4097,6 +4195,14 @@ msgstr ""
 #: frmVCSDatabase.Label259(chkUtcDates)
 msgid "Use UTC Dates"
 msgstr "USE UTC DATES"
+
+#: Form_frmVCSDatabase
+msgid ""
+"Using a .env file to store sensitive credentials is highly recommended "
+"when your connection string contains a password."
+msgstr ""
+"USING A .ENV FILE TO STORE SENSITIVE CREDENTIALS IS HIGHLY RECOMMENDED "
+"WHEN YOUR CONNECTION STRING CONTAINS A PASSWORD."
 
 #: modExport
 msgid "Using Fast Save"
@@ -4174,13 +4280,13 @@ msgstr "VERSION CONTROL"
 msgid "Version Control Add-in"
 msgstr "VERSION CONTROL ADD-IN"
 
-#: frmVCSInstall.Label4
-msgid "Version Control System"
-msgstr "VERSION CONTROL SYSTEM"
-
 #: frmVCSOptions.Label9
 msgid "Version Control System "
 msgstr "VERSION CONTROL SYSTEM "
+
+#: frmVCSInstall.Label4
+msgid "Version Control System"
+msgstr "VERSION CONTROL SYSTEM"
 
 #: frmVCSConflict.lblVersion
 msgid "Version Control System ${version}"

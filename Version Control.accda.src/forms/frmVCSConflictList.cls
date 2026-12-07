@@ -52,15 +52,15 @@ Private Sub txtDiff_Click()
 
     ' Make sure we have a valid tool defined
     If Not (modObjects.Diff.HasValidCompareTool) Then
-        MsgBox2 "No Compare Tool Defined", _
-            "Please specify a compare tool (i.e. WinMerge, VSCode) in the add-in options.", , vbExclamation
+        MsgBox2 T("No Compare Tool Defined"), _
+            T("Please specify a compare tool (i.e. WinMerge, VSCode) in the add-in options."), , vbExclamation
         Exit Sub
     End If
 
     ' Make sure we have a file name to compare
     strFileName = Nz(txtFileName)
     If strFileName = vbNullString Then
-        MsgBox2 "File name not found", "A file name is required to compare source files.", , vbExclamation
+        MsgBox2 T("File name not found"), T("A file name is required to compare source files."), , vbExclamation
     Else
         ' Build full path to source file
         strSourceFile = Options.GetExportFolder & strFileName
@@ -90,10 +90,10 @@ Private Sub txtDiff_Click()
 
         ' Show comparison if we were able to export a temp file
         If Not FSO.FileExists(strTempFile) Then
-            MsgBox2 "Unable to Diff Object", "Unable to produce a temporary diff file with the current database object.", , vbExclamation
+            MsgBox2 T("Unable to Diff Object"), T("Unable to produce a temporary diff file with the current database object."), , vbExclamation
         Else
             If Not FSO.FileExists(strSourceFile) Then
-                MsgBox2 "Source File Not Found", "Could not find the source file needed to diff this object:", strSourceFile, vbExclamation
+                MsgBox2 T("Source File Not Found"), T("Could not find the source file needed to diff this object:"), strSourceFile, vbExclamation
             Else
                 ' Now that we have both files, diff the files for the user
                 If Operation.OperationType = eotExport Then
