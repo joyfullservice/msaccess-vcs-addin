@@ -722,7 +722,6 @@ Begin Form
                     OverlapFlags =85
                     Left =720
                     Top =7680
-                    Width =1440
                     Height =240
                     FontSize =10
                     TabIndex =12

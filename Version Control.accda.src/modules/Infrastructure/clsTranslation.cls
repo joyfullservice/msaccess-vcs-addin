@@ -1525,9 +1525,9 @@ Private Sub SaveTranslationEntriesToDatabase(colEntries As Collection, strLangua
 
     ' Make sure we don't attempt to add translations before the main strings.
     If this.dStrings Is Nothing Then
-        MsgBox2 "Load English Language First", _
-            "Please ensure that the default 'en_US' language is loaded before loading other translation files.", _
-            "Review language loading logic to correct this issue.", vbExclamation
+        MsgBox2 T("Load English Language First"), _
+            T("Please ensure that the default 'en_US' language is loaded before loading other translation files."), _
+            T("Review language loading logic to correct this issue."), vbExclamation
         Exit Sub
     End If
 

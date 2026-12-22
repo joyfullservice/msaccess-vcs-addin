@@ -501,12 +501,12 @@ Private Function GetRequiredPropertyValue(strXmlFile As String, strFieldName As 
 
     Set objXml = New MSXML2.DOMDocument60
     objXml.async = False
-    objXml.setProperty "SelectionNamespaces", _
+    objXml.SetProperty "SelectionNamespaces", _
         "xmlns:xsd='http://www.w3.org/2001/XMLSchema' xmlns:od='urn:schemas-microsoft-com:officedata'"
     If Not objXml.Load(strXmlFile) Then
         GetRequiredPropertyValue = "(not loaded)"
     Else
-        Set objNode = objXml.selectSingleNode("//xsd:element[@name='" & strFieldName & _
+        Set objNode = objXml.SelectSingleNode("//xsd:element[@name='" & strFieldName & _
             "']/xsd:annotation/xsd:appinfo/od:fieldProperty[@name='Required']/@value")
         If Not objNode Is Nothing Then GetRequiredPropertyValue = objNode.Text
     End If

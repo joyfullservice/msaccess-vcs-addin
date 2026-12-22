@@ -19,11 +19,11 @@ Begin Form
     Right =50000
     Bottom =50000
     RecSrcDt = Begin
-        0xb0f4ef174201e640
+        0x79ab241e21a3e640
     End
     RecordSource ="SELECT d.TableIcon, d.TableName, d.FormatType, d.IsHidden, d.IsSystem, d.IsOther"
         ", d.IsLocal FROM tblTableData AS d WHERE [IsOther] = 0 AND [IsSystem] = 0 AND [I"
-        "sHidden] = 0 ORDER BY IIf([IsLocal], 0, 1), [TableName]; "
+        "sHidden] = 0 ORDER BY IIf([IsLocal],0,1), [TableName]; "
     Caption ="Table Data"
     DatasheetFontName ="Calibri"
     OnResize ="[Event Procedure]"

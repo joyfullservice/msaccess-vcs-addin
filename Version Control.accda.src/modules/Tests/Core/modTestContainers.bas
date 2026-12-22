@@ -35,9 +35,9 @@ Public Sub TestGetSourceModifiedDate()
     TestAssert dteResult > 0, "returns non-zero date"
 
     ' Compare against FSO directly
-    Dim dteFSO As Date
-    dteFSO = FSO.GetFile(cModule.SourceFile).DateLastModified
-    TestAssert Abs(dteResult - dteFSO) < 1 / 86400, "matches FSO DateLastModified within 1 second"
+    Dim dteFso As Date
+    dteFso = FSO.GetFile(cModule.SourceFile).DateLastModified
+    TestAssert Abs(dteResult - dteFso) < 1 / 86400, "matches FSO DateLastModified within 1 second"
 
 End Sub
 

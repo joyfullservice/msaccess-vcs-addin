@@ -298,7 +298,7 @@ Begin Form
                     ForeTint =100.0
                 End
                 Begin TextBox
-                    OverlapFlags =87
+                    OverlapFlags =85
                     IMESentenceMode =3
                     Left =2700
                     Top =5880
@@ -309,7 +309,7 @@ Begin Form
 
                     Begin
                         Begin Label
-                            OverlapFlags =93
+                            OverlapFlags =85
                             Left =420
                             Top =5880
                             Width =2220

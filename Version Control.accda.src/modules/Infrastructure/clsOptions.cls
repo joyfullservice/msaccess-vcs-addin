@@ -682,9 +682,9 @@ Public Function GetConfiguredExportFolder() As String
     Select Case strFullPath
         Case PathSep & PathSep, PathSep, ".src" & PathSep, vbNullString
             ' Invalid paths
-            MsgBox2 "Cannot determine export path", _
-                "A database file must be open to return a relative export path.", _
-                "This is probably due to a problem in the build sequence logic.", vbExclamation
+            MsgBox2 T("Cannot determine export path"), _
+                T("A database file must be open to return a relative export path."), _
+                T("This is probably due to a problem in the build sequence logic."), vbExclamation
             Log.Add "ERROR: Cannot build relative export folder path without an open database file."
             GetConfiguredExportFolder = vbNullString
         Case Else
