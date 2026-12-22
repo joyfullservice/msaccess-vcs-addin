@@ -842,14 +842,12 @@ msgstr ""
 #: modVCSUtility
 msgid ""
 "By default these files exclude the binary database files from version "
-"control,\n"
-"allowing you to track changes at the source file level.\n"
+"control, allowing you to track changes at the source file level.\n"
 "\n"
 "You may wish to customize these further for your environment."
 msgstr ""
 "BY DEFAULT THESE FILES EXCLUDE THE BINARY DATABASE FILES FROM VERSION "
-"CONTROL,\n"
-"ALLOWING YOU TO TRACK CHANGES AT THE SOURCE FILE LEVEL.\n"
+"CONTROL, ALLOWING YOU TO TRACK CHANGES AT THE SOURCE FILE LEVEL.\n"
 "\n"
 "YOU MAY WISH TO CUSTOMIZE THESE FURTHER FOR YOUR ENVIRONMENT."
 
@@ -908,8 +906,8 @@ msgid "Cannot split files in Git when changes are present in the branch"
 msgstr "CANNOT SPLIT FILES IN GIT WHEN CHANGES ARE PRESENT IN THE BRANCH"
 
 #: Form_frmVCSSplitFiles
-msgid "Cannot split to the same file name: "
-msgstr "CANNOT SPLIT TO THE SAME FILE NAME: "
+msgid "Cannot split to the same file name: {0}"
+msgstr "CANNOT SPLIT TO THE SAME FILE NAME: {0}"
 
 #: modInstall
 msgid "Change the default open mode to 'Shared'?"
@@ -1508,8 +1506,8 @@ msgid "Executing tests in the current project"
 msgstr "EXECUTING TESTS IN THE CURRENT PROJECT"
 
 #: Form_frmVCSSplitFiles
-msgid "Expecting two file paths, separated by | character. See line: "
-msgstr "EXPECTING TWO FILE PATHS, SEPARATED BY | CHARACTER. SEE LINE: "
+msgid "Expecting two file paths, separated by | character. See line: '{0}'"
+msgstr "EXPECTING TWO FILE PATHS, SEPARATED BY | CHARACTER. SEE LINE: '{0}'"
 
 #: frmVCSInstall.cmdExplainOptions
 msgid "Explain options..."
@@ -1659,8 +1657,8 @@ msgstr ""
 "AND ENJOY A SIMPLER, CLEANER CODE BASE FOR ONGOING DEVELOPMENT.  :-)"
 
 #: Form_frmVCSSplitFiles
-msgid "File already exists: "
-msgstr "FILE ALREADY EXISTS: "
+msgid "File already exists: {0}"
+msgstr "FILE ALREADY EXISTS: {0}"
 
 #: frmVCSOptionsGeneral.Label239(cboDiffTool)
 msgid "File Diff Tool:"
@@ -1669,10 +1667,6 @@ msgstr "FILE DIFF TOOL:"
 #: Form_frmVCSConflictList
 msgid "File name not found"
 msgstr "FILE NAME NOT FOUND"
-
-#: Form_frmVCSSplitFiles
-msgid "File not found: "
-msgstr "FILE NOT FOUND: "
 
 #: modExport
 msgid "File not found: {0}"
@@ -1824,11 +1818,11 @@ msgstr "HOOKS"
 
 #: modInstall
 msgid ""
-"I would do this for you, but it seems to cause memory heap corruption\n"
+"I would do this for you, but it seems to cause memory heap corruption "
 "when this is run via VBA code during the deployment process.\n"
 "(This can be fixed by rebuilding from source.)"
 msgstr ""
-"I WOULD DO THIS FOR YOU, BUT IT SEEMS TO CAUSE MEMORY HEAP CORRUPTION\n"
+"I WOULD DO THIS FOR YOU, BUT IT SEEMS TO CAUSE MEMORY HEAP CORRUPTION "
 "WHEN THIS IS RUN VIA VBA CODE DURING THE DEPLOYMENT PROCESS.\n"
 "(THIS CAN BE FIXED BY REBUILDING FROM SOURCE.)"
 
@@ -2326,11 +2320,11 @@ msgstr "NO PRIMARY KEY OR UNIQUE REQUIRED INDEX, AND '{0}' REFERENCES IT"
 
 #: modInstall
 msgid ""
-"No problem. You can always run the installer again\n"
-"if you change your mind."
+"No problem. You can always run the installer again if you change your "
+"mind."
 msgstr ""
-"NO PROBLEM. YOU CAN ALWAYS RUN THE INSTALLER AGAIN\n"
-"IF YOU CHANGE YOUR MIND."
+"NO PROBLEM. YOU CAN ALWAYS RUN THE INSTALLER AGAIN IF YOU CHANGE YOUR "
+"MIND."
 
 #: Form_frmVCSSplitFiles
 msgid "No Relevant Files Found"
@@ -3725,11 +3719,11 @@ msgstr ""
 
 #: modInstall
 msgid ""
-"The installer will now close. Please restart any open instances\n"
-"of Microsoft Access before using the add-in."
+"The installer will now close. Please restart any open instances of "
+"Microsoft Access before using the add-in."
 msgstr ""
-"THE INSTALLER WILL NOW CLOSE. PLEASE RESTART ANY OPEN INSTANCES\n"
-"OF MICROSOFT ACCESS BEFORE USING THE ADD-IN."
+"THE INSTALLER WILL NOW CLOSE. PLEASE RESTART ANY OPEN INSTANCES OF "
+"MICROSOFT ACCESS BEFORE USING THE ADD-IN."
 
 #: clsVersionControl
 msgid "The modTestAssert module already exists in the current project."
@@ -3872,6 +3866,10 @@ msgstr ""
 "ACCESS SAVED IT. ITS VALUES MAY DIFFER BETWEEN MACHINES THAT RUN AT "
 "DIFFERENT DISPLAY SCALING (DPI)."
 
+#: Form_frmVCSDatabase
+msgid "This .env file should be excluded from version control."
+msgstr "THIS .ENV FILE SHOULD BE EXCLUDED FROM VERSION CONTROL."
+
 #: frmVCSDatabase.Label227
 msgid ""
 "This add-in provides limited support for exporting object definitions "
@@ -3979,18 +3977,14 @@ msgid ""
 "To function correctly, this add-in needs to be \"trusted\" by Microsoft "
 "Access.\n"
 "Typically this is accomplished by adding the add-in folder as a trusted "
-"location\n"
-"in your security settings. More information is available on the GitHub "
-"wiki for\n"
-"this add-in project."
+"location in your security settings. More information is available on the "
+"GitHub wiki for this add-in project."
 msgstr ""
 "TO FUNCTION CORRECTLY, THIS ADD-IN NEEDS TO BE \"TRUSTED\" BY MICROSOFT "
 "ACCESS.\n"
 "TYPICALLY THIS IS ACCOMPLISHED BY ADDING THE ADD-IN FOLDER AS A TRUSTED "
-"LOCATION\n"
-"IN YOUR SECURITY SETTINGS. MORE INFORMATION IS AVAILABLE ON THE GITHUB "
-"WIKI FOR\n"
-"THIS ADD-IN PROJECT."
+"LOCATION IN YOUR SECURITY SETTINGS. MORE INFORMATION IS AVAILABLE ON THE "
+"GITHUB WIKI FOR THIS ADD-IN PROJECT."
 
 #: Ribbon.grpTools.Label
 msgid "Tools"
@@ -4617,11 +4611,11 @@ msgstr "YOU DID IT! ADD-IN VERSION {0} IS NOW INSTALLED."
 
 #: modInstall
 msgid ""
-"You may need to manually remove the trusted location\n"
-"in the Microsoft Access Security settings."
+"You may need to manually remove the trusted location in the Microsoft "
+"Access Security settings."
 msgstr ""
-"YOU MAY NEED TO MANUALLY REMOVE THE TRUSTED LOCATION\n"
-"IN THE MICROSOFT ACCESS SECURITY SETTINGS."
+"YOU MAY NEED TO MANUALLY REMOVE THE TRUSTED LOCATION IN THE MICROSOFT "
+"ACCESS SECURITY SETTINGS."
 
 #: modInstall
 msgid ""

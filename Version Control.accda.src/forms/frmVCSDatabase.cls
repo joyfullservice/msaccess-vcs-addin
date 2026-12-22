@@ -130,8 +130,8 @@ Private Sub cboConnect_Click()
             If Not Me.chkSaveDotEnv Then
                 If MsgBox2(T("Use .env File for Connection String?"), _
                     T("Using a .env file to store sensitive credentials is highly recommended " & _
-                    "when your connection string contains a password.", _
-                    "This .env file should be excluded from version control."), vbQuestion + vbYesNo, , vbNo) = vbYes Then
+                    "when your connection string contains a password."), _
+                    T("This .env file should be excluded from version control."), vbQuestion + vbYesNo, , vbNo) = vbYes Then
                     Me.chkSaveDotEnv = True
                 End If
             End If

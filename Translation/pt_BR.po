@@ -782,8 +782,7 @@ msgstr ""
 #: modVCSUtility
 msgid ""
 "By default these files exclude the binary database files from version "
-"control,\n"
-"allowing you to track changes at the source file level.\n"
+"control, allowing you to track changes at the source file level.\n"
 "\n"
 "You may wish to customize these further for your environment."
 msgstr ""
@@ -840,7 +839,7 @@ msgid "Cannot split files in Git when changes are present in the branch"
 msgstr ""
 
 #: Form_frmVCSSplitFiles
-msgid "Cannot split to the same file name: "
+msgid "Cannot split to the same file name: {0}"
 msgstr ""
 
 #: modInstall
@@ -1397,7 +1396,7 @@ msgid "Executing tests in the current project"
 msgstr ""
 
 #: Form_frmVCSSplitFiles
-msgid "Expecting two file paths, separated by | character. See line: "
+msgid "Expecting two file paths, separated by | character. See line: '{0}'"
 msgstr ""
 
 #: frmVCSInstall.cmdExplainOptions
@@ -1540,7 +1539,7 @@ msgid ""
 msgstr ""
 
 #: Form_frmVCSSplitFiles
-msgid "File already exists: "
+msgid "File already exists: {0}"
 msgstr ""
 
 #: frmVCSOptionsGeneral.Label239(cboDiffTool)
@@ -1549,10 +1548,6 @@ msgstr ""
 
 #: Form_frmVCSConflictList
 msgid "File name not found"
-msgstr ""
-
-#: Form_frmVCSSplitFiles
-msgid "File not found: "
 msgstr ""
 
 #: modExport
@@ -1701,7 +1696,7 @@ msgstr ""
 
 #: modInstall
 msgid ""
-"I would do this for you, but it seems to cause memory heap corruption\n"
+"I would do this for you, but it seems to cause memory heap corruption "
 "when this is run via VBA code during the deployment process.\n"
 "(This can be fixed by rebuilding from source.)"
 msgstr ""
@@ -2179,8 +2174,8 @@ msgstr ""
 
 #: modInstall
 msgid ""
-"No problem. You can always run the installer again\n"
-"if you change your mind."
+"No problem. You can always run the installer again if you change your "
+"mind."
 msgstr ""
 
 #: Form_frmVCSSplitFiles
@@ -3461,8 +3456,8 @@ msgstr ""
 
 #: modInstall
 msgid ""
-"The installer will now close. Please restart any open instances\n"
-"of Microsoft Access before using the add-in."
+"The installer will now close. Please restart any open instances of "
+"Microsoft Access before using the add-in."
 msgstr ""
 
 #: clsVersionControl
@@ -3587,6 +3582,10 @@ msgid ""
 "different display scaling (DPI)."
 msgstr ""
 
+#: Form_frmVCSDatabase
+msgid "This .env file should be excluded from version control."
+msgstr ""
+
 #: frmVCSDatabase.Label227
 msgid ""
 "This add-in provides limited support for exporting object definitions "
@@ -3669,10 +3668,8 @@ msgid ""
 "To function correctly, this add-in needs to be \"trusted\" by Microsoft "
 "Access.\n"
 "Typically this is accomplished by adding the add-in folder as a trusted "
-"location\n"
-"in your security settings. More information is available on the GitHub "
-"wiki for\n"
-"this add-in project."
+"location in your security settings. More information is available on the "
+"GitHub wiki for this add-in project."
 msgstr ""
 
 #: Ribbon.grpTools.Label
@@ -4250,8 +4247,8 @@ msgstr ""
 
 #: modInstall
 msgid ""
-"You may need to manually remove the trusted location\n"
-"in the Microsoft Access Security settings."
+"You may need to manually remove the trusted location in the Microsoft "
+"Access Security settings."
 msgstr ""
 
 #: modInstall

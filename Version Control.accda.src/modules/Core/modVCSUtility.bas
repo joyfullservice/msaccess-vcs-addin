@@ -444,7 +444,7 @@ Public Sub CheckGitFiles()
     ' Notify user
     If blnAdded Then MsgBox2 T("Added Default Git File(s)"), _
         T("Added a default .gitignore and/or .gitattributes file to your project."), _
-        T("By default these files exclude the binary database files from version control," & vbNewLine & _
+        T("By default these files exclude the binary database files from version control, " & _
         "allowing you to track changes at the source file level." & vbNewLine & vbNewLine & _
         "You may wish to customize these further for your environment."), vbInformation
 

@@ -478,7 +478,7 @@ Public Sub BuildAs()
                     strSourceFolder = .SelectedItems(1) & PathSep
                 Else
                     MsgBox2 T("Source files not found"), T("Required source files were not found in this folder."), _
-                        T("You selected: ") & .SelectedItems(1), vbExclamation
+                        T("You selected: {0}", var0:=.SelectedItems(1)), vbExclamation
                     Operation.Finish eorCanceled
                     Exit Sub
                 End If

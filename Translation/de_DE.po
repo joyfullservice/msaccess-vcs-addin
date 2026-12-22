@@ -244,7 +244,7 @@ msgstr ""
 "{0} und {1} haben unterschiedliche Verbindungszeichenfolgen, die aber den "
 "gleichen .env-Schlüssel {2} teilen. In der .env-Datei bleibt nur eine "
 "davon erhalten, so dass bei einem Import beide zur gleichen Verbindung "
-"werden. Um sie als getrennte Verbindungne beizubehalten, erstellen Sie "
+"werden. Um sie als getrennte Verbindungen beizubehalten, erstellen Sie "
 "für jede davon einen eigenen Schlüssel unter EnvConnectionNames in "
 "vcs-options.json."
 
@@ -293,8 +293,9 @@ msgid ""
 "user to change it."
 msgstr ""
 "{0} ist die Entscheidung des Benutzers. Diese Einstellung findet sich in "
-"den MCP-Optionen des Add-Ins und kann nicht auf Werkzeug-Ebene geändert, "
-"auch nicht mit vcs_call_vba. Frage den User, ob dies ändern möchte."
+"den MCP-Optionen des Add-Ins und kann nicht auf Werkzeug-Ebene geändert "
+"werden, auch nicht mit vcs_call_vba. Fragen Sie den Benutzer, ob er dies "
+"ändern möchte."
 
 #: Form_frmVCSConflict
 msgid "{0} item(s) need to be resolved to continue."
@@ -867,14 +868,14 @@ msgstr ""
 #: modVCSUtility
 msgid ""
 "By default these files exclude the binary database files from version "
-"control,\n"
-"allowing you to track changes at the source file level.\n"
+"control, allowing you to track changes at the source file level.\n"
 "\n"
 "You may wish to customize these further for your environment."
 msgstr ""
 "Standardmäßig schließen diese Dateien die binären Datenbankdateien aus "
-"der Versionkontrolle aus, damit Änderungen auf der Quellebene verfolgt "
+"der Versionskontrolle aus, damit Änderungen auf der Quellebene verfolgt "
 "werden können.\n"
+"\n"
 "Sie können diese Dateien gerne an Ihre Umgebung anpassen."
 
 #: modConnect
@@ -937,8 +938,8 @@ msgstr ""
 "Änderungen vorhanden sind"
 
 #: Form_frmVCSSplitFiles
-msgid "Cannot split to the same file name: "
-msgstr "Die Aufteilung kann nicht unter dem selbst Namen erfolgen: "
+msgid "Cannot split to the same file name: {0}"
+msgstr "Die Aufteilung kann nicht unter demselben Namen erfolgen: {0}"
 
 #: modInstall
 msgid "Change the default open mode to 'Shared'?"
@@ -1563,9 +1564,10 @@ msgid "Executing tests in the current project"
 msgstr "Tests im aktuellen Projekt werden ausgeführt"
 
 #: Form_frmVCSSplitFiles
-msgid "Expecting two file paths, separated by | character. See line: "
+msgid "Expecting two file paths, separated by | character. See line: '{0}'"
 msgstr ""
 "Es wurden zwei Dateipfade erwartet (mit | Zeichen getrennt). Siehe Zeile: "
+"'{0}'"
 
 #: frmVCSInstall.cmdExplainOptions
 msgid "Explain options..."
@@ -1668,9 +1670,9 @@ msgid ""
 "ExportFolder cannot be set for a session. Export to another folder with "
 "the export folder argument instead."
 msgstr ""
-"Der Exportordner (Option Export Forlder) kann nicht für eine Sitzung "
+"Der Exportordner (Option ExportFolder) kann nicht für eine Sitzung "
 "gesetzt werden. Starten Sie stattdessen einen Export mit einem anderen "
-"Ordner als Parameter"
+"Ordner als Parameter."
 
 #: clsVersionControl
 msgid "Exporting {0}..."
@@ -1718,8 +1720,8 @@ msgstr ""
 "weitere Entwicklung erfreuen.  :-)"
 
 #: Form_frmVCSSplitFiles
-msgid "File already exists: "
-msgstr "Datei existiert bereits: "
+msgid "File already exists: {0}"
+msgstr "Datei existiert bereits: {0}"
 
 #: frmVCSOptionsGeneral.Label239(cboDiffTool)
 msgid "File Diff Tool:"
@@ -1728,10 +1730,6 @@ msgstr "Diff-Tool:"
 #: Form_frmVCSConflictList
 msgid "File name not found"
 msgstr "Dateiname nicht gefunden"
-
-#: Form_frmVCSSplitFiles
-msgid "File not found: "
-msgstr "Datei nicht gefunden: "
 
 #: modExport
 msgid "File not found: {0}"
@@ -1887,7 +1885,7 @@ msgstr "Hooks"
 
 #: modInstall
 msgid ""
-"I would do this for you, but it seems to cause memory heap corruption\n"
+"I would do this for you, but it seems to cause memory heap corruption "
 "when this is run via VBA code during the deployment process.\n"
 "(This can be fixed by rebuilding from source.)"
 msgstr ""
@@ -1949,7 +1947,7 @@ msgstr "Überschreibung einer benutzerkontrollierten Option ignoriert: {0}"
 
 #: clsOptions
 msgid "Ignoring session override of ExportFolder."
-msgstr "Überschreibung von ExpoortFolder für diese Sitzung ignoriert."
+msgstr "Überschreibung von ExportFolder für diese Sitzung ignoriert."
 
 msgid "imex specs"
 msgstr "IMEX-Spezifikationen"
@@ -2398,11 +2396,11 @@ msgstr ""
 
 #: modInstall
 msgid ""
-"No problem. You can always run the installer again\n"
-"if you change your mind."
+"No problem. You can always run the installer again if you change your "
+"mind."
 msgstr ""
-"Kein Problem. Sie können den Installer gerne erneut aufrufen,\n"
-"wenn Sie es sich anders überlegen."
+"Kein Problem. Sie können den Installer gerne erneut aufrufen, wenn Sie es "
+"sich anders überlegen."
 
 #: Form_frmVCSSplitFiles
 msgid "No Relevant Files Found"
@@ -2763,7 +2761,7 @@ msgstr "Bitte beachten"
 msgid "Please note: .env files should not be committed to version control."
 msgstr ""
 "Bitte beachten: .env-Dateien sollten nicht in die Versionsverwaltung "
-"augenommen werden."
+"aufgenommen werden."
 
 #: Form_frmVCSMain
 msgid "Please open a database file before configuring VCS options."
@@ -3761,7 +3759,7 @@ msgid ""
 msgstr ""
 "Das Add-In konnte die Datei '\Template\CommandBars.bin' im Repository "
 "nicht finden, die für die korrekte Funktion notwendig ist. Bitte stellen "
-"Sie sicher, dass Sie den letzten Stand aus dem Git Repository geholten "
+"Sie sicher, dass Sie den letzten Stand aus dem Git Repository geholt "
 "haben (Pull). Erzeugen Sie das Add-In erst, wenn die Datei vorhanden ist."
 
 #: modInstall
@@ -3886,10 +3884,10 @@ msgstr ""
 
 #: modInstall
 msgid ""
-"The installer will now close. Please restart any open instances\n"
-"of Microsoft Access before using the add-in."
+"The installer will now close. Please restart any open instances of "
+"Microsoft Access before using the add-in."
 msgstr ""
-"Der Installer wird sich nun schließen. Bitte starten Sie alle derzeit\n"
+"Der Installer wird sich nun schließen. Bitte starten Sie alle derzeit "
 "laufenden Access Anwendungen neu, bevor Sie das Add-In verwenden."
 
 #: clsVersionControl
@@ -4042,6 +4040,11 @@ msgstr ""
 "genau so exportiert, wie Access sie gespeichert hat. Ihre Werte können "
 "zwischen Rechnern mit unterschiedlicher Anzeigeskalierung (DPI) abweichen."
 
+#: Form_frmVCSDatabase
+msgid "This .env file should be excluded from version control."
+msgstr ""
+"Diese .env-Datei sollte von der Versionsverwaltung ausgeschlossen werden."
+
 #: frmVCSDatabase.Label227
 msgid ""
 "This add-in provides limited support for exporting object definitions "
@@ -4099,7 +4102,7 @@ msgstr ""
 msgid "This is probably due to a problem in the build sequence logic."
 msgstr ""
 "Das ist wahrscheinlich auf ein Problem in der Logik der "
-"Erstelungsreihenfolge zurückzuführen."
+"Erstellungsreihenfolge zurückzuführen."
 
 #: modBuild
 msgid ""
@@ -4156,17 +4159,14 @@ msgid ""
 "To function correctly, this add-in needs to be \"trusted\" by Microsoft "
 "Access.\n"
 "Typically this is accomplished by adding the add-in folder as a trusted "
-"location\n"
-"in your security settings. More information is available on the GitHub "
-"wiki for\n"
-"this add-in project."
+"location in your security settings. More information is available on the "
+"GitHub wiki for this add-in project."
 msgstr ""
 "Für die ordnungsgemäße Funktion muss dieses Add-In für Microsoft Access "
-"\"vetrauenswürdig\" sein.\n"
+"\"vertrauenswürdig\" sein.\n"
 "Dies wird typischerweise dadurch erreicht, dass der Add-In-Ordner als "
-"Vertrauenswürdiger Speicherort\n"
-"im Trust Center eingetragen wird. Mehr Informationen finden Sie im Wiki "
-"des GitHub-Projekts dieses Add-Ins."
+"Vertrauenswürdiger Speicherort im Trust Center eingetragen wird. Mehr "
+"Informationen finden Sie im Wiki des GitHub-Projekts dieses Add-Ins."
 
 #: Ribbon.grpTools.Label
 msgid "Tools"
@@ -4327,7 +4327,7 @@ msgstr ""
 #: clsDbTableDef
 msgid "Unable to open {0} to restore Required=False"
 msgstr ""
-"Beim Wiederherstellen von Required=False konnte {0} nicht geöffnet werdne"
+"Beim Wiederherstellen von Required=False konnte {0} nicht geöffnet werden"
 
 #: clsDbTableData
 msgid "Unable to prepare table data from '{0}' for merge."
@@ -4342,7 +4342,7 @@ msgstr "Der Ergebnisordner des Workers kann nicht vorbereitet werden: {0}"
 msgid ""
 "Unable to produce a temporary diff file with the current database object."
 msgstr ""
-"Es keine keine temporäre Datei des aktuellen Datenbankobjekts zum "
+"Es konnte keine temporäre Datei des aktuellen Datenbankobjekts zum "
 "Vergleich erstellt werden."
 
 #: modVbeUtility
@@ -4566,8 +4566,8 @@ msgid ""
 "Using a .env file to store sensitive credentials is highly recommended "
 "when your connection string contains a password."
 msgstr ""
-"Es wird dringend empfohlen, Verbindungszeichenfolgen in .env-Datei zu "
-"speichern, wenn darin ein Passwort enthalten ist."
+"Es wird dringend empfohlen, Verbindungszeichenfolgen in einer .env-Datei "
+"zu speichern, wenn darin ein Passwort enthalten ist."
 
 #: modExport
 msgid "Using Fast Save"
@@ -4818,11 +4818,11 @@ msgstr ""
 
 #: modInstall
 msgid ""
-"You may need to manually remove the trusted location\n"
-"in the Microsoft Access Security settings."
+"You may need to manually remove the trusted location in the Microsoft "
+"Access Security settings."
 msgstr ""
-"Ggf. müssen Sie den Vertrauenswürdigen Speicherort manuell\n"
-"aus dem Trust Center von Microsoft Access entfernen."
+"Ggf. müssen Sie den Vertrauenswürdigen Speicherort manuell aus dem Trust "
+"Center von Microsoft Access entfernen."
 
 #: modInstall
 msgid ""

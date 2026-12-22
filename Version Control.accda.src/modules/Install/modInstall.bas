@@ -425,7 +425,7 @@ Public Sub InstallVCSAddin(blnTrustFolder As Boolean, blnUseRibbon As Boolean, b
 
     ' Show install confirmation message
     MsgBox2 T("Success!"), T("Version Control System add-in has been updated to {0}.", var0:=AppVersion), _
-        T("The installer will now close. Please restart any open instances" & vbNewLine & _
+        T("The installer will now close. Please restart any open instances " & _
         "of Microsoft Access before using the add-in."), vbInformation
 
     ' Open add-in from installed location if required.
@@ -627,6 +627,8 @@ Private Function UpdateAddInFile(ByVal blnCreateCompiledVersion As Boolean) As B
 
     Dim strAddInFile As String
     Dim strCompiledFile As String
+    Dim lngErr As Long
+    Dim strErr As String
 
     ' Build file paths before entering the error-handled block so that
     ' no calls to the FSO() getter (which contains LogUnhandledErrors)
@@ -662,8 +664,11 @@ Private Function UpdateAddInFile(ByVal blnCreateCompiledVersion As Boolean) As B
     Exit Function
 
 UpdateError:
+    ' Save the error first. T() clears it when it has to load or save strings.
+    lngErr = Err.Number
+    strErr = Err.Description
     MsgBox2 T("Unable to Update File"), _
-        T("Encountered error {0}: {1} when copying file.", var0:=Err.Number, var1:=Err.Description), _
+        T("Encountered error {0}: {1} when copying file.", var0:=lngErr, var1:=strErr), _
         T("Is the Version Control Add-in loaded in another instance of Microsoft Access?" & vbNewLine & _
         "Please check to be sure that the following file is not in use:" & _
         vbNewLine & "{0}", var0:=strAddInFile), vbExclamation
@@ -974,7 +979,7 @@ Public Sub Deploy(Optional ReleaseType As eReleaseType = Same_Version)
     If Not IsCompiled Then
         MsgBox2 T("Please Compile and Save Project"), _
             T("The project needs to be compiled and saved before deploying."), _
-            T("I would do this for you, but it seems to cause memory heap corruption" & vbNewLine & _
+            T("I would do this for you, but it seems to cause memory heap corruption " & _
             "when this is run via VBA code during the deployment process." & vbNewLine & _
             "(This can be fixed by rebuilding from source.)"), vbInformation
         Exit Sub
@@ -1232,8 +1237,8 @@ Private Function VerifyTrustedLocation() As Boolean
             ' nobody to ask and adds it, since the saved install settings asked for it.
             If MsgBox2(T("Add Trusted Location?"), _
                 T("To function correctly, this add-in needs to be ""trusted"" by Microsoft Access." & vbNewLine & _
-                "Typically this is accomplished by adding the add-in folder as a trusted location" & vbNewLine & _
-                "in your security settings. More information is available on the GitHub wiki for" & vbNewLine & _
+                "Typically this is accomplished by adding the add-in folder as a trusted location " & _
+                "in your security settings. More information is available on the GitHub wiki for " & _
                 "this add-in project."), _
                 T("<<PLEASE CONFIRM>> Add the following path as a trusted location?" & vbNewLine & _
                 vbNewLine & "{0}", var0:=strTrusted) _
@@ -1257,7 +1262,7 @@ Private Function VerifyTrustedLocation() As Boolean
 
             Else
                 MsgBox2 T("Location NOT Added"), _
-                    T("No problem. You can always run the installer again" & vbNewLine & _
+                    T("No problem. You can always run the installer again " & _
                     "if you change your mind."), _
                     T("Note that the add-in may not function correctly."), vbInformation
             End If
@@ -1295,7 +1300,7 @@ Public Sub RemoveTrustedLocation(Optional strName As String)
     ' Make sure it was removed
     If HasTrustedLocationKey Then
         MsgBox2 T("Error Removing Trusted Location"), _
-            T("You may need to manually remove the trusted location" & vbNewLine & _
+            T("You may need to manually remove the trusted location " & _
             "in the Microsoft Access Security settings."), _
             T("Please open an issue on GitHub if the issue persists."), vbExclamation
     End If
