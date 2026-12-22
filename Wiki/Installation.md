@@ -44,6 +44,38 @@ Everything else keeps working. What changes:
 
 To turn it back on, re-run the installer with **Use helper script (Worker.vbs)** checked.
 
+## Silent install (command line)
+
+For scripted deployment, pass an install command to Access through the `/cmd` switch instead of opening the install form. (Added in 5.1.0.)
+
+| `/cmd` value | What it does |
+|--------------|--------------|
+| `"INSTALL"` | Installs with the saved or default options, shows the **Success!** message, and closes Access. Prompts can appear, and no status file is written. |
+| `"INSTALL SILENT"` | The same install with no prompts from the add-in. Closes Access on success. |
+| `"INSTALL SILENT <path>"` | As above, and writes a small JSON status file to `<path>` so a script can read the outcome. The path can contain spaces and needs no quotes of its own. |
+
+A full command looks like this:
+
+```
+"C:\path\to\MSACCESS.EXE" "C:\path\to\Version Control.accda" /cmd "INSTALL SILENT C:\path\to\status.json"
+```
+
+Any other command, including `"SILENT"` on its own, is ignored, and Access opens the install form as usual. There is no command-line uninstall; see [Uninstall](#uninstall).
+
+### Before you run it
+
+- **Trust the folder.** The folder that holds the downloaded `Version Control.accda` must be an Access [trusted location](Security-Considerations). Otherwise the add-in's code never runs, and nothing is installed.
+- **Close other Access windows.** The installed add-in file cannot be replaced while another instance has it loaded.
+- **Delete any old status file,** so you don't read the result of an earlier run.
+
+### Reading the result
+
+In the status file, `status` is `installing` while the install runs, then `complete`, or `install-failed` with the reason in `error`. If the file never appears, the add-in's code did not run, which almost always means the folder is not trusted.
+
+**Access closes only when the install succeeds.** After a failure it stays open, so watch the status file and set a timeout rather than waiting for Access to exit.
+
+If the default open mode in Access is set to **Exclusive**, a silent install changes it to **Shared** and reports `install-failed`. Close that Access window and run the same command again.
+
 ## Ribbon (Version 4+)
 
 The ribbon is a lightweight COM add-in (`MSAccessVCSLib_win32.dll` / `MSAccessVCSLib_win64.dll`) that calls into `Version Control.accda`. It loads when Access starts if installation succeeded and COM add-ins are enabled in Trust Center.

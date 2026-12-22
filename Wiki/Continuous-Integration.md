@@ -139,7 +139,10 @@ A fresh runner needs the add-in installed before any of this works:
 ```
 
 The status file is written twice — `installing` when the install starts, then
-`complete` or `install-failed`. Poll it after Access exits.
+`complete` or `install-failed`. Poll it with a timeout instead of waiting for
+Access to exit: Access closes only when the install succeeds. See
+[Silent install](Installation#silent-install-command-line) for the other command
+forms and what to check before running it.
 
 **If the file never appears, the add-in's code never ran.** That almost always
 means the downloaded `.accda` is not in an Access
