@@ -14,7 +14,7 @@ None of these are required for basic use; they help locked-down environments.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| **Trust Add-In Folder** | On | Adds the install folder as a trusted location (`%AppData%\Roaming\MSAccessVCS\` by default). |
+| **Trust Add-In Folder** | On | Adds the install folder as a trusted location (`%AppData%\MSAccessVCS\` by default). |
 | **Advanced Options** | Off | Ribbon, trust-on-open, custom install path. |
 
 ![Install Form Image](img/install-advanced.png)
@@ -25,7 +25,7 @@ None of these are required for basic use; they help locked-down environments.
 | **Open add-in after installing to trust the add-in file** | Off | Opens the `.accda` after install so you can trust it in strict environments. |
 | **Create compiled version** | Off | Installs a compiled `.accde` instead of the `.accda`. |
 | **Use helper script (Worker.vbs)** | On | Allows the add-in to run a small helper script for the few jobs it cannot do inside its own process. Turn it off if antivirus or endpoint protection blocks it (below). |
-| **Install Folder** | `%AppData%\Roaming\MSAccessVCS\` | Custom path if policy requires it. **Uninstall completely before changing** the install folder. |
+| **Install Folder** | `%AppData%\MSAccessVCS\` | Custom path if policy requires it. **Uninstall completely before changing** the install folder. |
 
 ## Worker script
 
