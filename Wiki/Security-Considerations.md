@@ -1,3 +1,5 @@
+> **Reporting a vulnerability?** Please see our [Security Policy](https://github.com/joyfullservice/msaccess-vcs-addin/security/policy) for instructions on reporting security concerns privately.
+
 We have worked hard to make this add-in as accessible to as many environments as possible, including those that have higher security requirements. It does not require administrative privileges to install or run, and utilizes a trusted location to allow global settings to remain more restrictive.
 
 The entire project with all source code is available on GitHub at: [joyfullservice/msaccess-vcs-addin](https://github.com/joyfullservice/msaccess-vcs-addin) See [LICENSE.txt](https://github.com/joyfullservice/msaccess-vcs-addin/blob/main/LICENSE.txt) for specific terms and disclaimers. (BSD-style license)
@@ -66,10 +68,12 @@ The following sections are both read and written by the add-in.
 
 `HKCU\SOFTWARE\VB and VBA Program Settings\MSAccessVCS\`
 
-# Telemetry
-This add-in does not communicate in any way with remote servers or systems. It does not check for updates or send any usage statistics, and does not require an Internet connection to use the tool.
+# Telemetry and Network Communication
+This add-in does not collect telemetry. It does not check for updates or send any usage statistics, and does not require an Internet connection to use the tool.
 
-That being said, it *can* interact with linked tables and potentially remote servers and systems in connection with databases being exported or built from source. This is entirely within the configuration and intended usage of the add-in.
+When an operation is started through the optional [MCP server](MCP-and-Automation), the add-in sends progress and log messages over HTTP to the callback address supplied with the request, and checks the same address for a cancel request. These messages contain the operation's log text, which can include database object names and file paths. The MCP server uses an address on the same computer (`127.0.0.1`) unless it is configured otherwise. Operations you start from the ribbon do not use this.
+
+It *can* also interact with linked tables and potentially remote servers and systems in connection with databases being exported or built from source. This is entirely within the configuration and intended usage of the add-in.
 
 For example, if your database has a linked table on a SQL server, the add-in will attempt to connect to this remote table to retrieve a list of columns that are written to a source file. This all happens locally within the context of your network environment and development computer.
 
