@@ -2,13 +2,12 @@
 
 ## Supported versions
 
-Security fixes are made in the latest release only. If you are on an older
-version, the fix is to upgrade.
+Security fixes are provided for the
+[latest stable release](https://github.com/joyfullservice/msaccess-vcs-addin/releases/latest).
+We do not backport security fixes to older versions. We encourage you to keep
+your installation up to date.
 
-| Version | Security fixes |
-|---------|----------------|
-| [Latest release](https://github.com/joyfullservice/msaccess-vcs-addin/releases/latest) | Yes |
-| Older releases, pre-releases, and development builds | No |
+Reports affecting development versions are also welcome.
 
 Download the add-in only from this repository's
 [Releases](https://github.com/joyfullservice/msaccess-vcs-addin/releases) page,
@@ -21,8 +20,12 @@ request.** Report it privately through GitHub instead:
 
 **[Report a vulnerability](https://github.com/joyfullservice/msaccess-vcs-addin/security/advisories/new)**
 
-You need a GitHub account. The report is visible only to you and the project's
-maintainers until an advisory is published.
+You need a GitHub account. Reports submitted through GitHub's private
+vulnerability reporting feature are not publicly visible.
+
+If you are unsure whether something constitutes a vulnerability, please report
+it privately. We would rather receive a report in confidence than have
+sensitive details disclosed publicly.
 
 Please include:
 
@@ -37,17 +40,15 @@ and connection strings.
 
 ## What to expect
 
-This is an open source project maintained by volunteers, so these are goals
-rather than guarantees.
+This project is maintained on a volunteer basis. We aim to acknowledge security
+reports within seven days.
 
-- You should get a first response within about a week.
-- If the report is confirmed, the fix ships in a new release, followed by a
-  published security advisory. You are credited in the advisory unless you
-  prefer not to be.
-- If it is not considered a vulnerability, you will get an explanation.
+We prioritize confirmed vulnerabilities based on their severity and potential
+impact. Where appropriate, we will publish a GitHub Security Advisory describing
+the vulnerability, affected versions, and available fixes or mitigations.
 
-Please keep the details private until a fix is released, or until we have agreed
-on a date to publish them.
+We welcome coordinated disclosure and are happy to credit reporters with their
+permission.
 
 ## What counts as a vulnerability
 
@@ -66,7 +67,8 @@ Examples of what to report privately:
 - An automation (MCP) request that gets past a permission that is turned off
 - An installation that trusts more locations than the add-in needs
 
-These are expected behavior, not vulnerabilities:
+The following behaviors are expected by design and, by themselves, are not
+considered vulnerabilities:
 
 - Code running because you built a database from untrusted source files,
   including the hooks that run before or after a build, merge, or export
