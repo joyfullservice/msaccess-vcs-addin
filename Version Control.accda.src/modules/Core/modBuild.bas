@@ -162,7 +162,7 @@ Public Sub Build(strSourceFolder As String, blnFullBuild As Boolean _
     strPath = GetOriginalDbFullPathFromSource(strSourceFolder)
     If strPath = vbNullString Then
         MsgBox2 T("Unable to determine database file name.") _
-            , T("Required source files were not found or could not be parsed: "), strSourceFolder, vbExclamation
+            , T("Required source files were not found or could not be parsed:"), strSourceFolder, vbExclamation
         GoTo CleanUp
 
     ElseIf ShouldCheckBuildNameConflict(strCurrentDbFilename, strPath, _

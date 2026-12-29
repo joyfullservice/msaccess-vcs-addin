@@ -108,7 +108,7 @@ Private Sub cmdBrowseTranslationsPath_Click()
             Else
                 MsgBox2 T("Translation files not found"), _
                     T("Required translation files were not found in this folder."), _
-                    T("You selected: ") & .SelectedItems(1), vbExclamation
+                    T("You selected: {0}", var0:=.SelectedItems(1)), vbExclamation
                 DoCmd.Hourglass False
                 Exit Sub
             End If

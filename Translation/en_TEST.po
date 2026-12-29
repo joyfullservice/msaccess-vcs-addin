@@ -359,14 +359,6 @@ msgstr ""
 "CURRENT DATABASE.<BR><BR><STRONG><EM>IMPORT</EM></STRONG> SOURCE FILES TO "
 "REBUILD THIS DATABASE FROM SOURCE."
 
-#: frmVCSOptions.lblVersion
-msgid "4.0.37"
-msgstr "4.0.37"
-
-#: frmVCSOptions.lblVersion
-msgid "5.2.0"
-msgstr "5.2.0"
-
 #: modBuild
 msgid "A backup of the previous build was saved as '{0}'."
 msgstr "A BACKUP OF THE PREVIOUS BUILD WAS SAVED AS '{0}'."
@@ -2980,10 +2972,6 @@ msgstr "REQUIRED SOURCE FILES WERE NOT FOUND IN THIS FOLDER."
 msgid "Required source files were not found or could not be parsed:"
 msgstr "REQUIRED SOURCE FILES WERE NOT FOUND OR COULD NOT BE PARSED:"
 
-#: modBuild
-msgid "Required source files were not found or could not be parsed: "
-msgstr "REQUIRED SOURCE FILES WERE NOT FOUND OR COULD NOT BE PARSED: "
-
 #: Form_frmVCSOptionsTranslation
 msgid "Required translation files were not found in this folder."
 msgstr "REQUIRED TRANSLATION FILES WERE NOT FOUND IN THIS FOLDER."
@@ -3338,9 +3326,6 @@ msgstr "SHOW LEGACY PROMPTS"
 #: frmVCSOptionsTableData.lblTableShowOther(chkTableShowOther)
 msgid "Show Other"
 msgstr "SHOW OTHER"
-
-msgid "Show Other  "
-msgstr "SHOW OTHER  "
 
 #: frmVCSOptionsTableData.lblTableShowSystem(chkTableShowSystem)
 msgid "Show System"
@@ -4451,10 +4436,6 @@ msgstr "VERSION CONTROL"
 msgid "Version Control Add-in"
 msgstr "VERSION CONTROL ADD-IN"
 
-#: frmVCSOptions.Label9
-msgid "Version Control System "
-msgstr "VERSION CONTROL SYSTEM "
-
 #: frmVCSInstall.Label4
 msgid "Version Control System"
 msgstr "VERSION CONTROL SYSTEM"
@@ -4636,10 +4617,6 @@ msgid ""
 "You must have a database file open to save VCS options to a source folder."
 msgstr ""
 "YOU MUST HAVE A DATABASE FILE OPEN TO SAVE VCS OPTIONS TO A SOURCE FOLDER."
-
-#: Form_frmVCSOptionsTranslation
-msgid "You selected: "
-msgstr "YOU SELECTED: "
 
 #: Form_frmVCSMain
 msgid "You selected: {0}"

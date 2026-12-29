@@ -339,14 +339,6 @@ msgid ""
 "rebuild this database from source."
 msgstr ""
 
-#: frmVCSOptions.lblVersion
-msgid "4.0.37"
-msgstr ""
-
-#: frmVCSOptions.lblVersion
-msgid "5.2.0"
-msgstr ""
-
 #: modBuild
 msgid "A backup of the previous build was saved as '{0}'."
 msgstr ""
@@ -2782,10 +2774,6 @@ msgstr ""
 msgid "Required source files were not found or could not be parsed:"
 msgstr ""
 
-#: modBuild
-msgid "Required source files were not found or could not be parsed: "
-msgstr ""
-
 #: Form_frmVCSOptionsTranslation
 msgid "Required translation files were not found in this folder."
 msgstr ""
@@ -3120,9 +3108,6 @@ msgstr "Mostrar Legacy Prompts"
 #: frmVCSOptionsTableData.lblTableShowOther(chkTableShowOther)
 msgid "Show Other"
 msgstr "Mostrar outros"
-
-msgid "Show Other  "
-msgstr ""
 
 #: frmVCSOptionsTableData.lblTableShowSystem(chkTableShowSystem)
 msgid "Show System"
@@ -4106,10 +4091,6 @@ msgstr ""
 msgid "Version Control Add-in"
 msgstr ""
 
-#: frmVCSOptions.Label9
-msgid "Version Control System "
-msgstr "Sistema de controle de versionamento "
-
 #: frmVCSInstall.Label4
 msgid "Version Control System"
 msgstr "Sistema de controle de versionamento"
@@ -4265,10 +4246,6 @@ msgstr ""
 #: Form_frmVCSOptions
 msgid ""
 "You must have a database file open to save VCS options to a source folder."
-msgstr ""
-
-#: Form_frmVCSOptionsTranslation
-msgid "You selected: "
 msgstr ""
 
 #: Form_frmVCSMain

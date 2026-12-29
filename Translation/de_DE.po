@@ -372,14 +372,6 @@ msgstr ""
 "aktuellen Datenbank.<br><br><strong><em>Importieren</em></strong> "
 "erstellt diese Datenbank aus den Quelldateien neu."
 
-#: frmVCSOptions.lblVersion
-msgid "4.0.37"
-msgstr ""
-
-#: frmVCSOptions.lblVersion
-msgid "5.2.0"
-msgstr ""
-
 #: modBuild
 msgid "A backup of the previous build was saved as '{0}'."
 msgstr "Eine Sicherung des vorherigen Builds wurde als '{0}' gespeichert."
@@ -3105,12 +3097,6 @@ msgstr ""
 "Die erforderlichen Quelldateien wurden nicht gefunden oder konnten nicht "
 "gelesen werden:"
 
-#: modBuild
-msgid "Required source files were not found or could not be parsed: "
-msgstr ""
-"Die erforderlichen Quelldateien wurden nicht gefunden oder konnten nicht "
-"gelesen werden: "
-
 #: Form_frmVCSOptionsTranslation
 msgid "Required translation files were not found in this folder."
 msgstr ""
@@ -3481,9 +3467,6 @@ msgstr "Alte Hinweise anzeigen"
 #: frmVCSOptionsTableData.lblTableShowOther(chkTableShowOther)
 msgid "Show Other"
 msgstr "Weitere anzeigen"
-
-msgid "Show Other  "
-msgstr "Weitere anzeigen  "
 
 #: frmVCSOptionsTableData.lblTableShowSystem(chkTableShowSystem)
 msgid "Show System"
@@ -4652,10 +4635,6 @@ msgstr "Versionsverwaltung"
 msgid "Version Control Add-in"
 msgstr "Version Control Add-in"
 
-#: frmVCSOptions.Label9
-msgid "Version Control System "
-msgstr "Version Control System "
-
 #: frmVCSInstall.Label4
 msgid "Version Control System"
 msgstr "Versionsverwaltung"
@@ -4843,10 +4822,6 @@ msgid ""
 msgstr ""
 "Sie müssen eine Datenbankdatei geöffnet haben, um VCS-Optionen in einem "
 "Quellordner zu speichern."
-
-#: Form_frmVCSOptionsTranslation
-msgid "You selected: "
-msgstr "Sie haben ausgewählt: "
 
 #: Form_frmVCSMain
 msgid "You selected: {0}"
