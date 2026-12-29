@@ -2479,6 +2479,10 @@ msgstr ""
 msgid "Please fix validation issues to continue"
 msgstr ""
 
+#: modExport
+msgid "Please launch the export using the add-in menu or ribbon"
+msgstr ""
+
 #: frmVCSOptionsBuild.Label7
 msgid "Please Note"
 msgstr ""
@@ -3901,7 +3905,7 @@ msgid "Unable to write to folder: {0}"
 msgstr ""
 
 #: modExport
-msgid "Unabled to Export Running Database"
+msgid "Unable to Export Running Database"
 msgstr ""
 
 #: frmVCSOptionsDefaults.Label108(cmdUninstall)
