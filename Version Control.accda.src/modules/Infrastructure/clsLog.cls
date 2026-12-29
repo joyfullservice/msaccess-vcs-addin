@@ -367,26 +367,30 @@ Public Sub Error(eLevel As eErrorLevel, strDescription As String, Optional strSo
     Dim strDisplay As String
     Dim lngErrNum As Long
     Dim strErrDesc As String
+    Dim strLevel As String
+    Dim intButtons As VbMsgBoxStyle
 
     lngErrNum = Err.Number
     strErrDesc = Err.Description
     m_lngErrCount(eLevel) = m_lngErrCount(eLevel) + 1
     Select Case eLevel
-        Case eelWarning:    strPrefix = "WARNING: "
-        Case eelError:      strPrefix = "ERROR: "
-        Case eelCritical:   strPrefix = "CRITICAL: "
+        Case eelNoError:    ' Do nothing
+        Case eelWarning:    strLevel = T("Warning"):  intButtons = vbInformation
+        Case eelError:      strLevel = T("Error"):    intButtons = vbExclamation
+        Case eelCritical:   strLevel = T("Critical"): intButtons = vbCritical
     End Select
+    strPrefix = UCase(strLevel)
 
     ' Build the error message string.
     With New clsConcat
 
         ' Sometimes the error description is sufficient for the description
         If strDescription = vbNullString And lngErrNum <> 0 Then
-            strDisplay = strPrefix & lngErrNum & " - " & strErrDesc
+            strDisplay = T("{0}: {1} - {2}", var0:=strPrefix, var1:=CStr(lngErrNum), var2:=strErrDesc)
         ElseIf blnIncludeErrorMessage Then
-            strDisplay = strPrefix & strDescription & "; Error " & lngErrNum & " - " & strErrDesc
+            strDisplay = T("{0}: {1}; Error {2} - {3}", var0:=strPrefix, var1:=strDescription, var2:=CStr(lngErrNum), var3:=strErrDesc)
         Else
-            strDisplay = strPrefix & strDescription
+            strDisplay = T("{0}: {1}", var0:=strPrefix, var1:=strDescription)
         End If
 
         ' Log all errors, and display on the output screen anything higher than a warning
@@ -395,8 +399,8 @@ Public Sub Error(eLevel As eErrorLevel, strDescription As String, Optional strSo
         Me.Add strDisplay, (eLevel > eelWarning), , "red"
 
         ' Log the additional error and source details to the log file
-        If lngErrNum <> 0 Then .Add "Error ", CStr(lngErrNum), ": ", strErrDesc, " "
-        If strSource <> vbNullString Then .Add "Source: ", strSource
+        If lngErrNum <> 0 Then .Add T("Error {0}: {1} ", var0:=CStr(lngErrNum), var1:=strErrDesc)
+        If strSource <> vbNullString Then .Add T("Source: {0}", var0:=strSource)
         Me.Add .GetStr, False
         Me.Spacer (eLevel > eelWarning)
         Me.Flush ' Force a screen update.
@@ -405,23 +409,18 @@ Public Sub Error(eLevel As eErrorLevel, strDescription As String, Optional strSo
         ' Attended suppress blocking dialogs during harness and automation runs.
         If m_RichText Is Nothing Then
             If Operation.InteractionMode <> eimNormal Or Not Operation.Attended Then
-                Select Case eLevel
-                    Case eelWarning:    MsgBox2 "Warning", strDisplay, .GetStr, vbInformation
-                    Case eelError:      MsgBox2 "Error", strDisplay, .GetStr, vbExclamation
-                    Case eelCritical:   MsgBox2 "Critical", strDisplay, .GetStr, vbCritical
-                End Select
+                If strLevel <> "" Then
+                    MsgBox2 strLevel, strDisplay, .GetStr, intButtons
+                End If
             ElseIf Log.Active Then
                 If eLevel = eelCritical Then
                     MsgBox2 T("Unable to Continue"), .GetStr, _
                         T("Please review the log file for additional details."), vbCritical
                 End If
             Else
-                Select Case eLevel
-                    Case eelNoError:    ' Do nothing
-                    Case eelWarning:    MsgBox2 "Warning", strDisplay, .GetStr, vbInformation
-                    Case eelError:      MsgBox2 "Error", strDisplay, .GetStr, vbExclamation
-                    Case eelCritical:   MsgBox2 "Critical", strDisplay, .GetStr, vbCritical
-                End Select
+                If strLevel <> "" Then
+                    MsgBox2 strLevel, strDisplay, .GetStr, intButtons
+                End If
             End If
         End If
     End With

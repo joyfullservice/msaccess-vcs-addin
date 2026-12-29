@@ -258,7 +258,7 @@ Public Function GetDictionary(Optional blnUseCache As Boolean = True) As Diction
                             ' Add to collection of hidden item item names of this type.
                             colItems.Add doc.Name
                         End If
-                        CatchAny eelError, T("Error accessing Hidden Attribute for {0}.", , , , doc.Name), _
+                        CatchAny eelError, T("Error accessing Hidden Attribute for {0}.", var0:=doc.Name), _
                             ModuleName(Me) & ".GetDictionary"
                     End If
                 End If

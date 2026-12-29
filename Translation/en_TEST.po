@@ -216,6 +216,10 @@ msgstr ""
 msgid "[Ok] = Build with Source Configured Name"
 msgstr "[OK] = BUILD WITH SOURCE CONFIGURED NAME"
 
+#: clsVersionControl
+msgid "{0} ({1} lines)"
+msgstr "{0} ({1} LINES)"
+
 #: modBuild
 msgid "{0} aborted. Name mismatch."
 msgstr "{0} ABORTED. NAME MISMATCH."
@@ -328,9 +332,21 @@ msgstr "{0} WARNING(S)"
 msgid "{0} warning(s), {1} error(s)"
 msgstr "{0} WARNING(S), {1} ERROR(S)"
 
+#: clsLog
+msgid "{0}: {1}"
+msgstr "{0}: {1}"
+
+#: clsLog
+msgid "{0}: {1} - {2}"
+msgstr "{0}: {1} - {2}"
+
 #: clsDbTableData
 msgid "{0}: {1} row(s) reloaded (no key to compare on)"
 msgstr "{0}: {1} ROW(S) RELOADED (NO KEY TO COMPARE ON)"
+
+#: clsLog
+msgid "{0}: {1}; Error {2} - {3}"
+msgstr "{0}: {1}; ERROR {2} - {3}"
 
 #: clsDbTableData
 msgid ""
@@ -925,9 +941,17 @@ msgstr "CHECK THIS BOX IF YOU WOULD LIKE TO HELP IMPROVE THE TRANSLATIONS."
 msgid "Choose Action"
 msgstr "CHOOSE ACTION"
 
+#: modFileAccess
+msgid "Click [Retry] AFTER reconnecting drive {0} to continue."
+msgstr "CLICK [RETRY] AFTER RECONNECTING DRIVE {0} TO CONTINUE."
+
 #: Form_frmVCSMain
 msgid "Click [Yes] to cancel the process, or [No] to resume."
 msgstr "CLICK [YES] TO CANCEL THE PROCESS, OR [NO] TO RESUME."
+
+#: modFileAccess
+msgid "Click Cancel to stop operation."
+msgstr "CLICK CANCEL TO STOP OPERATION."
 
 msgid ""
 "Click 'No' to select another project, or 'Cancel' to go back to the "
@@ -1098,12 +1122,12 @@ msgstr "CONTENT"
 msgid "Contribute"
 msgstr "CONTRIBUTE"
 
-#: frmVCSOptionsTranslation.Label3
-msgid "Contribute to translations"
-msgstr "CONTRIBUTE TO TRANSLATIONS"
-
 #: frmVCSOptionsAdvanced.Label256(chkContributeTranslations)
 msgid "Contribute to Translations"
+msgstr "CONTRIBUTE TO TRANSLATIONS"
+
+#: frmVCSOptionsTranslation.Label3
+msgid "Contribute to translations"
 msgstr "CONTRIBUTE TO TRANSLATIONS"
 
 #: frmVCSMain.cmdCopyPath
@@ -1113,6 +1137,10 @@ msgstr "COPY PATH..."
 #: modConnect
 msgid "Could not connect for {0}."
 msgstr "COULD NOT CONNECT FOR {0}."
+
+#: clsVersionControl
+msgid "Could not enumerate Access processes. {0}"
+msgstr "COULD NOT ENUMERATE ACCESS PROCESSES. {0}"
 
 #: Form_frmVCSSplitFiles
 msgid ""
@@ -1178,6 +1206,10 @@ msgstr "CREATE COMPILED VERSION"
 
 msgid "Created blank database for import. (v{0})"
 msgstr "CREATED BLANK DATABASE FOR IMPORT. (V{0})"
+
+#: clsLog
+msgid "Critical"
+msgstr "CRITICAL"
 
 #: modBuild
 msgid "Current Database filename does not match source filename."
@@ -1335,6 +1367,10 @@ msgstr "DONE. ({0} SECONDS)"
 msgid "Download Latest Version"
 msgstr "DOWNLOAD LATEST VERSION"
 
+#: modFileAccess
+msgid "Drive not ready."
+msgstr "DRIVE NOT READY."
+
 #: frmVCSOptionsExport.Label130(chkDuplex)
 msgid "Duplex"
 msgstr "DUPLEX"
@@ -1377,6 +1413,14 @@ msgstr "ENSURE THESE KEYS ARE DEFINED IN: {0}"
 #: frmVCSOptionsAdvanced.Label10
 msgid "Enter 0 to keep all log files"
 msgstr "ENTER 0 TO KEEP ALL LOG FILES"
+
+#: clsLog
+msgid "Error"
+msgstr "ERROR"
+
+#: clsLog
+msgid "Error {0}: {1} "
+msgstr "ERROR {0}: {1} "
 
 #: clsDbHiddenAttribute
 msgid "Error accessing Hidden Attribute for {0}."
@@ -1429,6 +1473,10 @@ msgstr "ERROR IMPORTING VBA CODE FOR {0}"
 #: clsDbTableData
 msgid "Error importing XML data from '{0}'"
 msgstr "ERROR IMPORTING XML DATA FROM '{0}'"
+
+#: modLoadSaveText
+msgid "Error importing!"
+msgstr "ERROR IMPORTING!"
 
 #: modBuild
 msgid "Error preparing database for merge"
@@ -1636,6 +1684,10 @@ msgstr "FAILED"
 msgid "Failed to import '{0}'."
 msgstr "FAILED TO IMPORT '{0}'."
 
+#: modTimer
+msgid "Failed to Set Callback Timer"
+msgstr "FAILED TO SET CALLBACK TIMER"
+
 #: modBuild
 msgid "Falling back to closing and reopening the database."
 msgstr "FALLING BACK TO CLOSING AND REOPENING THE DATABASE."
@@ -1780,6 +1832,10 @@ msgstr ""
 #: frmVCSOptionsAdvanced.Label221(cboHashAlgorithm)
 msgid "Hash Algorithm:"
 msgstr "HASH ALGORITHM:"
+
+#: clsVersionControl
+msgid "Helper script is disabled."
+msgstr "HELPER SCRIPT IS DISABLED."
 
 #: clsVersionControl
 msgid "Helper Script Required"
@@ -2243,6 +2299,10 @@ msgstr "MSACCESSVCS"
 msgid "Multiple Batches Required"
 msgstr "MULTIPLE BATCHES REQUIRED"
 
+#: modTimer
+msgid "Multiple callback timers are not currently supported."
+msgstr "MULTIPLE CALLBACK TIMERS ARE NOT CURRENTLY SUPPORTED."
+
 # Do not remove the semicolon
 #: lstDatabases.RefreshSchemaList
 msgid "Name;Description"
@@ -2282,17 +2342,21 @@ msgstr "NO DATA"
 msgid "No Database File Open"
 msgstr "NO DATABASE FILE OPEN"
 
-#: clsVersionControl
-msgid "No Database Open"
-msgstr "NO DATABASE OPEN"
-
 #: modInstall
 msgid "no database open"
 msgstr "NO DATABASE OPEN"
 
 #: clsVersionControl
+msgid "No Database Open"
+msgstr "NO DATABASE OPEN"
+
+#: clsVersionControl
 msgid "No Debug.Assert calls were found in test modules."
 msgstr "NO DEBUG.ASSERT CALLS WERE FOUND IN TEST MODULES."
+
+#: clsViewDiff
+msgid "No Diff Tool Specified"
+msgstr "NO DIFF TOOL SPECIFIED"
 
 #: clsVersionControl
 msgid "No durable test state file was found to export."
@@ -2632,6 +2696,10 @@ msgstr "PLEASE COMPLETE THE CURRENT OPERATION BEFORE BEGINNING A NEW ONE."
 msgid "Please correct the problem to continue."
 msgstr "PLEASE CORRECT THE PROBLEM TO CONTINUE."
 
+#: modTimer
+msgid "Please ensure that any previous timer was completed or killed first."
+msgstr "PLEASE ENSURE THAT ANY PREVIOUS TIMER WAS COMPLETED OR KILLED FIRST."
+
 #: clsTranslation
 msgid ""
 "Please ensure that the default 'en_US' language is loaded before loading "
@@ -2735,6 +2803,10 @@ msgid ""
 msgstr ""
 "PLEASE SPECIFY A COMPARE TOOL (I.E. WINMERGE, VSCODE) IN THE ADD-IN "
 "OPTIONS."
+
+#: clsViewDiff
+msgid "Please specify a diff tool to use for file comparison."
+msgstr "PLEASE SPECIFY A DIFF TOOL TO USE FOR FILE COMPARISON."
 
 #: Form_frmVCSInstall
 msgid ""
@@ -3613,6 +3685,10 @@ msgid "The add-in folder is not a Microsoft Access trusted location:"
 msgstr "THE ADD-IN FOLDER IS NOT A MICROSOFT ACCESS TRUSTED LOCATION:"
 
 #: clsVersionControl
+msgid "The add-in folder is not a trusted location: "
+msgstr "THE ADD-IN FOLDER IS NOT A TRUSTED LOCATION: "
+
+#: clsVersionControl
 msgid ""
 "The clsStandardLetterCasing class module has been added to your project."
 msgstr ""
@@ -3775,8 +3851,18 @@ msgid "The source folder does not contain the expected VCS source files."
 msgstr "THE SOURCE FOLDER DOES NOT CONTAIN THE EXPECTED VCS SOURCE FILES."
 
 #: clsVersionControl
+msgid ""
+"The source folder does not contain the expected VCS source files: {0}"
+msgstr ""
+"THE SOURCE FOLDER DOES NOT CONTAIN THE EXPECTED VCS SOURCE FILES: {0}"
+
+#: clsVersionControl
 msgid "The source folder was not found:"
 msgstr "THE SOURCE FOLDER WAS NOT FOUND:"
+
+#: clsVersionControl
+msgid "The source folder was not found: {0}"
+msgstr "THE SOURCE FOLDER WAS NOT FOUND: {0}"
 
 #: Form_frmVCSOptionsDefaults
 msgid "The system default options have been restored to this project."
@@ -3948,6 +4034,18 @@ msgid ""
 msgstr ""
 "THIS PROJECT USES VCS VERSION {0}, BUT VERSION {1} IS CURRENTLY INSTALLED.\n"
 "WOULD YOU LIKE TO CONTINUE ANYWAY?"
+
+#: clsViewDiff
+msgid "This setting may be changed in the add-in options."
+msgstr "THIS SETTING MAY BE CHANGED IN THE ADD-IN OPTIONS."
+
+#: modFileAccess
+msgid ""
+"This usually just means you need to simply open the drive in File "
+"Explorer."
+msgstr ""
+"THIS USUALLY JUST MEANS YOU NEED TO SIMPLY OPEN THE DRIVE IN FILE "
+"EXPLORER."
 
 #: clsWorker
 msgid "Timed out waiting for job queue"
@@ -4487,6 +4585,10 @@ msgstr "VIEW THE GITHUB DOWNLOAD PAGE FOR THIS ADD-IN PROJECT."
 #: modInstall
 msgid "visible"
 msgstr "VISIBLE"
+
+#: clsLog
+msgid "Warning"
+msgstr "WARNING"
 
 #: modInstall
 msgid ""

@@ -1644,7 +1644,7 @@ Private Sub MergeDependentObjects(cComponentClass As IDbComponent, strName As St
                     cItem.Format = intFormat
                     strFile = cItem.Parent.SourceFile
                     If FSO.FileExists(strFile) Then
-                        Log.Add T("Merging table data for {0}", , , , strName), Options.ShowDebug
+                        Log.Add T("Merging table data for {0}", var0:=strName), Options.ShowDebug
                         ' Merge, not Import. Import appends (XML) or deletes every row and
                         ' reloads (tab-delimited), which was safe only while the definition
                         ' merge above always deleted and recreated the table first. It no

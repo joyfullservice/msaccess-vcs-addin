@@ -216,6 +216,10 @@ msgstr ""
 msgid "[Ok] = Build with Source Configured Name"
 msgstr ""
 
+#: clsVersionControl
+msgid "{0} ({1} lines)"
+msgstr ""
+
 #: modBuild
 msgid "{0} aborted. Name mismatch."
 msgstr ""
@@ -316,8 +320,20 @@ msgstr ""
 msgid "{0} warning(s), {1} error(s)"
 msgstr ""
 
+#: clsLog
+msgid "{0}: {1}"
+msgstr ""
+
+#: clsLog
+msgid "{0}: {1} - {2}"
+msgstr ""
+
 #: clsDbTableData
 msgid "{0}: {1} row(s) reloaded (no key to compare on)"
+msgstr ""
+
+#: clsLog
+msgid "{0}: {1}; Error {2} - {3}"
 msgstr ""
 
 #: clsDbTableData
@@ -856,8 +872,16 @@ msgstr ""
 msgid "Choose Action"
 msgstr "Escolha a ação"
 
+#: modFileAccess
+msgid "Click [Retry] AFTER reconnecting drive {0} to continue."
+msgstr ""
+
 #: Form_frmVCSMain
 msgid "Click [Yes] to cancel the process, or [No] to resume."
+msgstr ""
+
+#: modFileAccess
+msgid "Click Cancel to stop operation."
 msgstr ""
 
 msgid ""
@@ -1007,13 +1031,13 @@ msgstr ""
 msgid "Contribute"
 msgstr ""
 
-#: frmVCSOptionsTranslation.Label3
-msgid "Contribute to translations"
-msgstr ""
-
 #: frmVCSOptionsAdvanced.Label256(chkContributeTranslations)
 msgid "Contribute to Translations"
 msgstr "Contribuir com traduções"
+
+#: frmVCSOptionsTranslation.Label3
+msgid "Contribute to translations"
+msgstr ""
 
 #: frmVCSMain.cmdCopyPath
 msgid "Copy Path..."
@@ -1021,6 +1045,10 @@ msgstr ""
 
 #: modConnect
 msgid "Could not connect for {0}."
+msgstr ""
+
+#: clsVersionControl
+msgid "Could not enumerate Access processes. {0}"
 msgstr ""
 
 #: Form_frmVCSSplitFiles
@@ -1081,6 +1109,10 @@ msgid "Create compiled version"
 msgstr ""
 
 msgid "Created blank database for import. (v{0})"
+msgstr ""
+
+#: clsLog
+msgid "Critical"
 msgstr ""
 
 #: modBuild
@@ -1229,6 +1261,10 @@ msgstr ""
 msgid "Download Latest Version"
 msgstr ""
 
+#: modFileAccess
+msgid "Drive not ready."
+msgstr ""
+
 #: frmVCSOptionsExport.Label130(chkDuplex)
 msgid "Duplex"
 msgstr "Duplex"
@@ -1268,6 +1304,14 @@ msgstr ""
 
 #: frmVCSOptionsAdvanced.Label10
 msgid "Enter 0 to keep all log files"
+msgstr ""
+
+#: clsLog
+msgid "Error"
+msgstr ""
+
+#: clsLog
+msgid "Error {0}: {1} "
 msgstr ""
 
 #: clsDbHiddenAttribute
@@ -1318,6 +1362,10 @@ msgstr ""
 
 #: clsDbTableData
 msgid "Error importing XML data from '{0}'"
+msgstr ""
+
+#: modLoadSaveText
+msgid "Error importing!"
 msgstr ""
 
 #: modBuild
@@ -1520,6 +1568,10 @@ msgstr ""
 msgid "Failed to import '{0}'."
 msgstr ""
 
+#: modTimer
+msgid "Failed to Set Callback Timer"
+msgstr ""
+
 #: modBuild
 msgid "Falling back to closing and reopening the database."
 msgstr ""
@@ -1658,6 +1710,10 @@ msgstr ""
 #: frmVCSOptionsAdvanced.Label221(cboHashAlgorithm)
 msgid "Hash Algorithm:"
 msgstr "Algoritmo Hash:"
+
+#: clsVersionControl
+msgid "Helper script is disabled."
+msgstr ""
 
 #: clsVersionControl
 msgid "Helper Script Required"
@@ -2097,6 +2153,10 @@ msgstr "MSAccessVCS"
 msgid "Multiple Batches Required"
 msgstr ""
 
+#: modTimer
+msgid "Multiple callback timers are not currently supported."
+msgstr ""
+
 # Do not remove the semicolon
 #: lstDatabases.RefreshSchemaList
 msgid "Name;Description"
@@ -2136,16 +2196,20 @@ msgstr ""
 msgid "No Database File Open"
 msgstr ""
 
-#: clsVersionControl
-msgid "No Database Open"
-msgstr ""
-
 #: modInstall
 msgid "no database open"
 msgstr ""
 
 #: clsVersionControl
+msgid "No Database Open"
+msgstr ""
+
+#: clsVersionControl
 msgid "No Debug.Assert calls were found in test modules."
+msgstr ""
+
+#: clsViewDiff
+msgid "No Diff Tool Specified"
 msgstr ""
 
 #: clsVersionControl
@@ -2461,6 +2525,10 @@ msgstr ""
 msgid "Please correct the problem to continue."
 msgstr ""
 
+#: modTimer
+msgid "Please ensure that any previous timer was completed or killed first."
+msgstr ""
+
 #: clsTranslation
 msgid ""
 "Please ensure that the default 'en_US' language is loaded before loading "
@@ -2557,6 +2625,10 @@ msgstr ""
 msgid ""
 "Please specify a compare tool (i.e. WinMerge, VSCode) in the add-in "
 "options."
+msgstr ""
+
+#: clsViewDiff
+msgid "Please specify a diff tool to use for file comparison."
 msgstr ""
 
 #: Form_frmVCSInstall
@@ -3371,6 +3443,10 @@ msgid "The add-in folder is not a Microsoft Access trusted location:"
 msgstr ""
 
 #: clsVersionControl
+msgid "The add-in folder is not a trusted location: "
+msgstr ""
+
+#: clsVersionControl
 msgid ""
 "The clsStandardLetterCasing class module has been added to your project."
 msgstr ""
@@ -3506,7 +3582,16 @@ msgid "The source folder does not contain the expected VCS source files."
 msgstr ""
 
 #: clsVersionControl
+msgid ""
+"The source folder does not contain the expected VCS source files: {0}"
+msgstr ""
+
+#: clsVersionControl
 msgid "The source folder was not found:"
+msgstr ""
+
+#: clsVersionControl
+msgid "The source folder was not found: {0}"
 msgstr ""
 
 #: Form_frmVCSOptionsDefaults
@@ -3640,6 +3725,16 @@ msgstr ""
 msgid ""
 "This project uses VCS version {0}, but version {1} is currently installed.\n"
 "Would you like to continue anyway?"
+msgstr ""
+
+#: clsViewDiff
+msgid "This setting may be changed in the add-in options."
+msgstr ""
+
+#: modFileAccess
+msgid ""
+"This usually just means you need to simply open the drive in File "
+"Explorer."
 msgstr ""
 
 #: clsWorker
@@ -4139,6 +4234,10 @@ msgstr ""
 
 #: modInstall
 msgid "visible"
+msgstr ""
+
+#: clsLog
+msgid "Warning"
 msgstr ""
 
 #: modInstall
