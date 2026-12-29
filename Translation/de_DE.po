@@ -4281,6 +4281,10 @@ msgstr "Der Datenbankdateiname kann nicht ermittelt werden."
 msgid "Unable to Diff Object"
 msgstr "Unterschiede zum Objekt konnten nicht ermittelt werden"
 
+#: modExport
+msgid "Unable to Export Running Database"
+msgstr "Laufende Datenbank kann nicht exportiert werden"
+
 #: clsDbTableData
 msgid ""
 "Unable to export sorted table data for {0}. Falling back to an unsorted "
@@ -4422,10 +4426,6 @@ msgstr "Datei kann nicht aktualisiert werden"
 #: Form_frmVCSInstall
 msgid "Unable to write to folder: {0}"
 msgstr "In den Ordner kann nicht geschrieben werden: {0}"
-
-#: modExport
-msgid "Unable to Export Running Database"
-msgstr "Laufende Datenbank kann nicht exportiert werden"
 
 #: frmVCSOptionsDefaults.Label108(cmdUninstall)
 msgid "Uninstall this add-in"

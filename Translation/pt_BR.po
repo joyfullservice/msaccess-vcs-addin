@@ -3778,6 +3778,10 @@ msgstr ""
 msgid "Unable to Diff Object"
 msgstr ""
 
+#: modExport
+msgid "Unable to Export Running Database"
+msgstr ""
+
 #: clsDbTableData
 msgid ""
 "Unable to export sorted table data for {0}. Falling back to an unsorted "
@@ -3902,10 +3906,6 @@ msgstr ""
 
 #: Form_frmVCSInstall
 msgid "Unable to write to folder: {0}"
-msgstr ""
-
-#: modExport
-msgid "Unable to Export Running Database"
 msgstr ""
 
 #: frmVCSOptionsDefaults.Label108(cmdUninstall)
