@@ -74,10 +74,10 @@ End Sub
 Public Sub TestFormatTableDataChangeSummary()
     Dim cTable As clsDbTableData
     Set cTable = New clsDbTableData
-    TestAssert cTable.FormatTableDataChangeSummary(1, 0, 0) = "1 added", "inserted only"
-    TestAssert cTable.FormatTableDataChangeSummary(0, 1, 0) = "1 changed", "updated only"
-    TestAssert cTable.FormatTableDataChangeSummary(0, 0, 1) = "1 removed", "deleted only"
-    TestAssert cTable.FormatTableDataChangeSummary(1, 2, 3) = "1 added, 2 changed, 3 removed", "all three"
+    TestAssert cTable.FormatTableDataChangeSummary(1, 0, 0) = T("{0} added", var0:=1), "inserted only"
+    TestAssert cTable.FormatTableDataChangeSummary(0, 1, 0) = T("{0} changed", var0:=1), "updated only"
+    TestAssert cTable.FormatTableDataChangeSummary(0, 0, 1) = T("{0} removed", var0:=1), "deleted only"
+    TestAssert cTable.FormatTableDataChangeSummary(1, 2, 3) = T("{0} added", var0:=1) & ", " & T("{0} changed", var0:=2) & ", " & T("{0} removed", var0:=3), "all three"
     TestAssert cTable.FormatTableDataChangeSummary(0, 0, 0) = vbNullString, "nothing changed"
 End Sub
 

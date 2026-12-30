@@ -945,6 +945,11 @@ msgstr ""
 msgid "Color or B/W"
 msgstr ""
 
+# Substring of "Form layout geometry left unchanged…" from clsFormGeometryCanonicalizer for tests
+#: clsTestSourceParser
+msgid "columns {2} to {3}"
+msgstr ""
+
 #: frmVCSOptionsMCP.cmdIcon
 msgid "Command0"
 msgstr ""
@@ -1169,6 +1174,11 @@ msgstr ""
 msgid "Default Options Restored"
 msgstr ""
 
+# Substring of "Printer settings not fully restored…" from modBuild for tests
+#: clsTestPrinterSettings
+msgid "default printer substituted"
+msgstr ""
+
 #: frmVCSOptionsAdvanced.Label32(txtDefaultTestFilter)
 msgid "Default Test Filter"
 msgstr ""
@@ -1224,6 +1234,11 @@ msgstr ""
 
 #: frmVCSOptionsExport.Label148(chkDisplayFrequency)
 msgid "Display Freq."
+msgstr ""
+
+# Substring of "These tracks do not record…" from clsFormGeometryCanonicalizer for tests
+#: clsTestSourceParser
+msgid "display scaling"
 msgstr ""
 
 #: frmVCSOptionsExport.Label156(chkDitherType)
