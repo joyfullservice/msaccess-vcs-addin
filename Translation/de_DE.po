@@ -100,6 +100,13 @@ msgstr "  Quelldatei fehlt: {0}"
 msgid " ({0})"
 msgstr " ({0})"
 
+# Actually not used for User Interface, but the localized names of columns of the generated ImportErrors table; translations must use "[translated] as [original]" for each column
+#: clsDbTableData
+msgid " [XML Text], [Error Message], [Result]"
+msgstr ""
+" [XML-Text] AS [XML Text], [Fehlermeldung] AS [Error Message], [Ergebnis] "
+"AS [Result]"
+
 #: frmVCSOptionsDatabases.cmdAddDatabase
 msgid " Add"
 msgstr " Hinzufügen"
@@ -2048,6 +2055,11 @@ msgstr ""
 "steht. Dateinamen (vor dem Präfix) müssen dem Wert von 'Attribute "
 "VB_Name' entsprechen."
 
+# Actually not used for User Interface, but the localized name of the ImportErrors table created by Access
+#: clsDbTableData
+msgid "ImportErrors"
+msgstr "Importfehler"
+
 msgid "Importing {0}..."
 msgstr "{0} wird importiert..."
 
@@ -2435,12 +2447,12 @@ msgstr "Keine Daten"
 msgid "No Database File Open"
 msgstr "Keine Datenbankdatei geöffnet"
 
-#: modInstall
-msgid "no database open"
-msgstr "Keine Datenbank geöffnet"
-
 #: clsVersionControl
 msgid "No Database Open"
+msgstr "Keine Datenbank geöffnet"
+
+#: modInstall
+msgid "no database open"
 msgstr "Keine Datenbank geöffnet"
 
 #: clsVersionControl
@@ -3017,11 +3029,11 @@ msgstr ""
 msgid "proj properties"
 msgstr "Projekteigenschaften"
 
-msgid "project"
-msgstr "Projekt"
-
 #: frmVCSOptionsGeneral.Label1
 msgid "Project"
+msgstr "Projekt"
+
+msgid "project"
 msgstr "Projekt"
 
 #: frmVCSOptionsDefaults.Label1
@@ -3765,11 +3777,11 @@ msgstr "Support-Issues"
 msgid "System"
 msgstr "System"
 
-msgid "table data"
-msgstr "Tabellendaten"
-
 #: frmVCSTableData.Caption
 msgid "Table Data"
+msgstr "Tabellendaten"
+
+msgid "table data"
 msgstr "Tabellendaten"
 
 msgid "table data macros"

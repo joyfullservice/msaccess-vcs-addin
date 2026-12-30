@@ -100,6 +100,11 @@ msgstr ""
 msgid " ({0})"
 msgstr ""
 
+# Actually not used for User Interface, but the localized names of columns of the generated ImportErrors table; translations must use "[translated] as [original]" for each column
+#: clsDbTableData
+msgid " [XML Text], [Error Message], [Result]"
+msgstr ""
+
 #: frmVCSOptionsDatabases.cmdAddDatabase
 msgid " Add"
 msgstr ""
@@ -1837,6 +1842,11 @@ msgid ""
 "Filenames (before prefix) must match the 'Attribute VB_Name' value."
 msgstr ""
 
+# Actually not used for User Interface, but the localized name of the ImportErrors table created by Access
+#: clsDbTableData
+msgid "ImportErrors"
+msgstr ""
+
 msgid "Importing {0}..."
 msgstr ""
 
@@ -2211,12 +2221,12 @@ msgstr ""
 msgid "No Database File Open"
 msgstr ""
 
-#: modInstall
-msgid "no database open"
-msgstr ""
-
 #: clsVersionControl
 msgid "No Database Open"
+msgstr ""
+
+#: modInstall
+msgid "no database open"
 msgstr ""
 
 #: clsVersionControl
@@ -2711,11 +2721,11 @@ msgstr ""
 msgid "proj properties"
 msgstr ""
 
-msgid "project"
-msgstr ""
-
 #: frmVCSOptionsGeneral.Label1
 msgid "Project"
+msgstr ""
+
+msgid "project"
 msgstr ""
 
 #: frmVCSOptionsDefaults.Label1
@@ -3376,12 +3386,12 @@ msgstr ""
 msgid "System"
 msgstr ""
 
-msgid "table data"
-msgstr ""
-
 #: frmVCSTableData.Caption
 msgid "Table Data"
 msgstr "Dados da tabela"
+
+msgid "table data"
+msgstr ""
 
 msgid "table data macros"
 msgstr ""

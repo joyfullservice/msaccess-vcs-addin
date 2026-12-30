@@ -103,10 +103,14 @@ Public Sub TestConsumeXmlImportErrors_FromImportXml()
     Dim lngErr As Long
     Dim lngTrapErr As Long
     Dim strTrapErr As String
+    Dim strErrorTable As String
+
+    ' Translate table name, see comment in ConsumeXmlImportErrors for caveats
+    strErrorTable = T("ImportErrors")
 
     Set dbs = CurrentDb
     Set cTable = New clsDbTableData
-    DropTestTable "ImportErrors", dbs
+    DropTestTable strErrorTable, dbs
     CreateTestTable dbs, TEST_TABLE_IMPORT_XML, _
         "CREATE TABLE [" & TEST_TABLE_IMPORT_XML & "] (ID LONG PRIMARY KEY, Amount LONG)"
 
@@ -129,19 +133,19 @@ Public Sub TestConsumeXmlImportErrors_FromImportXml()
     On Error GoTo ErrHandler
 
     TestAssert lngErr = 31550, "ImportXML reports rejected rows"
-    TestAssert TableExists("ImportErrors"), "ImportXML created an ImportErrors table"
+    TestAssert TableExists(strErrorTable), "ImportXML created an ImportErrors table"
 
     strDetails = cTable.ConsumeXmlImportErrors
     TestAssert InStr(1, strDetails, "Amount", vbTextCompare) > 0, "rejected field is named"
     TestAssert InStr(1, strDetails, "not-a-number", vbTextCompare) > 0, "rejected value is named"
-    TestAssert Not TableExists("ImportErrors"), "ImportErrors table consumed"
+    TestAssert Not TableExists(strErrorTable), "ImportErrors table consumed"
     TestAssert DCount("*", "[" & TEST_TABLE_IMPORT_XML & "]", "ID=1") = 1, "valid row was imported"
 
 CleanUp:
     On Error Resume Next
     DeleteTestSourceFile strFile
     DropTestTable TEST_TABLE_IMPORT_XML, dbs
-    DropTestTable "ImportErrors", dbs
+    DropTestTable strErrorTable, dbs
     If lngTrapErr <> 0 Then TestAssert False, _
         "unexpected XML import error " & lngTrapErr & ": " & strTrapErr
     Exit Sub
