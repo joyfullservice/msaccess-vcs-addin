@@ -3812,7 +3812,7 @@ msgstr "Vorlage erstellt"
 
 #: frmVCSDatabase.cmdTest
 msgid "Test Filter..."
-msgstr "Testfilter..."
+msgstr "Filter prüfen…"
 
 #: clsVersionControl
 msgid "Test Helper Installed"

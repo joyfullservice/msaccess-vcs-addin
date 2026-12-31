@@ -570,9 +570,9 @@ Begin Form
                     FontUnderline = NotDefault
                     TabStop = NotDefault
                     OverlapFlags =85
-                    Left =5580
+                    Left =5100
                     Top =7680
-                    Width =1200
+                    Width =1680
                     Height =240
                     FontSize =10
                     TabIndex =7
@@ -587,7 +587,7 @@ Begin Form
                     BackStyle =0
 
                     CursorOnHover =1
-                    Alignment =1
+                    Alignment =3
                     ForeThemeColorIndex =10
                     ForeTint =100.0
                     Gradient =0
