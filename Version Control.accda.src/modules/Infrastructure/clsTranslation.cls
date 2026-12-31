@@ -1626,9 +1626,13 @@ Private Function BuildFileContent(strLanguage As String) As String
         ' (Note that sorting does not always seem to be consistent. Tried `Left(key, 255)`
         ' but this still had the same issue with one of the entries going out of order
         ' every other time I run the query.)
+        ' The above SHOULD be fixed by adding the new Weight to the sorting to keep
+        ' track of different casing a possibly trailing blanks. There seems to be no
+        ' performance im pact on LoadLanguage (the only other place where
+        ' qryTranslatedStrings is used)
         Set rst = dbs.OpenRecordset( _
             "select * from qryTranslatedStrings where Lang='" & strLanguage & "'" & _
-            " order by SortRank, key", dbOpenSnapshot)
+            " order by SortRank, key, Weight", dbOpenSnapshot)
 
         ' Loop through strings
         Do While Not rst.EOF

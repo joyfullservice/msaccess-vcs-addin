@@ -7,7 +7,8 @@
   qryStrings.LanguageID AS Lang,
   qryStrings.Reference,
   IIf((Len([msgid]) = 0), 1, 2) AS SortRank,
-  [Context] & "|" & [msgid] AS [Key]
+  [Context] & "|" & [msgid] AS [Key],
+  GetSumOfCharacters([msgid]) + Len([msgid]) AS Weight
 FROM
   qryStrings
   LEFT JOIN tblTranslation
@@ -17,4 +18,5 @@ FROM
     )
 ORDER BY
   IIf((Len([msgid]) = 0), 1, 2),
-  qryStrings.msgid;
+  [Context] & "|" & [msgid],
+  GetSumOfCharacters([msgid]) + Len([msgid]);
