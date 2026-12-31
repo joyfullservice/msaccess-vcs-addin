@@ -207,7 +207,7 @@ Begin Form
                     Height =360
                     FontSize =10
                     Name ="lblVersion"
-                    Caption ="Version 4.0.12"
+                    Caption ="Version {0}"
                     ForeThemeColorIndex =1
                     ForeTint =100.0
                 End
@@ -840,7 +840,7 @@ Begin Form
                                     FontSize =10
                                     ForeColor =5324600
                                     Name ="lblInstalled"
-                                    Caption ="Version 4.0.11 currently installed."
+                                    Caption ="Version {0} currently installed."
                                     ForeThemeColorIndex =-1
                                     ForeTint =100.0
                                 End
@@ -853,6 +853,7 @@ Begin Form
                                     FontSize =10
                                     Name ="Label67"
                                     Caption ="joyfullservice/msaccess-vcs-addin"
+                                    Tag ="<<Don't translate.>>"
                                     BorderThemeColorIndex =1
                                     BorderTint =100.0
                                     BorderShade =50.0

@@ -515,6 +515,7 @@ Begin Form
                     FontSize =10
                     Name ="Label32"
                     Caption ="joyfullservice/msaccess-vcs-addin"
+                    Tag ="<<Don't translate.>>"
                     VerticalAnchor =1
                     ForeThemeColorIndex =1
                     ForeTint =100.0

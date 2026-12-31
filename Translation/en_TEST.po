@@ -2063,10 +2063,6 @@ msgstr ""
 msgid "Job {0} ({1}) timed out after {2} seconds."
 msgstr "JOB {0} ({1}) TIMED OUT AFTER {2} SECONDS."
 
-#: frmVCSInstall.Label67
-msgid "joyfullservice/msaccess-vcs-addin"
-msgstr "JOYFULLSERVICE/MSACCESS-VCS-ADDIN"
-
 #: modSourceUpgrade
 msgid "Just a Suggestion..."
 msgstr "JUST A SUGGESTION..."
@@ -4542,14 +4538,6 @@ msgstr "VERSION {0}"
 
 msgid "Version {0} currently installed."
 msgstr "VERSION {0} CURRENTLY INSTALLED."
-
-#: frmVCSInstall.lblInstalled
-msgid "Version 4.0.11 currently installed."
-msgstr "VERSION 4.0.11 CURRENTLY INSTALLED."
-
-#: frmVCSInstall.lblVersion
-msgid "Version 4.0.12"
-msgstr "VERSION 4.0.12"
 
 #: Ribbon.tabVersionControl.Label
 msgid "Version Control"
