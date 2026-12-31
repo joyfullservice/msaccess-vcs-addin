@@ -1740,15 +1740,15 @@ msgstr ""
 
 #: clsVersionControl
 msgid "Exporting {0}..."
-msgstr "{0} wird exportiert..."
+msgstr "Exportiere {0}..."
 
 #: clsVersionControl
 msgid "Exporting {0}: {1}..."
-msgstr "{0} wird exportiert: {1}..."
+msgstr "Exportiere {0}: {1}..."
 
 #: Form_frmVCSMain
 msgid "Exporting source code"
-msgstr "Quellcode wird exportiert"
+msgstr "Exportiere Quellcode"
 
 #: frmVCSDatabase.lblOptions
 msgid "External Database Connection"
@@ -2061,11 +2061,11 @@ msgid "ImportErrors"
 msgstr "Importfehler"
 
 msgid "Importing {0}..."
-msgstr "{0} wird importiert..."
+msgstr "Importiere {0}..."
 
 #: modBuild
 msgid "Importing bootstrap module '{0}'"
-msgstr "Bootstrap-Modul '{0}' wird importiert"
+msgstr "Importiere Bootstrap-Modul '{0}'"
 
 #: frmVCSOptionsDatabases.Label5
 msgid "Info"
@@ -3808,7 +3808,7 @@ msgstr "Vorlage erstellt"
 
 #: frmVCSDatabase.cmdTest
 msgid "Test Filter..."
-msgstr "Filter prüfen…"
+msgstr "Filter prüfen..."
 
 #: clsVersionControl
 msgid "Test Helper Installed"
