@@ -208,6 +208,7 @@ Begin Form
                     FontSize =10
                     Name ="lblVersion"
                     Caption ="Version {0}"
+                    Tag ="<<Don't translate.>>"
                     ForeThemeColorIndex =1
                     ForeTint =100.0
                 End
@@ -841,6 +842,7 @@ Begin Form
                                     ForeColor =5324600
                                     Name ="lblInstalled"
                                     Caption ="Version {0} currently installed."
+                                    Tag ="<<Don't translate.>>"
                                     ForeThemeColorIndex =-1
                                     ForeTint =100.0
                                 End

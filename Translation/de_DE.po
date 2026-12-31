@@ -73,7 +73,7 @@ msgstr "  {0}: {1}"
 msgid "  Additional import errors were not shown."
 msgstr "  Weitere Importfehler wurden nicht angezeigt."
 
-#: frmVCSMain.cmdBuild
+#: Form_frmVCSMain
 msgid "  Build From Source"
 msgstr "  Aus Quellcode erstellen"
 
@@ -978,7 +978,7 @@ msgstr ""
 "Aktivieren Sie dieses Kontrollkästchen, wenn Sie die Übersetzungen "
 "verbessern möchten."
 
-#: frmVCSMain.lblHeading
+#: Form_frmVCSMain
 msgid "Choose Action"
 msgstr "Aktion wählen"
 
@@ -3557,7 +3557,7 @@ msgstr "Freigegebene Bilder"
 msgid "Show Detailed Output"
 msgstr "Detaillierte Ausgabe anzeigen"
 
-#: frmVCSOptionsTableData.lblTableShowHidden(chkTableShowHidden)
+#: Form_frmVCSOptionsTableData
 msgid "Show Hidden"
 msgstr "Ausgeblendete anzeigen"
 
@@ -3565,11 +3565,11 @@ msgstr "Ausgeblendete anzeigen"
 msgid "Show Legacy Prompts"
 msgstr "Alte Hinweise anzeigen"
 
-#: frmVCSOptionsTableData.lblTableShowOther(chkTableShowOther)
+#: Form_frmVCSOptionsTableData
 msgid "Show Other"
 msgstr "Weitere anzeigen"
 
-#: frmVCSOptionsTableData.lblTableShowSystem(chkTableShowSystem)
+#: Form_frmVCSOptionsTableData
 msgid "Show System"
 msgstr "Systemtabellen anzeigen"
 
@@ -4117,7 +4117,7 @@ msgstr "Designs"
 msgid "These database objects have changed since the last export"
 msgstr "Diese Datenbankobjekte wurden seit dem letzten Export geändert"
 
-#: frmVCSConflict.lblHeading(sfrmConflictList)
+#: Form_frmVCSConflict
 msgid "These source files have changed since the last export"
 msgstr "Diese Quelldateien wurden seit dem letzten Export geändert"
 
@@ -4756,11 +4756,11 @@ msgstr "Version Control Add-in"
 
 #: frmVCSInstall.Label4
 msgid "Version Control System"
-msgstr "Versionsverwaltung"
+msgstr "Version Control System"
 
-#: frmVCSConflict.lblVersion
-msgid "Version Control System ${version}"
-msgstr "Version Control System ${version}"
+#: Form_frmVCSConflict
+msgid "Version Control System ${0}"
+msgstr "Version Control System ${0}"
 
 #: modInstall
 msgid "Version Control System add-in has been updated to {0}."
@@ -4869,7 +4869,7 @@ msgstr ""
 msgid "Web Test Runner Unavailable"
 msgstr "Web-Testrunner nicht verfügbar"
 
-#: frmVCSMain.lblSubheading
+#: Form_frmVCSMain
 msgid "What would you like to do?"
 msgstr "Was möchten Sie tun?"
 

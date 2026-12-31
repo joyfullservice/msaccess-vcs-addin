@@ -73,7 +73,7 @@ msgstr ""
 msgid "  Additional import errors were not shown."
 msgstr ""
 
-#: frmVCSMain.cmdBuild
+#: Form_frmVCSMain
 msgid "  Build From Source"
 msgstr ""
 
@@ -873,7 +873,7 @@ msgstr ""
 msgid "Check this box if you would like to help improve the translations."
 msgstr ""
 
-#: frmVCSMain.lblHeading
+#: Form_frmVCSMain
 msgid "Choose Action"
 msgstr "Escolha a ação"
 
@@ -3190,7 +3190,7 @@ msgstr ""
 msgid "Show Detailed Output"
 msgstr "Mostrar saída detalhada"
 
-#: frmVCSOptionsTableData.lblTableShowHidden(chkTableShowHidden)
+#: Form_frmVCSOptionsTableData
 msgid "Show Hidden"
 msgstr "Mostrar Ocultos"
 
@@ -3198,11 +3198,11 @@ msgstr "Mostrar Ocultos"
 msgid "Show Legacy Prompts"
 msgstr "Mostrar Legacy Prompts"
 
-#: frmVCSOptionsTableData.lblTableShowOther(chkTableShowOther)
+#: Form_frmVCSOptionsTableData
 msgid "Show Other"
 msgstr "Mostrar outros"
 
-#: frmVCSOptionsTableData.lblTableShowSystem(chkTableShowSystem)
+#: Form_frmVCSOptionsTableData
 msgid "Show System"
 msgstr "Mostrar objetos do Sistema"
 
@@ -3659,7 +3659,7 @@ msgstr ""
 msgid "These database objects have changed since the last export"
 msgstr ""
 
-#: frmVCSConflict.lblHeading(sfrmConflictList)
+#: Form_frmVCSConflict
 msgid "These source files have changed since the last export"
 msgstr ""
 
@@ -4203,8 +4203,8 @@ msgstr ""
 msgid "Version Control System"
 msgstr "Sistema de controle de versionamento"
 
-#: frmVCSConflict.lblVersion
-msgid "Version Control System ${version}"
+#: Form_frmVCSConflict
+msgid "Version Control System ${0}"
 msgstr ""
 
 #: modInstall
@@ -4296,7 +4296,7 @@ msgstr ""
 msgid "Web Test Runner Unavailable"
 msgstr ""
 
-#: frmVCSMain.lblSubheading
+#: Form_frmVCSMain
 msgid "What would you like to do?"
 msgstr "O que gostaria de fazer?"
 

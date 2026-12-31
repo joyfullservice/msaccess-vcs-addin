@@ -64,7 +64,7 @@ msgstr "  {0}: {1}"
 msgid "  Additional import errors were not shown."
 msgstr "  ADDITIONAL IMPORT ERRORS WERE NOT SHOWN."
 
-#: frmVCSMain.cmdBuild
+#: Form_frmVCSMain
 msgid "  Build From Source"
 msgstr "  BUILD FROM SOURCE"
 
@@ -942,7 +942,7 @@ msgstr "CHECK THAT THE HELPER SCRIPT IS PRESENT IN THE ADD-IN FOLDER."
 msgid "Check this box if you would like to help improve the translations."
 msgstr "CHECK THIS BOX IF YOU WOULD LIKE TO HELP IMPROVE THE TRANSLATIONS."
 
-#: frmVCSMain.lblHeading
+#: Form_frmVCSMain
 msgid "Choose Action"
 msgstr "CHOOSE ACTION"
 
@@ -3408,7 +3408,7 @@ msgstr "SHARED IMAGES"
 msgid "Show Detailed Output"
 msgstr "SHOW DETAILED OUTPUT"
 
-#: frmVCSOptionsTableData.lblTableShowHidden(chkTableShowHidden)
+#: Form_frmVCSOptionsTableData
 msgid "Show Hidden"
 msgstr "SHOW HIDDEN"
 
@@ -3416,11 +3416,11 @@ msgstr "SHOW HIDDEN"
 msgid "Show Legacy Prompts"
 msgstr "SHOW LEGACY PROMPTS"
 
-#: frmVCSOptionsTableData.lblTableShowOther(chkTableShowOther)
+#: Form_frmVCSOptionsTableData
 msgid "Show Other"
 msgstr "SHOW OTHER"
 
-#: frmVCSOptionsTableData.lblTableShowSystem(chkTableShowSystem)
+#: Form_frmVCSOptionsTableData
 msgid "Show System"
 msgstr "SHOW SYSTEM"
 
@@ -3938,7 +3938,7 @@ msgstr "THEMES"
 msgid "These database objects have changed since the last export"
 msgstr "THESE DATABASE OBJECTS HAVE CHANGED SINCE THE LAST EXPORT"
 
-#: frmVCSConflict.lblHeading(sfrmConflictList)
+#: Form_frmVCSConflict
 msgid "These source files have changed since the last export"
 msgstr "THESE SOURCE FILES HAVE CHANGED SINCE THE LAST EXPORT"
 
@@ -4551,9 +4551,9 @@ msgstr "VERSION CONTROL ADD-IN"
 msgid "Version Control System"
 msgstr "VERSION CONTROL SYSTEM"
 
-#: frmVCSConflict.lblVersion
-msgid "Version Control System ${version}"
-msgstr "VERSION CONTROL SYSTEM ${VERSION}"
+#: Form_frmVCSConflict
+msgid "Version Control System ${0}"
+msgstr "VERSION CONTROL SYSTEM ${0}"
 
 #: modInstall
 msgid "Version Control System add-in has been updated to {0}."
@@ -4661,7 +4661,7 @@ msgstr ""
 msgid "Web Test Runner Unavailable"
 msgstr "WEB TEST RUNNER UNAVAILABLE"
 
-#: frmVCSMain.lblSubheading
+#: Form_frmVCSMain
 msgid "What would you like to do?"
 msgstr "WHAT WOULD YOU LIKE TO DO?"
 

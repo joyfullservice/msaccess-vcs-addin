@@ -56,7 +56,7 @@ Private Sub Form_Load()
     Translation.ApplyTo Me
 
     ' Display version (better performance than bound control)
-    lblVersion.Caption = Replace(lblVersion.Caption, "${version}", GetVCSVersion())
+    lblVersion.Caption = T("Version Control System ${0}", var0:=GetVCSVersion())
 
     Dim frmList As Form_frmVCSConflictList
     Set frmList = Me.sfrmConflictList.Form
