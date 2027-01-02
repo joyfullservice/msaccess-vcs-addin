@@ -1254,11 +1254,11 @@ HandleDriveLoss:
     Log.Error eelError, "Your drive isn't ready! Reconnect " & DriveLetter & " to continue." _
                         , FunctionName
 
-    Select Case MsgBox2("Click [Retry] AFTER reconnecting drive " & DriveLetter & " to continue." _
-                        , "This usually just means you need to simply open the drive in File Explorer. " _
-                        , "Click Cancel to stop operation." _
+    Select Case MsgBox2(T("Click [Retry] AFTER reconnecting drive {0} to continue.", var0:=DriveLetter) _
+                        , T("This usually just means you need to simply open the drive in File Explorer.") _
+                        , T("Click Cancel to stop operation.") _
                         , vbRetryCancel + vbDefaultButton1 + vbExclamation _
-                        , "Drive not ready.", vbCancel)
+                        , T("Drive not ready."), vbCancel)
 
         Case vbRetry
             GoTo Retry

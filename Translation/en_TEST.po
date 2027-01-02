@@ -64,7 +64,7 @@ msgstr "  {0}: {1}"
 msgid "  Additional import errors were not shown."
 msgstr "  ADDITIONAL IMPORT ERRORS WERE NOT SHOWN."
 
-#: frmVCSMain.cmdBuild
+#: Form_frmVCSMain
 msgid "  Build From Source"
 msgstr "  BUILD FROM SOURCE"
 
@@ -90,6 +90,11 @@ msgstr "  SOURCE FILE MISSING: {0}"
 #: clsDbTableData
 msgid " ({0})"
 msgstr " ({0})"
+
+# Actually not used for User Interface, but the localized names of columns of the generated ImportErrors table; translations must use "[translated] as [original]" for each column
+#: clsDbTableData
+msgid " [XML Text], [Error Message], [Result]"
+msgstr " [XML TEXT], [ERROR MESSAGE], [RESULT]"
 
 #: frmVCSOptionsDatabases.cmdAddDatabase
 msgid " Add"
@@ -216,6 +221,10 @@ msgstr ""
 msgid "[Ok] = Build with Source Configured Name"
 msgstr "[OK] = BUILD WITH SOURCE CONFIGURED NAME"
 
+#: clsVersionControl
+msgid "{0} ({1} lines)"
+msgstr "{0} ({1} LINES)"
+
 #: modBuild
 msgid "{0} aborted. Name mismatch."
 msgstr "{0} ABORTED. NAME MISMATCH."
@@ -328,9 +337,21 @@ msgstr "{0} WARNING(S)"
 msgid "{0} warning(s), {1} error(s)"
 msgstr "{0} WARNING(S), {1} ERROR(S)"
 
+#: clsLog
+msgid "{0}: {1}"
+msgstr "{0}: {1}"
+
+#: clsLog
+msgid "{0}: {1} - {2}"
+msgstr "{0}: {1} - {2}"
+
 #: clsDbTableData
 msgid "{0}: {1} row(s) reloaded (no key to compare on)"
 msgstr "{0}: {1} ROW(S) RELOADED (NO KEY TO COMPARE ON)"
+
+#: clsLog
+msgid "{0}: {1}; Error {2} - {3}"
+msgstr "{0}: {1}; ERROR {2} - {3}"
 
 #: clsDbTableData
 msgid ""
@@ -358,14 +379,6 @@ msgstr ""
 "<STRONG><EM>EXPORT</EM></STRONG> SOURCE TO GENERATE SOURCE FILES FROM THE "
 "CURRENT DATABASE.<BR><BR><STRONG><EM>IMPORT</EM></STRONG> SOURCE FILES TO "
 "REBUILD THIS DATABASE FROM SOURCE."
-
-#: frmVCSOptions.lblVersion
-msgid "4.0.37"
-msgstr "4.0.37"
-
-#: frmVCSOptions.lblVersion
-msgid "5.2.0"
-msgstr "5.2.0"
 
 #: modBuild
 msgid "A backup of the previous build was saved as '{0}'."
@@ -929,13 +942,21 @@ msgstr "CHECK THAT THE HELPER SCRIPT IS PRESENT IN THE ADD-IN FOLDER."
 msgid "Check this box if you would like to help improve the translations."
 msgstr "CHECK THIS BOX IF YOU WOULD LIKE TO HELP IMPROVE THE TRANSLATIONS."
 
-#: frmVCSMain.lblHeading
+#: Form_frmVCSMain
 msgid "Choose Action"
 msgstr "CHOOSE ACTION"
+
+#: modFileAccess
+msgid "Click [Retry] AFTER reconnecting drive {0} to continue."
+msgstr "CLICK [RETRY] AFTER RECONNECTING DRIVE {0} TO CONTINUE."
 
 #: Form_frmVCSMain
 msgid "Click [Yes] to cancel the process, or [No] to resume."
 msgstr "CLICK [YES] TO CANCEL THE PROCESS, OR [NO] TO RESUME."
+
+#: modFileAccess
+msgid "Click Cancel to stop operation."
+msgstr "CLICK CANCEL TO STOP OPERATION."
 
 msgid ""
 "Click 'No' to select another project, or 'Cancel' to go back to the "
@@ -1027,6 +1048,11 @@ msgstr "COLLATE"
 msgid "Color or B/W"
 msgstr "COLOR OR B/W"
 
+# Substring of "Form layout geometry left unchanged…" from clsFormGeometryCanonicalizer for tests
+#: clsTestSourceParser
+msgid "columns {2} to {3}"
+msgstr "COLUMNS {2} TO {3}"
+
 #: frmVCSOptionsMCP.cmdIcon
 msgid "Command0"
 msgstr "COMMAND0"
@@ -1106,12 +1132,12 @@ msgstr "CONTENT"
 msgid "Contribute"
 msgstr "CONTRIBUTE"
 
-#: frmVCSOptionsTranslation.Label3
-msgid "Contribute to translations"
-msgstr "CONTRIBUTE TO TRANSLATIONS"
-
 #: frmVCSOptionsAdvanced.Label256(chkContributeTranslations)
 msgid "Contribute to Translations"
+msgstr "CONTRIBUTE TO TRANSLATIONS"
+
+#: frmVCSOptionsTranslation.Label3
+msgid "Contribute to translations"
 msgstr "CONTRIBUTE TO TRANSLATIONS"
 
 #: frmVCSMain.cmdCopyPath
@@ -1121,6 +1147,10 @@ msgstr "COPY PATH..."
 #: modConnect
 msgid "Could not connect for {0}."
 msgstr "COULD NOT CONNECT FOR {0}."
+
+#: clsVersionControl
+msgid "Could not enumerate Access processes. {0}"
+msgstr "COULD NOT ENUMERATE ACCESS PROCESSES. {0}"
 
 #: Form_frmVCSSplitFiles
 msgid ""
@@ -1186,6 +1216,10 @@ msgstr "CREATE COMPILED VERSION"
 
 msgid "Created blank database for import. (v{0})"
 msgstr "CREATED BLANK DATABASE FOR IMPORT. (V{0})"
+
+#: clsLog
+msgid "Critical"
+msgstr "CRITICAL"
 
 #: modBuild
 msgid "Current Database filename does not match source filename."
@@ -1255,6 +1289,11 @@ msgstr "DEFAULT OPTION CHANGED"
 msgid "Default Options Restored"
 msgstr "DEFAULT OPTIONS RESTORED"
 
+# Substring of "Printer settings not fully restored…" from modBuild for tests
+#: clsTestPrinterSettings
+msgid "default printer substituted"
+msgstr "DEFAULT PRINTER SUBSTITUTED"
+
 #: frmVCSOptionsAdvanced.Label32(txtDefaultTestFilter)
 msgid "Default Test Filter"
 msgstr "DEFAULT TEST FILTER"
@@ -1317,6 +1356,11 @@ msgstr "DISPLAY FLAGS"
 msgid "Display Freq."
 msgstr "DISPLAY FREQ."
 
+# Substring of "These tracks do not record…" from clsFormGeometryCanonicalizer for tests
+#: clsTestSourceParser
+msgid "display scaling"
+msgstr "DISPLAY SCALING"
+
 #: frmVCSOptionsExport.Label156(chkDitherType)
 msgid "Dither Type"
 msgstr "DITHER TYPE"
@@ -1342,6 +1386,10 @@ msgstr "DONE. ({0} SECONDS)"
 #: Ribbon.btnGoToLinkDownload.Label
 msgid "Download Latest Version"
 msgstr "DOWNLOAD LATEST VERSION"
+
+#: modFileAccess
+msgid "Drive not ready."
+msgstr "DRIVE NOT READY."
 
 #: frmVCSOptionsExport.Label130(chkDuplex)
 msgid "Duplex"
@@ -1385,6 +1433,14 @@ msgstr "ENSURE THESE KEYS ARE DEFINED IN: {0}"
 #: frmVCSOptionsAdvanced.Label10
 msgid "Enter 0 to keep all log files"
 msgstr "ENTER 0 TO KEEP ALL LOG FILES"
+
+#: clsLog
+msgid "Error"
+msgstr "ERROR"
+
+#: clsLog
+msgid "Error {0}: {1} "
+msgstr "ERROR {0}: {1} "
 
 #: clsDbHiddenAttribute
 msgid "Error accessing Hidden Attribute for {0}."
@@ -1437,6 +1493,10 @@ msgstr "ERROR IMPORTING VBA CODE FOR {0}"
 #: clsDbTableData
 msgid "Error importing XML data from '{0}'"
 msgstr "ERROR IMPORTING XML DATA FROM '{0}'"
+
+#: modLoadSaveText
+msgid "Error importing!"
+msgstr "ERROR IMPORTING!"
 
 #: modBuild
 msgid "Error preparing database for merge"
@@ -1644,6 +1704,10 @@ msgstr "FAILED"
 msgid "Failed to import '{0}'."
 msgstr "FAILED TO IMPORT '{0}'."
 
+#: modTimer
+msgid "Failed to Set Callback Timer"
+msgstr "FAILED TO SET CALLBACK TIMER"
+
 #: modBuild
 msgid "Falling back to closing and reopening the database."
 msgstr "FALLING BACK TO CLOSING AND REOPENING THE DATABASE."
@@ -1790,6 +1854,10 @@ msgid "Hash Algorithm:"
 msgstr "HASH ALGORITHM:"
 
 #: clsVersionControl
+msgid "Helper script is disabled."
+msgstr "HELPER SCRIPT IS DISABLED."
+
+#: clsVersionControl
 msgid "Helper Script Required"
 msgstr "HELPER SCRIPT REQUIRED"
 
@@ -1913,6 +1981,11 @@ msgstr ""
 "ENSURE 'ATTRIBUTE VB_NAME = {0}' IS FOUND AT THE START OF THE FILE. "
 "FILENAMES (BEFORE PREFIX) MUST MATCH THE 'ATTRIBUTE VB_NAME' VALUE."
 
+# Actually not used for User Interface, but the localized name of the ImportErrors table created by Access
+#: clsDbTableData
+msgid "ImportErrors"
+msgstr "IMPORTERRORS"
+
 msgid "Importing {0}..."
 msgstr "IMPORTING {0}..."
 
@@ -1989,10 +2062,6 @@ msgstr ""
 #: clsWorker
 msgid "Job {0} ({1}) timed out after {2} seconds."
 msgstr "JOB {0} ({1}) TIMED OUT AFTER {2} SECONDS."
-
-#: frmVCSInstall.Label67
-msgid "joyfullservice/msaccess-vcs-addin"
-msgstr "JOYFULLSERVICE/MSACCESS-VCS-ADDIN"
 
 #: modSourceUpgrade
 msgid "Just a Suggestion..."
@@ -2251,6 +2320,10 @@ msgstr "MSACCESSVCS"
 msgid "Multiple Batches Required"
 msgstr "MULTIPLE BATCHES REQUIRED"
 
+#: modTimer
+msgid "Multiple callback timers are not currently supported."
+msgstr "MULTIPLE CALLBACK TIMERS ARE NOT CURRENTLY SUPPORTED."
+
 # Do not remove the semicolon
 #: lstDatabases.RefreshSchemaList
 msgid "Name;Description"
@@ -2301,6 +2374,10 @@ msgstr "NO DATABASE OPEN"
 #: clsVersionControl
 msgid "No Debug.Assert calls were found in test modules."
 msgstr "NO DEBUG.ASSERT CALLS WERE FOUND IN TEST MODULES."
+
+#: clsViewDiff
+msgid "No Diff Tool Specified"
+msgstr "NO DIFF TOOL SPECIFIED"
 
 #: clsVersionControl
 msgid "No durable test state file was found to export."
@@ -2640,6 +2717,10 @@ msgstr "PLEASE COMPLETE THE CURRENT OPERATION BEFORE BEGINNING A NEW ONE."
 msgid "Please correct the problem to continue."
 msgstr "PLEASE CORRECT THE PROBLEM TO CONTINUE."
 
+#: modTimer
+msgid "Please ensure that any previous timer was completed or killed first."
+msgstr "PLEASE ENSURE THAT ANY PREVIOUS TIMER WAS COMPLETED OR KILLED FIRST."
+
 #: clsTranslation
 msgid ""
 "Please ensure that the default 'en_US' language is loaded before loading "
@@ -2651,6 +2732,10 @@ msgstr ""
 #: Form_frmVCSDatabase
 msgid "Please fix validation issues to continue"
 msgstr "PLEASE FIX VALIDATION ISSUES TO CONTINUE"
+
+#: modExport
+msgid "Please launch the export using the add-in menu or ribbon"
+msgstr "PLEASE LAUNCH THE EXPORT USING THE ADD-IN MENU OR RIBBON"
 
 #: frmVCSOptionsBuild.Label7
 msgid "Please Note"
@@ -2740,6 +2825,10 @@ msgstr ""
 "PLEASE SPECIFY A COMPARE TOOL (I.E. WINMERGE, VSCODE) IN THE ADD-IN "
 "OPTIONS."
 
+#: clsViewDiff
+msgid "Please specify a diff tool to use for file comparison."
+msgstr "PLEASE SPECIFY A DIFF TOOL TO USE FOR FILE COMPARISON."
+
 #: Form_frmVCSInstall
 msgid ""
 "Please uninstall (and delete) the add-in, then reinstall to the new "
@@ -2811,11 +2900,11 @@ msgstr ""
 msgid "proj properties"
 msgstr "PROJ PROPERTIES"
 
-msgid "project"
-msgstr "PROJECT"
-
 #: frmVCSOptionsGeneral.Label1
 msgid "Project"
+msgstr "PROJECT"
+
+msgid "project"
 msgstr "PROJECT"
 
 #: frmVCSOptionsDefaults.Label1
@@ -2975,10 +3064,6 @@ msgstr "REQUIRED SOURCE FILES WERE NOT FOUND IN THIS FOLDER."
 #: modBuild
 msgid "Required source files were not found or could not be parsed:"
 msgstr "REQUIRED SOURCE FILES WERE NOT FOUND OR COULD NOT BE PARSED:"
-
-#: modBuild
-msgid "Required source files were not found or could not be parsed: "
-msgstr "REQUIRED SOURCE FILES WERE NOT FOUND OR COULD NOT BE PARSED: "
 
 #: Form_frmVCSOptionsTranslation
 msgid "Required translation files were not found in this folder."
@@ -3323,7 +3408,7 @@ msgstr "SHARED IMAGES"
 msgid "Show Detailed Output"
 msgstr "SHOW DETAILED OUTPUT"
 
-#: frmVCSOptionsTableData.lblTableShowHidden(chkTableShowHidden)
+#: Form_frmVCSOptionsTableData
 msgid "Show Hidden"
 msgstr "SHOW HIDDEN"
 
@@ -3331,14 +3416,11 @@ msgstr "SHOW HIDDEN"
 msgid "Show Legacy Prompts"
 msgstr "SHOW LEGACY PROMPTS"
 
-#: frmVCSOptionsTableData.lblTableShowOther(chkTableShowOther)
+#: Form_frmVCSOptionsTableData
 msgid "Show Other"
 msgstr "SHOW OTHER"
 
-msgid "Show Other  "
-msgstr "SHOW OTHER  "
-
-#: frmVCSOptionsTableData.lblTableShowSystem(chkTableShowSystem)
+#: Form_frmVCSOptionsTableData
 msgid "Show System"
 msgstr "SHOW SYSTEM"
 
@@ -3534,11 +3616,11 @@ msgstr "SUPPORT ISSUES"
 msgid "System"
 msgstr "SYSTEM"
 
-msgid "table data"
-msgstr "TABLE DATA"
-
 #: frmVCSTableData.Caption
 msgid "Table Data"
+msgstr "TABLE DATA"
+
+msgid "table data"
 msgstr "TABLE DATA"
 
 msgid "table data macros"
@@ -3622,6 +3704,10 @@ msgstr "THE ADD-IN FILE MUST BE NAMED \"{0}.ACCDA\" TO INSTALL CORRECTLY."
 #: clsVersionControl
 msgid "The add-in folder is not a Microsoft Access trusted location:"
 msgstr "THE ADD-IN FOLDER IS NOT A MICROSOFT ACCESS TRUSTED LOCATION:"
+
+#: clsVersionControl
+msgid "The add-in folder is not a trusted location: "
+msgstr "THE ADD-IN FOLDER IS NOT A TRUSTED LOCATION: "
 
 #: clsVersionControl
 msgid ""
@@ -3786,8 +3872,18 @@ msgid "The source folder does not contain the expected VCS source files."
 msgstr "THE SOURCE FOLDER DOES NOT CONTAIN THE EXPECTED VCS SOURCE FILES."
 
 #: clsVersionControl
+msgid ""
+"The source folder does not contain the expected VCS source files: {0}"
+msgstr ""
+"THE SOURCE FOLDER DOES NOT CONTAIN THE EXPECTED VCS SOURCE FILES: {0}"
+
+#: clsVersionControl
 msgid "The source folder was not found:"
 msgstr "THE SOURCE FOLDER WAS NOT FOUND:"
+
+#: clsVersionControl
+msgid "The source folder was not found: {0}"
+msgstr "THE SOURCE FOLDER WAS NOT FOUND: {0}"
 
 #: Form_frmVCSOptionsDefaults
 msgid "The system default options have been restored to this project."
@@ -3842,7 +3938,7 @@ msgstr "THEMES"
 msgid "These database objects have changed since the last export"
 msgstr "THESE DATABASE OBJECTS HAVE CHANGED SINCE THE LAST EXPORT"
 
-#: frmVCSConflict.lblHeading(sfrmConflictList)
+#: Form_frmVCSConflict
 msgid "These source files have changed since the last export"
 msgstr "THESE SOURCE FILES HAVE CHANGED SINCE THE LAST EXPORT"
 
@@ -3959,6 +4055,18 @@ msgid ""
 msgstr ""
 "THIS PROJECT USES VCS VERSION {0}, BUT VERSION {1} IS CURRENTLY INSTALLED.\n"
 "WOULD YOU LIKE TO CONTINUE ANYWAY?"
+
+#: clsViewDiff
+msgid "This setting may be changed in the add-in options."
+msgstr "THIS SETTING MAY BE CHANGED IN THE ADD-IN OPTIONS."
+
+#: modFileAccess
+msgid ""
+"This usually just means you need to simply open the drive in File "
+"Explorer."
+msgstr ""
+"THIS USUALLY JUST MEANS YOU NEED TO SIMPLY OPEN THE DRIVE IN FILE "
+"EXPLORER."
 
 #: clsWorker
 msgid "Timed out waiting for job queue"
@@ -4089,6 +4197,10 @@ msgstr "UNABLE TO DETERMINE DATABASE FILE NAME."
 #: Form_frmVCSConflictList
 msgid "Unable to Diff Object"
 msgstr "UNABLE TO DIFF OBJECT"
+
+#: modExport
+msgid "Unable to Export Running Database"
+msgstr "UNABLE TO EXPORT RUNNING DATABASE"
 
 #: clsDbTableData
 msgid ""
@@ -4224,10 +4336,6 @@ msgstr "UNABLE TO UPDATE FILE"
 #: Form_frmVCSInstall
 msgid "Unable to write to folder: {0}"
 msgstr "UNABLE TO WRITE TO FOLDER: {0}"
-
-#: modExport
-msgid "Unabled to Export Running Database"
-msgstr "UNABLED TO EXPORT RUNNING DATABASE"
 
 #: frmVCSOptionsDefaults.Label108(cmdUninstall)
 msgid "Uninstall this add-in"
@@ -4431,14 +4539,6 @@ msgstr "VERSION {0}"
 msgid "Version {0} currently installed."
 msgstr "VERSION {0} CURRENTLY INSTALLED."
 
-#: frmVCSInstall.lblInstalled
-msgid "Version 4.0.11 currently installed."
-msgstr "VERSION 4.0.11 CURRENTLY INSTALLED."
-
-#: frmVCSInstall.lblVersion
-msgid "Version 4.0.12"
-msgstr "VERSION 4.0.12"
-
 #: Ribbon.tabVersionControl.Label
 msgid "Version Control"
 msgstr "VERSION CONTROL"
@@ -4447,17 +4547,13 @@ msgstr "VERSION CONTROL"
 msgid "Version Control Add-in"
 msgstr "VERSION CONTROL ADD-IN"
 
-#: frmVCSOptions.Label9
-msgid "Version Control System "
-msgstr "VERSION CONTROL SYSTEM "
-
 #: frmVCSInstall.Label4
 msgid "Version Control System"
 msgstr "VERSION CONTROL SYSTEM"
 
-#: frmVCSConflict.lblVersion
-msgid "Version Control System ${version}"
-msgstr "VERSION CONTROL SYSTEM ${VERSION}"
+#: Form_frmVCSConflict
+msgid "Version Control System ${0}"
+msgstr "VERSION CONTROL SYSTEM ${0}"
 
 #: modInstall
 msgid "Version Control System add-in has been updated to {0}."
@@ -4502,6 +4598,10 @@ msgstr "VIEW THE GITHUB DOWNLOAD PAGE FOR THIS ADD-IN PROJECT."
 #: modInstall
 msgid "visible"
 msgstr "VISIBLE"
+
+#: clsLog
+msgid "Warning"
+msgstr "WARNING"
 
 #: modInstall
 msgid ""
@@ -4561,7 +4661,7 @@ msgstr ""
 msgid "Web Test Runner Unavailable"
 msgstr "WEB TEST RUNNER UNAVAILABLE"
 
-#: frmVCSMain.lblSubheading
+#: Form_frmVCSMain
 msgid "What would you like to do?"
 msgstr "WHAT WOULD YOU LIKE TO DO?"
 
@@ -4632,10 +4732,6 @@ msgid ""
 "You must have a database file open to save VCS options to a source folder."
 msgstr ""
 "YOU MUST HAVE A DATABASE FILE OPEN TO SAVE VCS OPTIONS TO A SOURCE FOLDER."
-
-#: Form_frmVCSOptionsTranslation
-msgid "You selected: "
-msgstr "YOU SELECTED: "
 
 #: Form_frmVCSMain
 msgid "You selected: {0}"

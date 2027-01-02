@@ -453,7 +453,10 @@ CleanExit:
         RecordSilentInstallResult "install-failed", strSilentFail
     End If
     If Err.Number <> 0 Then
-        MsgBox2 T("Unable to Install"), Err.Description, , vbExclamation
+        ' Save the error first. T() clears it when it has to load or save strings.
+        Dim strErr As String
+        strErr = Err.Description
+        MsgBox2 T("Unable to Install"), strErr, , vbExclamation
         Err.Clear
     End If
 
@@ -567,7 +570,10 @@ Public Sub UninstallVCSAddin()
 CleanExit:
     LeaveInstallErrorTrapping
     If Err.Number <> 0 Then
-        MsgBox2 T("Unable to Uninstall"), Err.Description, , vbExclamation
+        ' Save the error first. T() clears it when it has to load or save strings.
+        Dim strErr As String
+        strErr = Err.Description
+        MsgBox2 T("Unable to Uninstall"), strErr, , vbExclamation
         Err.Clear
     End If
 

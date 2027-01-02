@@ -364,7 +364,7 @@ Private Sub RefreshTableDisplay()
 
     Me.lblTableShowHidden.Caption = GetCaptionWithCount(T("Show Hidden"), "d.IsHidden = True AND d.IsSystem = " & chkTableShowSystem)
     Me.lblTableShowSystem.Caption = GetCaptionWithCount(T("Show System"), "d.IsSystem = True AND d.IsHidden = " & chkTableShowHidden)
-    Me.lblTableShowOther.Caption = GetCaptionWithCount(T("Show Other  "), "d.IsOther  = True")
+    Me.lblTableShowOther.Caption = GetCaptionWithCount(T("Show Other"), "d.IsOther  = True")
 
 End Sub
 

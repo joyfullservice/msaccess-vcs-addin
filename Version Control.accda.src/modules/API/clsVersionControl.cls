@@ -792,7 +792,7 @@ Public Function RebuildAddIn(Optional ByVal strSourceFolder As String, _
         End If
         dResult.Add "success", False
         dResult.Add "status", "refused"
-        dResult.Add "error", "Helper script is disabled."
+        dResult.Add "error", T("Helper script is disabled.")
         GoTo Finish
     End If
 
@@ -836,7 +836,7 @@ Public Function RebuildAddIn(Optional ByVal strSourceFolder As String, _
         End If
         dResult.Add "success", False
         dResult.Add "status", "refused"
-        dResult.Add "error", "The source folder was not found: " & strPath
+        dResult.Add "error", T("The source folder was not found: {0}", var0:=strPath)
         GoTo Finish
     End If
 
@@ -860,7 +860,7 @@ Public Function RebuildAddIn(Optional ByVal strSourceFolder As String, _
         End If
         dResult.Add "success", False
         dResult.Add "status", "refused"
-        dResult.Add "error", "The source folder does not contain the expected VCS source files: " & strPath
+        dResult.Add "error", T("The source folder does not contain the expected VCS source files: {0}", var0:=strPath)
         GoTo Finish
     End If
 
@@ -877,7 +877,7 @@ Public Function RebuildAddIn(Optional ByVal strSourceFolder As String, _
         If lngOthers < 0 Then
             dResult.Add "success", False
             dResult.Add "status", "refused"
-            dResult.Add "error", "Could not enumerate Access processes. " & strDetail
+            dResult.Add "error", T("Could not enumerate Access processes. {0}", var0:=strDetail)
         Else
             Set colOthers = New Collection
             For Each varLine In Split(strDetail, vbCrLf)
@@ -910,7 +910,7 @@ Public Function RebuildAddIn(Optional ByVal strSourceFolder As String, _
         End If
         dResult.Add "success", False
         dResult.Add "status", "refused"
-        dResult.Add "error", "The add-in folder is not a trusted location: " & strRepoFolder
+        dResult.Add "error", T("The add-in folder is not a trusted location: ", var0:=strRepoFolder)
         GoTo Finish
     End If
 
@@ -3861,7 +3861,7 @@ NextModule:
         var0:=lngTotalCount, var1:=dReplacements.Count) & vbCrLf & vbCrLf
     For Each varModName In dReplacements.Keys
         Set colModLines = dReplacements(CStr(varModName))
-        strPreview = strPreview & CStr(varModName) & " (" & colModLines.Count & " lines)" & vbCrLf
+        strPreview = strPreview & T("{0} ({1} lines)", var0:=CStr(varModName), var1:=CStr(colModLines.Count)) & vbCrLf
     Next varModName
     strPreview = strPreview & vbCrLf & _
         T("Note: Debug.Assert breaks into the debugger on failure. " & _

@@ -257,7 +257,8 @@ Begin Form
                     Height =360
                     FontSize =10
                     Name ="lblVersion"
-                    Caption ="Version Control System ${version}"
+                    Caption ="Version Control System ${0}"
+                    Tag ="<<Don't translate.>>"
                     ForeThemeColorIndex =1
                     ForeTint =100.0
                 End
@@ -729,6 +730,7 @@ Begin Form
                             ForeColor =5324600
                             Name ="lblHeading"
                             Caption ="These source files have changed since the last export"
+                            Tag ="<<Don't translate.>>"
                             ForeThemeColorIndex =-1
                             ForeTint =100.0
                         End

@@ -353,7 +353,7 @@ ErrHandler:
             , T("[Abort] = Abort build process entirely." & vbNewLine & _
                 "[Retry] = Retry importing the item." & vbNewLine & _
                 "[Ignore] = Skip this item.") _
-            , vbAbortRetryIgnore, "Error importing!", vbAbort)
+            , vbAbortRetryIgnore, T("Error importing!"), vbAbort)
 
     Case vbAbort
         Log.Error eelCritical, "Aborted build.", FunctionName

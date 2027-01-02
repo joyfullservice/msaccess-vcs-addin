@@ -162,7 +162,7 @@ Public Sub Build(strSourceFolder As String, blnFullBuild As Boolean _
     strPath = GetOriginalDbFullPathFromSource(strSourceFolder)
     If strPath = vbNullString Then
         MsgBox2 T("Unable to determine database file name.") _
-            , T("Required source files were not found or could not be parsed: "), strSourceFolder, vbExclamation
+            , T("Required source files were not found or could not be parsed:"), strSourceFolder, vbExclamation
         GoTo CleanUp
 
     ElseIf ShouldCheckBuildNameConflict(strCurrentDbFilename, strPath, _
@@ -1644,7 +1644,7 @@ Private Sub MergeDependentObjects(cComponentClass As IDbComponent, strName As St
                     cItem.Format = intFormat
                     strFile = cItem.Parent.SourceFile
                     If FSO.FileExists(strFile) Then
-                        Log.Add T("Merging table data for {0}", , , , strName), Options.ShowDebug
+                        Log.Add T("Merging table data for {0}", var0:=strName), Options.ShowDebug
                         ' Merge, not Import. Import appends (XML) or deletes every row and
                         ' reloads (tab-delimited), which was safe only while the definition
                         ' merge above always deleted and recreated the table first. It no

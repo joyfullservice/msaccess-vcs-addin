@@ -167,10 +167,10 @@ Public Sub TestFormGeometry_WarnsWithActionableDetail()
     Set dEntry = colLogged(1)
     strMsg = CStr(dEntry("message"))
     TestAssert CStr(dEntry("level")) = "warning", "logged at warning level"
-    TestAssert InStr(strMsg, "layout table 1, group 1") > 0, _
+    TestAssert InStr(strMsg, T("layout table {0}, group {1}", var0:=1, var1:=1)) > 0, _
         "group named in prose rather than as ""1/1"""
-    TestAssert InStr(strMsg, "columns 0 to 2") > 0, "failing track range reported"
-    TestAssert InStr(strMsg, "display scaling") > 0, "reason given in plain language"
+    TestAssert InStr(strMsg, T("columns {2} to {3}", var2:=0, var3:=2)) > 0, "failing track range reported"
+    TestAssert InStr(strMsg, T("display scaling")) > 0, "reason given in plain language"
     TestAssert InStr(strMsg, "wiki/Form-Layout-Geometry") > 0, "links to the wiki page"
 End Sub
 

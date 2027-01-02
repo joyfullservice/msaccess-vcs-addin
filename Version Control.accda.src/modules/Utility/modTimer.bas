@@ -131,9 +131,9 @@ Public Sub SetTimer(strOperation As String, _
 
     ' Make sure we are not trying to stack timer operations
     If m_lngTimerID <> 0 Then
-        MsgBox2 "Failed to Set Callback Timer", _
-            "Multiple callback timers are not currently supported.", _
-            "Please ensure that any previous timer was completed or killed first.", vbExclamation
+        MsgBox2 T("Failed to Set Callback Timer"), _
+            T("Multiple callback timers are not currently supported."), _
+            T("Please ensure that any previous timer was completed or killed first."), vbExclamation
         Exit Sub
     End If
 

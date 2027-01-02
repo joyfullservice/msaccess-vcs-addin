@@ -691,6 +691,7 @@ Begin Form
                     ForeColor =5324600
                     Name ="lblHeading"
                     Caption ="Choose Action"
+                    Tag ="<<Don't translate.>>"
                     ForeThemeColorIndex =-1
                     ForeTint =100.0
                 End
@@ -704,6 +705,7 @@ Begin Form
                     Name ="cmdBuild"
                     Caption ="  Build From Source"
                     OnClick ="[Event Procedure]"
+                    Tag ="<<Don't translate.>>"
                     Picture ="Build.png"
                     LeftPadding =135
                     TopPadding =135
@@ -1226,6 +1228,7 @@ Begin Form
                     ForeColor =5324600
                     Name ="lblSubheading"
                     Caption ="What would you like to do?"
+                    Tag ="<<Don't translate.>>"
                     ForeThemeColorIndex =-1
                     ForeTint =100.0
                 End
@@ -1377,6 +1380,7 @@ Begin Form
                     FontSize =10
                     Name ="Label32"
                     Caption ="joyfullservice/msaccess-vcs-addin"
+                    Tag ="<<Don't translate.>>"
                     VerticalAnchor =1
                     BorderThemeColorIndex =1
                     BorderTint =100.0

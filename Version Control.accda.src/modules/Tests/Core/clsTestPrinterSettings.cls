@@ -116,7 +116,7 @@ Public Sub TestPrinterRestoreSummaryListsUniqueObjects()
     dAffected.Add "rptSecond", True
 
     strSummary = modBuild.FormatPrinterRestoreWarningSummary(dAffected)
-    TestAssert InStr(strSummary, "default printer substituted") > 0, "fallback explained"
+    TestAssert InStr(strSummary, T("default printer substituted")) > 0, "fallback explained"
     TestAssert InStr(strSummary, "rptFirst, rptSecond") > 0, "unique object names listed"
 
 End Sub

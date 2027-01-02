@@ -230,3 +230,23 @@ Public Function LikeAny(strTest As String, ParamArray varLikeThis()) As Boolean
         End If
     Next lngCnt
 End Function
+
+
+'---------------------------------------------------------------------------------------
+' Procedure : GetSumOfCharacters
+' Author    : Hans Schupp
+' Date      : 12/31/2026
+' Purpose   : Returns the sum on ASCII value of characters.
+'           : Is used in Weight function to ensure unique ordering of translation
+'           : strings for those cases, that made the ordering non unique before.
+'---------------------------------------------------------------------------------------
+'
+Public Function GetSumOfCharacters(varString As Variant) As Long
+    Dim intPosition As Integer
+    Dim arrBytes() As Byte
+    If IsNull(varString) Then Exit Function
+    arrBytes = varString ' no use of StrConv necessary
+    For intPosition = LBound(arrBytes) To UBound(arrBytes) Step 2
+        GetSumOfCharacters = GetSumOfCharacters + arrBytes(intPosition) + arrBytes(intPosition + 1) * 256
+    Next intPosition
+End Function

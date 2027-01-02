@@ -294,7 +294,7 @@ Begin Form
                     Height =240
                     FontSize =10
                     Name ="Label9"
-                    Caption ="Version Control System "
+                    Caption ="Version Control System"
                     HorizontalAnchor =1
                     ForeThemeColorIndex =1
                     ForeTint =100.0
@@ -476,6 +476,7 @@ Begin Form
                     FontSize =10
                     Name ="Label32"
                     Caption ="joyfullservice/msaccess-vcs-addin"
+                    Tag ="<<Don't translate.>>"
                     VerticalAnchor =1
                     ForeThemeColorIndex =1
                     ForeTint =100.0
@@ -490,6 +491,7 @@ Begin Form
                     Height =240
                     FontSize =10
                     Name ="lblVersion"
+                    Tag ="<<Don't translate.>>"
                     HorizontalAnchor =1
                     ForeThemeColorIndex =1
                     ForeTint =100.0

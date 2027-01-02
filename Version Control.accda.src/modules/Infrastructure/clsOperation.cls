@@ -595,7 +595,7 @@ Private Function CanBeginRoot() As Boolean
         Case eosReady
             CanBeginRoot = True
         Case Else
-            ReportRefusal T("Unknown Operation State"), T("Current state: {0}", , , , m_Root.State)
+            ReportRefusal T("Unknown Operation State"), T("Current state: {0}", var0:=m_Root.State)
     End Select
 
 End Function

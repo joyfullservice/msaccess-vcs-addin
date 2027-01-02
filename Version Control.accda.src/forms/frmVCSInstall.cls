@@ -83,7 +83,9 @@ CleanExit:
     If strMsg <> vbNullString Then
         MsgBox2 T("Unable to Install"), strMsg, , vbExclamation
     ElseIf Err.Number <> 0 Then
-        MsgBox2 T("Unable to Install"), Err.Description, , vbExclamation
+        Dim strErr As String
+        strErr = Err.Description
+        MsgBox2 T("Unable to Install"), strErr, , vbExclamation
         Err.Clear
     End If
 

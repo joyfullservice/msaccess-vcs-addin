@@ -73,7 +73,7 @@ msgstr "  {0}: {1}"
 msgid "  Additional import errors were not shown."
 msgstr "  Weitere Importfehler wurden nicht angezeigt."
 
-#: frmVCSMain.cmdBuild
+#: Form_frmVCSMain
 msgid "  Build From Source"
 msgstr "  Aus Quellcode erstellen"
 
@@ -99,6 +99,13 @@ msgstr "  Quelldatei fehlt: {0}"
 #: clsDbTableData
 msgid " ({0})"
 msgstr " ({0})"
+
+# Actually not used for User Interface, but the localized names of columns of the generated ImportErrors table; translations must use "[translated] as [original]" for each column
+#: clsDbTableData
+msgid " [XML Text], [Error Message], [Result]"
+msgstr ""
+" [XML-Text] AS [XML Text], [Fehlermeldung] AS [Error Message], [Ergebnis] "
+"AS [Result]"
 
 #: frmVCSOptionsDatabases.cmdAddDatabase
 msgid " Add"
@@ -226,6 +233,10 @@ msgstr ""
 msgid "[Ok] = Build with Source Configured Name"
 msgstr "[OK] = Mit dem in der Quelle konfigurierten Namen erstellen"
 
+#: clsVersionControl
+msgid "{0} ({1} lines)"
+msgstr "{0} ({1} Zeilen)"
+
 #: modBuild
 msgid "{0} aborted. Name mismatch."
 msgstr "{0} abgebrochen. Namen stimmen nicht überein."
@@ -341,9 +352,21 @@ msgstr "{0} Warnung(en)"
 msgid "{0} warning(s), {1} error(s)"
 msgstr "{0} Warnung(en), {1} Fehler"
 
+#: clsLog
+msgid "{0}: {1}"
+msgstr "{0}: {1}"
+
+#: clsLog
+msgid "{0}: {1} - {2}"
+msgstr "{0}: {1} - {2}"
+
 #: clsDbTableData
 msgid "{0}: {1} row(s) reloaded (no key to compare on)"
 msgstr "{0}: {1} Zeile(n) neu geladen (kein Schlüssel zum Vergleichen)"
+
+#: clsLog
+msgid "{0}: {1}; Error {2} - {3}"
+msgstr "{0}: {1}; Fehler {2} - {3}"
 
 #: clsDbTableData
 msgid ""
@@ -371,14 +394,6 @@ msgstr ""
 "<strong><em>Exportieren</em></strong> erzeugt Quelldateien aus der "
 "aktuellen Datenbank.<br><br><strong><em>Importieren</em></strong> "
 "erstellt diese Datenbank aus den Quelldateien neu."
-
-#: frmVCSOptions.lblVersion
-msgid "4.0.37"
-msgstr ""
-
-#: frmVCSOptions.lblVersion
-msgid "5.2.0"
-msgstr ""
 
 #: modBuild
 msgid "A backup of the previous build was saved as '{0}'."
@@ -963,15 +978,25 @@ msgstr ""
 "Aktivieren Sie dieses Kontrollkästchen, wenn Sie die Übersetzungen "
 "verbessern möchten."
 
-#: frmVCSMain.lblHeading
+#: Form_frmVCSMain
 msgid "Choose Action"
 msgstr "Aktion wählen"
+
+#: modFileAccess
+msgid "Click [Retry] AFTER reconnecting drive {0} to continue."
+msgstr ""
+"Wählen Sie [Wiederholen] zum Fortfahren, NACHDEM Sie das Laufwerk {0} neu "
+"verbunden haben."
 
 #: Form_frmVCSMain
 msgid "Click [Yes] to cancel the process, or [No] to resume."
 msgstr ""
 "Klicken Sie auf [Ja], um den Vorgang abzubrechen, oder auf [Nein], um "
 "fortzufahren."
+
+#: modFileAccess
+msgid "Click Cancel to stop operation."
+msgstr "Wählen Sie Abbrechen, um den Vorgang zu beenden."
 
 msgid ""
 "Click 'No' to select another project, or 'Cancel' to go back to the "
@@ -1071,6 +1096,11 @@ msgstr "Sortieren"
 msgid "Color or B/W"
 msgstr "Farbe oder S/W"
 
+# Substring of "Form layout geometry left unchanged…" from clsFormGeometryCanonicalizer for tests
+#: clsTestSourceParser
+msgid "columns {2} to {3}"
+msgstr "Spalten {2} bis {3}"
+
 #: frmVCSOptionsMCP.cmdIcon
 msgid "Command0"
 msgstr ""
@@ -1150,12 +1180,12 @@ msgstr "Inhalt"
 msgid "Contribute"
 msgstr "Mitwirken"
 
-#: frmVCSOptionsTranslation.Label3
-msgid "Contribute to translations"
-msgstr "An Übersetzungen mitwirken"
-
 #: frmVCSOptionsAdvanced.Label256(chkContributeTranslations)
 msgid "Contribute to Translations"
+msgstr "An Übersetzungen mitwirken"
+
+#: frmVCSOptionsTranslation.Label3
+msgid "Contribute to translations"
 msgstr "An Übersetzungen mitwirken"
 
 #: frmVCSMain.cmdCopyPath
@@ -1165,6 +1195,10 @@ msgstr "Pfad kopieren..."
 #: modConnect
 msgid "Could not connect for {0}."
 msgstr "Verbindung für {0} konnte nicht hergestellt werden."
+
+#: clsVersionControl
+msgid "Could not enumerate Access processes. {0}"
+msgstr "Die Access-Prozesse konnten nicht aufgelistet werden. {0}"
 
 #: Form_frmVCSSplitFiles
 msgid ""
@@ -1232,6 +1266,10 @@ msgstr "Kompilierte Version erstellen"
 
 msgid "Created blank database for import. (v{0})"
 msgstr "Leere Datenbank für den Import erstellt. (v{0})"
+
+#: clsLog
+msgid "Critical"
+msgstr "Kritisch"
 
 #: modBuild
 msgid "Current Database filename does not match source filename."
@@ -1304,6 +1342,11 @@ msgstr "Voreinstellung geändert"
 msgid "Default Options Restored"
 msgstr "Standardoptionen wiederhergestellt"
 
+# Substring of "Printer settings not fully restored…" from modBuild for tests
+#: clsTestPrinterSettings
+msgid "default printer substituted"
+msgstr "Standarddrucker ersetzt"
+
 #: frmVCSOptionsAdvanced.Label32(txtDefaultTestFilter)
 msgid "Default Test Filter"
 msgstr "Standard-Testfilter"
@@ -1371,6 +1414,11 @@ msgstr "Anzeige-Flags"
 msgid "Display Freq."
 msgstr "Bildwiederholfreq."
 
+# Substring of "These tracks do not record…" from clsFormGeometryCanonicalizer for tests
+#: clsTestSourceParser
+msgid "display scaling"
+msgstr "Anzeigeskalierung"
+
 #: frmVCSOptionsExport.Label156(chkDitherType)
 msgid "Dither Type"
 msgstr "Rastertyp"
@@ -1396,6 +1444,10 @@ msgstr "Fertig. ({0} Sekunden)"
 #: Ribbon.btnGoToLinkDownload.Label
 msgid "Download Latest Version"
 msgstr "Neueste Version herunterladen"
+
+#: modFileAccess
+msgid "Drive not ready."
+msgstr "Laufwerk nicht bereit."
 
 #: frmVCSOptionsExport.Label130(chkDuplex)
 msgid "Duplex"
@@ -1443,6 +1495,14 @@ msgstr "Stellen Sie sicher, dass diese Schlüssel definiert sind in: {0}"
 #: frmVCSOptionsAdvanced.Label10
 msgid "Enter 0 to keep all log files"
 msgstr "0 eingeben, um alle Protokolldateien zu behalten"
+
+#: clsLog
+msgid "Error"
+msgstr "Fehler"
+
+#: clsLog
+msgid "Error {0}: {1} "
+msgstr "Fehler {0}: {1} "
 
 #: clsDbHiddenAttribute
 msgid "Error accessing Hidden Attribute for {0}."
@@ -1495,6 +1555,10 @@ msgstr "Fehler beim Importieren des VBA-Codes für {0}"
 #: clsDbTableData
 msgid "Error importing XML data from '{0}'"
 msgstr "Fehler beim Importieren der XML-Daten aus '{0}'"
+
+#: modLoadSaveText
+msgid "Error importing!"
+msgstr "Fehler beim Import!"
 
 #: modBuild
 msgid "Error preparing database for merge"
@@ -1676,15 +1740,15 @@ msgstr ""
 
 #: clsVersionControl
 msgid "Exporting {0}..."
-msgstr "{0} wird exportiert..."
+msgstr "Exportiere {0}..."
 
 #: clsVersionControl
 msgid "Exporting {0}: {1}..."
-msgstr "{0} wird exportiert: {1}..."
+msgstr "Exportiere {0}: {1}..."
 
 #: Form_frmVCSMain
 msgid "Exporting source code"
-msgstr "Quellcode wird exportiert"
+msgstr "Exportiere Quellcode"
 
 #: frmVCSDatabase.lblOptions
 msgid "External Database Connection"
@@ -1705,6 +1769,10 @@ msgstr "FEHLGESCHLAGEN"
 #: modLoadSaveText
 msgid "Failed to import '{0}'."
 msgstr "Import von '{0}' fehlgeschlagen."
+
+#: modTimer
+msgid "Failed to Set Callback Timer"
+msgstr "Der Callback Timer konnte nicht gesetzt werden"
 
 #: modBuild
 msgid "Falling back to closing and reopening the database."
@@ -1857,6 +1925,10 @@ msgid "Hash Algorithm:"
 msgstr "Hash-Algorithmus:"
 
 #: clsVersionControl
+msgid "Helper script is disabled."
+msgstr "Hilfsskript ist deaktiviert."
+
+#: clsVersionControl
 msgid "Helper Script Required"
 msgstr "Hilfsskript erforderlich"
 
@@ -1983,12 +2055,17 @@ msgstr ""
 "steht. Dateinamen (vor dem Präfix) müssen dem Wert von 'Attribute "
 "VB_Name' entsprechen."
 
+# Actually not used for User Interface, but the localized name of the ImportErrors table created by Access
+#: clsDbTableData
+msgid "ImportErrors"
+msgstr "Importfehler"
+
 msgid "Importing {0}..."
-msgstr "{0} wird importiert..."
+msgstr "Importiere {0}..."
 
 #: modBuild
 msgid "Importing bootstrap module '{0}'"
-msgstr "Bootstrap-Modul '{0}' wird importiert"
+msgstr "Importiere Bootstrap-Modul '{0}'"
 
 #: frmVCSOptionsDatabases.Label5
 msgid "Info"
@@ -2060,10 +2137,6 @@ msgstr ""
 #: clsWorker
 msgid "Job {0} ({1}) timed out after {2} seconds."
 msgstr "Auftrag {0} ({1}) hat nach {2} Sekunden das Zeitlimit überschritten."
-
-#: frmVCSInstall.Label67
-msgid "joyfullservice/msaccess-vcs-addin"
-msgstr ""
 
 #: modSourceUpgrade
 msgid "Just a Suggestion..."
@@ -2325,6 +2398,12 @@ msgstr ""
 msgid "Multiple Batches Required"
 msgstr "Mehrere Durchläufe erforderlich"
 
+#: modTimer
+msgid "Multiple callback timers are not currently supported."
+msgstr ""
+"Die Verwendung von mehreren Callback Timern wird derzeit nicht "
+"unterstützt."
+
 # Do not remove the semicolon
 #: lstDatabases.RefreshSchemaList
 msgid "Name;Description"
@@ -2375,6 +2454,10 @@ msgstr "Keine Datenbank geöffnet"
 #: clsVersionControl
 msgid "No Debug.Assert calls were found in test modules."
 msgstr "In den Testmodulen wurden keine Debug.Assert-Aufrufe gefunden."
+
+#: clsViewDiff
+msgid "No Diff Tool Specified"
+msgstr "Kein Diff-Tool festgelegt"
 
 #: clsVersionControl
 msgid "No durable test state file was found to export."
@@ -2741,6 +2824,12 @@ msgstr ""
 msgid "Please correct the problem to continue."
 msgstr "Bitte beheben Sie das Problem, um fortzufahren."
 
+#: modTimer
+msgid "Please ensure that any previous timer was completed or killed first."
+msgstr ""
+"Stellen Sie bitte sicher, dass alle vorhergehenden Timer abgeschlossen "
+"sind oder abgebrochen wurden."
+
 #: clsTranslation
 msgid ""
 "Please ensure that the default 'en_US' language is loaded before loading "
@@ -2752,6 +2841,10 @@ msgstr ""
 #: Form_frmVCSDatabase
 msgid "Please fix validation issues to continue"
 msgstr "Bitte beheben Sie die folgenden Probleme um fortzufahren"
+
+#: modExport
+msgid "Please launch the export using the add-in menu or ribbon"
+msgstr "Bitte starten Sie den Export über das Add-In-Menü oder das Menüband"
 
 #: frmVCSOptionsBuild.Label7
 msgid "Please Note"
@@ -2852,6 +2945,10 @@ msgstr ""
 "Bitte legen Sie ein Vergleichs-Tool (z.B. WinMerge, VSCode) in den "
 "Add-In-Einstellungen fest."
 
+#: clsViewDiff
+msgid "Please specify a diff tool to use for file comparison."
+msgstr "Bitte geben Sie ein Diff-Tool für Dateivergleiche an."
+
 #: Form_frmVCSInstall
 msgid ""
 "Please uninstall (and delete) the add-in, then reinstall to the new "
@@ -2928,11 +3025,11 @@ msgstr ""
 msgid "proj properties"
 msgstr "Projekteigenschaften"
 
-msgid "project"
-msgstr "Projekt"
-
 #: frmVCSOptionsGeneral.Label1
 msgid "Project"
+msgstr "Projekt"
+
+msgid "project"
 msgstr "Projekt"
 
 #: frmVCSOptionsDefaults.Label1
@@ -3100,12 +3197,6 @@ msgid "Required source files were not found or could not be parsed:"
 msgstr ""
 "Die erforderlichen Quelldateien wurden nicht gefunden oder konnten nicht "
 "gelesen werden:"
-
-#: modBuild
-msgid "Required source files were not found or could not be parsed: "
-msgstr ""
-"Die erforderlichen Quelldateien wurden nicht gefunden oder konnten nicht "
-"gelesen werden: "
 
 #: Form_frmVCSOptionsTranslation
 msgid "Required translation files were not found in this folder."
@@ -3466,7 +3557,7 @@ msgstr "Freigegebene Bilder"
 msgid "Show Detailed Output"
 msgstr "Detaillierte Ausgabe anzeigen"
 
-#: frmVCSOptionsTableData.lblTableShowHidden(chkTableShowHidden)
+#: Form_frmVCSOptionsTableData
 msgid "Show Hidden"
 msgstr "Ausgeblendete anzeigen"
 
@@ -3474,14 +3565,11 @@ msgstr "Ausgeblendete anzeigen"
 msgid "Show Legacy Prompts"
 msgstr "Alte Hinweise anzeigen"
 
-#: frmVCSOptionsTableData.lblTableShowOther(chkTableShowOther)
+#: Form_frmVCSOptionsTableData
 msgid "Show Other"
 msgstr "Weitere anzeigen"
 
-msgid "Show Other  "
-msgstr "Weitere anzeigen  "
-
-#: frmVCSOptionsTableData.lblTableShowSystem(chkTableShowSystem)
+#: Form_frmVCSOptionsTableData
 msgid "Show System"
 msgstr "Systemtabellen anzeigen"
 
@@ -3685,11 +3773,11 @@ msgstr "Support-Issues"
 msgid "System"
 msgstr "System"
 
-msgid "table data"
-msgstr "Tabellendaten"
-
 #: frmVCSTableData.Caption
 msgid "Table Data"
+msgstr "Tabellendaten"
+
+msgid "table data"
 msgstr "Tabellendaten"
 
 msgid "table data macros"
@@ -3720,7 +3808,7 @@ msgstr "Vorlage erstellt"
 
 #: frmVCSDatabase.cmdTest
 msgid "Test Filter..."
-msgstr "Testfilter..."
+msgstr "Filter prüfen..."
 
 #: clsVersionControl
 msgid "Test Helper Installed"
@@ -3779,6 +3867,11 @@ msgid "The add-in folder is not a Microsoft Access trusted location:"
 msgstr ""
 "Der Add-In-Ordner ist kein vertrauenswürdiger Speicherort von Microsoft "
 "Access:"
+
+#: clsVersionControl
+msgid "The add-in folder is not a trusted location: "
+msgstr ""
+"Das Verzeichnis des Add-Ins ist kein Vertrauenswürdiger Speicherort: "
 
 #: clsVersionControl
 msgid ""
@@ -3955,8 +4048,17 @@ msgid "The source folder does not contain the expected VCS source files."
 msgstr "Der Quellordner enthält nicht die erwarteten VCS-Quelldateien."
 
 #: clsVersionControl
+msgid ""
+"The source folder does not contain the expected VCS source files: {0}"
+msgstr "Der Quellordner enthält nicht die erwarteten VCS Quelldateien: {0}"
+
+#: clsVersionControl
 msgid "The source folder was not found:"
 msgstr "Der Quellordner wurde nicht gefunden:"
+
+#: clsVersionControl
+msgid "The source folder was not found: {0}"
+msgstr "Der Quellordner wurde nicht gefunden: {0}"
 
 #: Form_frmVCSOptionsDefaults
 msgid "The system default options have been restored to this project."
@@ -4015,7 +4117,7 @@ msgstr "Designs"
 msgid "These database objects have changed since the last export"
 msgstr "Diese Datenbankobjekte wurden seit dem letzten Export geändert"
 
-#: frmVCSConflict.lblHeading(sfrmConflictList)
+#: Form_frmVCSConflict
 msgid "These source files have changed since the last export"
 msgstr "Diese Quelldateien wurden seit dem letzten Export geändert"
 
@@ -4141,6 +4243,18 @@ msgstr ""
 "Dieses Projekt verwendet die VCS-Version {0}, installiert ist jedoch die "
 "Version {1}.\n"
 "Möchten Sie trotzdem fortfahren?"
+
+#: clsViewDiff
+msgid "This setting may be changed in the add-in options."
+msgstr "Diese Einstellung kann in den Add-In-Optionen angepasst werden."
+
+#: modFileAccess
+msgid ""
+"This usually just means you need to simply open the drive in File "
+"Explorer."
+msgstr ""
+"Normalerweise brauchen Sie dafür einfach nur das Laufwerk im "
+"Datei-Explorer zu öffnen."
 
 #: clsWorker
 msgid "Timed out waiting for job queue"
@@ -4276,6 +4390,10 @@ msgstr "Der Datenbankdateiname kann nicht ermittelt werden."
 #: Form_frmVCSConflictList
 msgid "Unable to Diff Object"
 msgstr "Unterschiede zum Objekt konnten nicht ermittelt werden"
+
+#: modExport
+msgid "Unable to Export Running Database"
+msgstr "Laufende Datenbank kann nicht exportiert werden"
 
 #: clsDbTableData
 msgid ""
@@ -4418,10 +4536,6 @@ msgstr "Datei kann nicht aktualisiert werden"
 #: Form_frmVCSInstall
 msgid "Unable to write to folder: {0}"
 msgstr "In den Ordner kann nicht geschrieben werden: {0}"
-
-#: modExport
-msgid "Unabled to Export Running Database"
-msgstr "Laufende Datenbank kann nicht exportiert werden"
 
 #: frmVCSOptionsDefaults.Label108(cmdUninstall)
 msgid "Uninstall this add-in"
@@ -4632,14 +4746,6 @@ msgstr "Version {0}"
 msgid "Version {0} currently installed."
 msgstr "Version {0} ist derzeit installiert."
 
-#: frmVCSInstall.lblInstalled
-msgid "Version 4.0.11 currently installed."
-msgstr "Version 4.0.11 ist derzeit installiert."
-
-#: frmVCSInstall.lblVersion
-msgid "Version 4.0.12"
-msgstr "Version 4.0.12"
-
 #: Ribbon.tabVersionControl.Label
 msgid "Version Control"
 msgstr "Versionsverwaltung"
@@ -4648,17 +4754,13 @@ msgstr "Versionsverwaltung"
 msgid "Version Control Add-in"
 msgstr "Version Control Add-in"
 
-#: frmVCSOptions.Label9
-msgid "Version Control System "
-msgstr "Version Control System "
-
 #: frmVCSInstall.Label4
 msgid "Version Control System"
-msgstr "Versionsverwaltung"
+msgstr "Version Control System"
 
-#: frmVCSConflict.lblVersion
-msgid "Version Control System ${version}"
-msgstr "Version Control System ${version}"
+#: Form_frmVCSConflict
+msgid "Version Control System ${0}"
+msgstr "Version Control System ${0}"
 
 #: modInstall
 msgid "Version Control System add-in has been updated to {0}."
@@ -4703,6 +4805,10 @@ msgstr "Die GitHub-Downloadseite dieses Add-In-Projekts anzeigen."
 #: modInstall
 msgid "visible"
 msgstr "sichtbar"
+
+#: clsLog
+msgid "Warning"
+msgstr "Warnung"
 
 #: modInstall
 msgid ""
@@ -4763,7 +4869,7 @@ msgstr ""
 msgid "Web Test Runner Unavailable"
 msgstr "Web-Testrunner nicht verfügbar"
 
-#: frmVCSMain.lblSubheading
+#: Form_frmVCSMain
 msgid "What would you like to do?"
 msgstr "Was möchten Sie tun?"
 
@@ -4839,10 +4945,6 @@ msgid ""
 msgstr ""
 "Sie müssen eine Datenbankdatei geöffnet haben, um VCS-Optionen in einem "
 "Quellordner zu speichern."
-
-#: Form_frmVCSOptionsTranslation
-msgid "You selected: "
-msgstr "Sie haben ausgewählt: "
 
 #: Form_frmVCSMain
 msgid "You selected: {0}"

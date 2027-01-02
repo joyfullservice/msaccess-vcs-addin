@@ -724,7 +724,11 @@ Private Function CloseAllFormsReports() As Boolean
     Exit Function
 
 ErrorHandler:
-    Debug.Print T("Error closing {0}: {1}" & vbCrLf & "{2}", , , , strName, Err.Number, Err.Description)
+    Dim lngErr As Long
+    Dim strErr As String
+    lngErr = Err.Number
+    strErr = Err.Description
+    Debug.Print T("Error closing {0}: {1}" & vbCrLf & "{2}", var0:=strName, var1:=lngErr, var2:=strErr)
 End Function
 
 
@@ -954,7 +958,7 @@ Public Function RunProcInCurrentProject(strSubName As String, _
     ' like our operation still running. ResumePause ends the pause on the success path;
     ' Class_Terminate on cPause is the fallback if Application.Run raises.
     Set cPause = Operation.TryPause()
-    Perf.OperationStart T("Run {0}", , , , strSub)
+    Perf.OperationStart T("Run {0}", var0:=strSub)
 
     ' Set active VB project to Current DB (not Add-in)
     Set VBE.ActiveVBProject = CurrentVBProject
@@ -969,7 +973,7 @@ Public Function RunProcInCurrentProject(strSubName As String, _
     If Not cPause Is Nothing Then cPause.ResumePause
 
     ' Log any other errors
-    CatchAny eelError, T("Error running {0}", , , , strSub), ModuleName & ".RunSubInCurrentProject"
+    CatchAny eelError, T("Error running {0}", var0:=strSub), ModuleName & ".RunSubInCurrentProject"
 
 End Function
 

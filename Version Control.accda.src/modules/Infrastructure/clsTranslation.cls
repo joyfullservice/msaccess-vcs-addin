@@ -146,7 +146,10 @@ End Function
 ' Author    : Adam Waller
 ' Date      : 5/17/2021
 ' Purpose   : Apply language translation to a form object (From English values)
-'           : This also includes placeholder replacements. (Use tag property for {0})
+'           : This also includes placeholder replacements.
+'           : Use of tag properties for subsitution were planned but not implemented.
+'           : Instead, a tag value of "<<Don't translate.>>" inhibits translation (and
+'           : thus harvesting).
 '---------------------------------------------------------------------------------------
 '
 Public Sub ApplyTo(frmObject As Form)
@@ -162,50 +165,54 @@ Public Sub ApplyTo(frmObject As Form)
     ' Loop through all controls
     For Each ctl In frmObject.Controls
 
-        ' Reset reference string
-        strReference = frmObject.Name & "." & ctl.Name
+        If ctl.TAG <> "<<Don't translate.>>" Then
 
-        ' Only check certain types of controls
-        Select Case ctl.ControlType
-            Case acLabel
+            ' Reset reference string
+            strReference = frmObject.Name & "." & ctl.Name
 
-                ' Check if this label is attached to a host control.
-                ' Standalone labels have Parent = Form; tab page labels have Parent.ControlType = acPage.
-                If TypeOf ctl.Parent Is Form Then
-                    ' Standalone label — no suffix needed
-                ElseIf ctl.Parent.ControlType = acPage Then
-                    ' Tab page label — not attached to a data control
-                Else
-                    ' Attached to a control — add parent context
-                    strReference = strReference & "(" & ctl.Parent.Name & ")"
-                End If
+            ' Only check certain types of controls
+            Select Case ctl.ControlType
+                Case acLabel
 
-                ' Translation caption
-                ctl.Caption = TranslateFormText(ctl.Caption, strReference, dMsgIds)
+                    ' Check if this label is attached to a host control.
+                    ' Standalone labels have Parent = Form; tab page labels have Parent.ControlType = acPage.
+                    If TypeOf ctl.Parent Is Form Then
+                        ' Standalone label — no suffix needed
+                    ElseIf ctl.Parent.ControlType = acPage Then
+                        ' Tab page label — not attached to a data control
+                    Else
+                        ' Attached to a control — add parent context
+                        strReference = strReference & "(" & ctl.Parent.Name & ")"
+                    End If
 
-            Case acTextBox
-                ' Nothing to translate
+                    ' Translation caption
+                    ctl.Caption = TranslateFormText(ctl.Caption, strReference, dMsgIds)
 
-            Case acCommandButton, acToggleButton
-                ctl.Caption = TranslateFormText(ctl.Caption, strReference, dMsgIds)
+                Case acTextBox
+                    ' Nothing to translate
 
-            Case acPage
-                ' Tab control page caption
-                strReference = frmObject.Name & "." & ctl.Parent.Name & "." & ctl.Name
-                ctl.Caption = TranslateFormText(ctl.Caption, strReference, dMsgIds)
+                Case acCommandButton, acToggleButton
+                    ctl.Caption = TranslateFormText(ctl.Caption, strReference, dMsgIds)
 
-            Case Else
-                ' No translation needed
+                Case acPage
+                    ' Tab control page caption
+                    strReference = frmObject.Name & "." & ctl.Parent.Name & "." & ctl.Name
+                    ctl.Caption = TranslateFormText(ctl.Caption, strReference, dMsgIds)
 
-        End Select
+                Case Else
+                    ' No translation needed
 
-        ' A tooltip is a separate user-facing string from the caption, and exists on
-        ' most interactive control types regardless of whether the caption above was
-        ' translated.
-        ApplyToControlTip ctl, strReference, dReferences, dMsgIds
+            End Select
 
-        ' Maintain list of references so we can purge unused entries
-        If Len(strReference) Then If Not dReferences.Exists(strReference) Then dReferences.Add strReference, vbNullString
+            ' A tooltip is a separate user-facing string from the caption, and exists on
+            ' most interactive control types regardless of whether the caption above was
+            ' translated.
+            ApplyToControlTip ctl, strReference, dReferences, dMsgIds
+
+            ' Maintain list of references so we can purge unused entries
+            If Len(strReference) Then If Not dReferences.Exists(strReference) Then dReferences.Add strReference, vbNullString
+
+        End If
 
     Next ctl
 
@@ -1626,9 +1633,13 @@ Private Function BuildFileContent(strLanguage As String) As String
         ' (Note that sorting does not always seem to be consistent. Tried `Left(key, 255)`
         ' but this still had the same issue with one of the entries going out of order
         ' every other time I run the query.)
+        ' The above SHOULD be fixed by adding the new Weight to the sorting to keep
+        ' track of different casing a possibly trailing blanks. There seems to be no
+        ' performance im pact on LoadLanguage (the only other place where
+        ' qryTranslatedStrings is used)
         Set rst = dbs.OpenRecordset( _
             "select * from qryTranslatedStrings where Lang='" & strLanguage & "'" & _
-            " order by SortRank, key", dbOpenSnapshot)
+            " order by SortRank, key, Weight", dbOpenSnapshot)
 
         ' Loop through strings
         Do While Not rst.EOF

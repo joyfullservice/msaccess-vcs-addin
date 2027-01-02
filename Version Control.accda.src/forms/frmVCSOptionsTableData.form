@@ -271,6 +271,7 @@ Begin Form
                             ForeColor =5324600
                             Name ="lblTableShowHidden"
                             Caption ="Show Hidden"
+                            Tag ="<<Don't translate.>>"
                             VerticalAnchor =1
                             ForeThemeColorIndex =-1
                             ForeTint =100.0
@@ -297,6 +298,7 @@ Begin Form
                             ForeColor =5324600
                             Name ="lblTableShowSystem"
                             Caption ="Show System"
+                            Tag ="<<Don't translate.>>"
                             VerticalAnchor =1
                             ForeThemeColorIndex =-1
                             ForeTint =100.0
@@ -323,6 +325,7 @@ Begin Form
                             ForeColor =5324600
                             Name ="lblTableShowOther"
                             Caption ="Show Other"
+                            Tag ="<<Don't translate.>>"
                             VerticalAnchor =1
                             ForeThemeColorIndex =-1
                             ForeTint =100.0
